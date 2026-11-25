@@ -295,6 +295,180 @@ defmodule AgentCall.Fixtures do
     )
   end
 
+  @doc """
+  A streamed Anthropic turn with two signed thinking blocks around a tool call.
+
+  The blocks use different indexes with a `tool_use` block between them, so two
+  thinking deltas cannot share a signature. The tool arguments arrive in two
+  fragments, as they do over the wire.
+  """
+  @spec anthropic_thinking_tool_thinking_stream(String.t(), map()) :: String.t()
+  def anthropic_thinking_tool_thinking_stream(name, arguments) when is_map(arguments) do
+    {head, tail} = split_arguments(JSON.encode!(arguments))
+
+    anthropic_stream([
+      %{
+        "type" => "message_start",
+        "message" => %{
+          "id" => "msg_stream",
+          "model" => "test",
+          "usage" => %{"input_tokens" => 12, "output_tokens" => 1}
+        }
+      },
+      %{
+        "type" => "content_block_start",
+        "index" => 0,
+        "content_block" => %{"type" => "thinking", "thinking" => ""}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 0,
+        "delta" => %{"type" => "thinking_delta", "thinking" => "first "}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 0,
+        "delta" => %{"type" => "thinking_delta", "thinking" => "thought"}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 0,
+        "delta" => %{"type" => "signature_delta", "signature" => "sig_first"}
+      },
+      %{"type" => "content_block_stop", "index" => 0},
+      %{
+        "type" => "content_block_start",
+        "index" => 1,
+        "content_block" => %{"type" => "tool_use", "id" => "toolu_1", "name" => name}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 1,
+        "delta" => %{"type" => "input_json_delta", "partial_json" => head}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 1,
+        "delta" => %{"type" => "input_json_delta", "partial_json" => tail}
+      },
+      %{"type" => "content_block_stop", "index" => 1},
+      %{
+        "type" => "content_block_start",
+        "index" => 2,
+        "content_block" => %{"type" => "thinking", "thinking" => ""}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 2,
+        "delta" => %{"type" => "thinking_delta", "thinking" => "second "}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 2,
+        "delta" => %{"type" => "thinking_delta", "thinking" => "thought"}
+      },
+      %{
+        "type" => "content_block_delta",
+        "index" => 2,
+        "delta" => %{"type" => "signature_delta", "signature" => "sig_second"}
+      },
+      %{"type" => "content_block_stop", "index" => 2},
+      %{
+        "type" => "message_delta",
+        "delta" => %{"stop_reason" => "tool_use", "stop_sequence" => nil},
+        "usage" => %{"output_tokens" => 5}
+      },
+      %{"type" => "message_stop"}
+    ])
+  end
+
+  @doc """
+  A canonical Anthropic Messages response carrying one signed thinking block.
+
+  Matches `anthropic_thinking_stream/2`'s content and counters, so a test can
+  compare the two reading modes.
+  """
+  @spec anthropic_thinking(String.t(), String.t()) :: String.t()
+  def anthropic_thinking(text, signature) do
+    JSON.encode!(%{
+      "id" => "msg_test",
+      "type" => "message",
+      "role" => "assistant",
+      "model" => "test",
+      "content" => [%{"type" => "thinking", "thinking" => text, "signature" => signature}],
+      "stop_reason" => "end_turn",
+      "stop_sequence" => nil,
+      "usage" => %{"input_tokens" => 12, "output_tokens" => 5}
+    })
+  end
+
+  @doc """
+  A canonical Anthropic Messages response with two signed thinking blocks
+  around a `tool_use` block, in the provider's interleaved order.
+
+  `anthropic_thinking_tool_thinking_stream/2` is the same content read over
+  SSE; a streamed fold assembles the tool call after the thinking parts, which
+  is the documented 0.1 ordering limit.
+  """
+  @spec anthropic_thinking_tool_thinking(String.t(), map()) :: String.t()
+  def anthropic_thinking_tool_thinking(name, arguments) when is_map(arguments) do
+    JSON.encode!(%{
+      "id" => "msg_test",
+      "type" => "message",
+      "role" => "assistant",
+      "model" => "test",
+      "content" => [
+        %{"type" => "thinking", "thinking" => "first thought", "signature" => "sig_first"},
+        %{"type" => "tool_use", "id" => "toolu_1", "name" => name, "input" => arguments},
+        %{"type" => "thinking", "thinking" => "second thought", "signature" => "sig_second"}
+      ],
+      "stop_reason" => "tool_use",
+      "stop_sequence" => nil,
+      "usage" => %{"input_tokens" => 12, "output_tokens" => 5}
+    })
+  end
+
+  @doc """
+  A streamed Anthropic text answer, matching `anthropic_text/1`'s content and
+  counters.
+  """
+  @spec anthropic_text_stream([String.t()]) :: String.t()
+  def anthropic_text_stream(deltas) when is_list(deltas) do
+    anthropic_stream(
+      [
+        %{
+          "type" => "message_start",
+          "message" => %{
+            "id" => "msg_stream",
+            "model" => "test",
+            "usage" => %{"input_tokens" => 10, "output_tokens" => 1}
+          }
+        },
+        %{
+          "type" => "content_block_start",
+          "index" => 0,
+          "content_block" => %{"type" => "text", "text" => ""}
+        }
+      ] ++
+        Enum.map(deltas, fn text ->
+          %{
+            "type" => "content_block_delta",
+            "index" => 0,
+            "delta" => %{"type" => "text_delta", "text" => text}
+          }
+        end) ++
+        [
+          %{"type" => "content_block_stop", "index" => 0},
+          %{
+            "type" => "message_delta",
+            "delta" => %{"stop_reason" => "end_turn", "stop_sequence" => nil},
+            "usage" => %{"output_tokens" => 5}
+          },
+          %{"type" => "message_stop"}
+        ]
+    )
+  end
+
   defp anthropic_usage, do: %{"input_tokens" => 10, "output_tokens" => 2}
 
   defp gemini_response(parts) do

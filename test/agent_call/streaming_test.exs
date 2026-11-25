@@ -11,7 +11,17 @@ defmodule AgentCall.StreamingTest do
   use ExUnit.Case, async: false
 
   alias AgentCall.{Error, Event, Fixtures, Result, TestHTTPServer, TestProvider, TestTools}
-  alias LlmCall.{Content, Message, Request, Response, ToolCall, ToolResult, Usage}
+
+  alias LlmCall.{
+    Content,
+    EncodedRequest,
+    Message,
+    Request,
+    Response,
+    ToolCall,
+    ToolResult,
+    Usage
+  }
 
   setup do
     server = TestHTTPServer.start()
@@ -295,6 +305,121 @@ defmodule AgentCall.StreamingTest do
              Enum.at(events, 2)
   end
 
+  test "two streamed thinking blocks around a tool call keep their own signatures" do
+    TestHTTPServer.put_responses([
+      stream(Fixtures.anthropic_thinking_tool_thinking_stream("echo", %{"text" => "hi"})),
+      stream(Fixtures.anthropic_text_stream(["done"]))
+    ])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               anthropic_request([TestTools.Echo]),
+               codec: :anthropic,
+               stream: true
+             )
+
+    assert [_user, %Message{role: :assistant, content: content}, %Message{role: :user}, _final] =
+             result.transcript
+
+    # The second block has its own text and signature; it does not extend the
+    # first block across the tool call, and the tool call follows both parts.
+    assert [
+             %Content.Thinking{text: "first thought", signature: "sig_first"},
+             %Content.Thinking{text: "second thought", signature: "sig_second"},
+             %ToolCall{name: "echo", arguments: %{"text" => "hi"}}
+           ] = content
+  end
+
+  test "complete and stream reconstruct the same content around an interleaved tool call" do
+    request = anthropic_request([TestTools.Echo])
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.anthropic_thinking_tool_thinking("echo", %{"text" => "hi"})),
+      response(Fixtures.anthropic_text("done"))
+    ])
+
+    assert {:ok, %Result{} = complete} =
+             AgentCall.run(TestProvider.for_test(), request, codec: :anthropic)
+
+    TestHTTPServer.put_responses([
+      stream(Fixtures.anthropic_thinking_tool_thinking_stream("echo", %{"text" => "hi"})),
+      stream(Fixtures.anthropic_text_stream(["done"]))
+    ])
+
+    assert {:ok, %Result{} = streamed} =
+             AgentCall.run(TestProvider.for_test(), request, codec: :anthropic, stream: true)
+
+    first_turn = fn %Result{transcript: [_user, %Message{content: content} | _]} -> content end
+
+    streamed_content = first_turn.(streamed)
+    complete_content = first_turn.(complete)
+
+    # Same signed blocks and same call; the streamed fold appends the call after
+    # the thinking parts, which is the 0.1 ordering limit §13 documents.
+    assert thinking_and_calls(streamed_content) == thinking_and_calls(complete_content)
+
+    assert [
+             %Content.Thinking{text: "first thought", signature: "sig_first"},
+             %Content.Thinking{text: "second thought", signature: "sig_second"},
+             %ToolCall{name: "echo"}
+           ] = streamed_content
+
+    assert [
+             %Content.Thinking{text: "first thought", signature: "sig_first"},
+             %ToolCall{name: "echo"},
+             %Content.Thinking{text: "second thought", signature: "sig_second"}
+           ] = complete_content
+  end
+
+  test "a transcript with two signed streamed thinking blocks replays through Anthropic" do
+    client = TestProvider.for_test()
+    request = anthropic_request([TestTools.Echo])
+
+    TestHTTPServer.put_responses([
+      stream(Fixtures.anthropic_thinking_tool_thinking_stream("echo", %{"text" => "hi"})),
+      stream(Fixtures.anthropic_text_stream(["done"]))
+    ])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(client, request, codec: :anthropic, stream: true)
+
+    assert {:ok, %EncodedRequest{body: body}} =
+             LlmCall.encode(
+               LlmCall.Dialect.Anthropic.Messages,
+               %{request | messages: result.transcript},
+               client.config
+             )
+
+    # Both signatures survive the encoding check: an unsigned or mis-signed
+    # thinking block would fail validation before a provider ever saw it.
+    assert %{"messages" => [_user, assistant | _]} = body
+
+    assert [
+             %{"type" => "thinking", "signature" => "sig_first"},
+             %{"type" => "thinking", "signature" => "sig_second"},
+             %{"type" => "tool_use", "name" => "echo"}
+           ] = assistant["content"]
+  end
+
+  test "complete and stream agree on a signed thinking block" do
+    request = anthropic_request()
+
+    TestHTTPServer.put_response(response(Fixtures.anthropic_thinking("think", "sig")))
+
+    assert {:ok, %Result{} = complete} =
+             AgentCall.run(TestProvider.for_test(), request, codec: :anthropic)
+
+    TestHTTPServer.put_response(stream(Fixtures.anthropic_thinking_stream(["thi", "nk"], "sig")))
+
+    assert {:ok, %Result{} = streamed} =
+             AgentCall.run(TestProvider.for_test(), request, codec: :anthropic, stream: true)
+
+    assert streamed.transcript == complete.transcript
+    assert streamed.response.content == complete.response.content
+    assert [%Content.Thinking{text: "think", signature: "sig"}] = streamed.response.content
+  end
+
   defp stream(body) do
     {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
   end
@@ -315,6 +440,17 @@ defmodule AgentCall.StreamingTest do
     end
   end
 
+  # `raw_arguments` is codec bookkeeping that differs between the two reading
+  # modes; identity, name and parsed arguments are what the transcript carries.
+  defp thinking_and_calls(content) do
+    calls =
+      content
+      |> Enum.filter(&match?(%ToolCall{}, &1))
+      |> Enum.map(&{&1.id, &1.name, &1.arguments})
+
+    {Enum.filter(content, &match?(%Content.Thinking{}, &1)), calls}
+  end
+
   defp request(tools) do
     %Request{
       model: "test",
@@ -324,10 +460,11 @@ defmodule AgentCall.StreamingTest do
   end
 
   # The Anthropic codec requires an explicit output budget.
-  defp anthropic_request do
+  defp anthropic_request(tools \\ []) do
     %Request{
       model: "test",
       messages: [%Message{role: :user, content: [%Content.Text{text: "think"}]}],
+      tools: tools,
       params: %{max_tokens: 1024}
     }
   end
