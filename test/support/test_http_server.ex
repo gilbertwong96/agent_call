@@ -20,6 +20,10 @@ defmodule AgentCall.TestHTTPServer do
     pid
   end
 
+  # Use `stop/1` from `on_exit`: ExUnit runs `on_exit` in another process, so
+  # `stop/0`'s process-dictionary lookup finds nothing there.
+  def stop(pid) when is_pid(pid), do: GenServer.stop(pid)
+
   def stop do
     case Process.get(@key) do
       nil -> :ok

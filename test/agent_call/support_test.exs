@@ -2,8 +2,8 @@ defmodule AgentCall.SupportTest do
   use ExUnit.Case, async: false
 
   setup do
-    AgentCall.TestHTTPServer.start()
-    on_exit(&AgentCall.TestHTTPServer.stop/0)
+    server = AgentCall.TestHTTPServer.start()
+    on_exit(fn -> AgentCall.TestHTTPServer.stop(server) end)
     :ok
   end
 
