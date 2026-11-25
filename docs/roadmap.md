@@ -4,18 +4,17 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.1.0`, unreleased.
+Current release line: `0.1.0` (prepared; not yet published).
 
 ## 1. Where this stands
 
-- Mix project scaffold, formatter, `.gitignore`, and the two declared
-  dependencies (`llm_call ~> 0.2`, `tool_call ~> 0.4`).
-- The design is committed, including live events and the caller-owned
-  context-policy seam. No loop code exists; the only module is the generated
-  `AgentCall` stub.
-- CI is not wired yet.
-
-Nothing in §2 is implemented yet.
+- `0.1.0` is implemented and packaged: `run/3`, `resume/3`, the five public
+  types, live events, the caller-owned context policy, streaming, and the
+  four-codec replay matrix.
+- 92 tests. `mix ci` is green on Elixir 1.20.5/OTP 29 and 1.18.6/OTP 27;
+  `mix docs --warnings-as-errors` and `mix hex.build` are green.
+- CI is wired; `priv/plts/` is ignored.
+- Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
 
@@ -33,6 +32,8 @@ before it.
 | 7 | **Pending and resume.** Resuming from a serialized `Pending`; a multi-call pause; one user turn in call order; denial; approval/head mismatch; a re-pause; counters reported once; `:approval_required` and `:run_started(resumed?: true)` with continued step numbers; `context:` re-supplied. | `term_to_binary` round trip, and the three-call pause test, including its event sequence. |
 | 8 | **Streaming.** Accumulator for text, thinking with signatures, and raw parts; assembler built with the client's JSON decoder; `finish/1`; `HTTP.Error` mapped to `:llm`; `id`/`model` nil; stream failures not synthesized; `:text_delta` / `:thinking_delta` only here. | Stream/complete parity from the same fixture content, delta gating and ordering, plus the replay tests in stream mode. |
 | 9 | **Release.** README example, Hex metadata, CHANGELOG, docs, including the event and context contracts. | `mix ci` green at zero clones; `mix hex.build` clean. |
+
+All nine slices are delivered; the table stays as the delivery record.
 
 Slices 3–8 are the library; slices 1 and 9 are the packaging around it. Nothing
 in a later slice changes a public type introduced earlier, so a slice can ship as
