@@ -34,6 +34,34 @@ defmodule AgentCall.Loop do
     })
   end
 
+  @doc """
+  Finishes the paused turn of `pending`, then continues the loop.
+
+  The head of `pending.remaining` is announced and re-dispatched with
+  `config.approval`; the rest of the turn runs under `tool_opts:` unchanged.
+  The results of the whole turn go back to the model in one user turn, in call
+  order, and step numbering continues at `pending.steps + 1`.
+  """
+  @spec resume(Client.t(), Pending.t(), Options.t(), %{String.t() => module() | nil}) ::
+          AgentCall.outcome()
+  def resume(%Client{} = client, %Pending{} = pending, %Options{} = config, tools)
+      when is_map(tools) do
+    state = %{
+      client: client,
+      request: pending.request,
+      config: config,
+      tools: tools,
+      messages: pending.transcript,
+      step: pending.steps,
+      steps: pending.steps,
+      tool_calls: pending.tool_calls,
+      usages: [pending.usage],
+      last_usage: pending.last_usage
+    }
+
+    resume_calls(state, pending.remaining, pending.results)
+  end
+
   # The budget is checked before the request and again before dispatch: a turn
   # at `max_steps` still gets its answer, but its tool calls do not run.
   defp turn(%{step: step, config: %{max_steps: max_steps}} = state) when step > max_steps do
@@ -57,8 +85,11 @@ defmodule AgentCall.Loop do
         }
 
         case Response.tool_calls(response) do
-          [] -> finish(state, {:ok, result(state, response, state.messages ++ [assistant])})
-          calls -> dispatch(state, response, assistant, calls)
+          [] ->
+            finish(state, {:ok, result(state, response, state.messages ++ [assistant])})
+
+          calls ->
+            dispatch(%{state | messages: state.messages ++ [assistant]}, response, calls)
         end
 
       {:error, %LlmCall.Error{} = error} ->
@@ -68,54 +99,88 @@ defmodule AgentCall.Loop do
 
   # A turn at the budget still answers; the calls it asks for are what the
   # budget forbids.
-  defp dispatch(state, response, assistant, calls) do
+  defp dispatch(state, response, calls) do
     if state.step == state.config.max_steps do
-      finish(state, {:exhausted, budget_result(state, response, state.messages ++ [assistant])})
+      finish(state, {:exhausted, budget_result(state, response, state.messages)})
     else
-      run_calls(state, assistant, calls)
+      run_calls(state, calls)
     end
   end
 
-  defp run_calls(state, assistant, calls) do
+  defp run_calls(state, calls) do
     case Dispatch.run_serial(calls, state.tools, state.config, state.step) do
       {:ok, results} ->
-        state = %{
-          state
-          | messages: state.messages ++ [assistant, %Message{role: :user, content: results}],
-            step: state.step + 1,
-            tool_calls: state.tool_calls + length(results)
-        }
-
-        turn(state)
+        complete_turn(state, results, length(results))
 
       {:pending, approval, results, remaining} ->
-        pending = pending(state, assistant, approval, results, remaining)
-
-        notify(state, %Event{
-          type: :approval_required,
-          step: state.step,
-          data: %{pending: pending}
-        })
-
-        finish(state, {:pending, pending})
+        pause(state, approval, results, length(results), remaining)
 
       {:error, %Error{}} = error ->
         finish(state, error)
     end
   end
 
+  # A resumed turn re-dispatches the paused call with the caller's decision and
+  # then runs the rest of the turn. The results already produced before the
+  # pause are kept in front, so the model receives one user turn in call order.
+  defp resume_calls(state, calls, results_so_far) do
+    case Dispatch.run_serial(
+           calls,
+           state.tools,
+           state.config,
+           state.step,
+           state.config.approval
+         ) do
+      {:ok, results} ->
+        complete_turn(state, results_so_far ++ results, length(results))
+
+      {:pending, approval, results, remaining} ->
+        pause(state, approval, results_so_far ++ results, length(results), remaining)
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  # `produced_count` is what this dispatch added: `state.tool_calls` may already
+  # include the results a pause carried in, so counting `results` again would
+  # double-count them.
+  defp complete_turn(state, results, produced_count) do
+    state = %{
+      state
+      | messages: state.messages ++ [%Message{role: :user, content: results}],
+        step: state.step + 1,
+        tool_calls: state.tool_calls + produced_count
+    }
+
+    turn(state)
+  end
+
+  defp pause(state, approval, results, produced_count, remaining) do
+    pending = pending(state, approval, results, produced_count, remaining)
+
+    notify(state, %Event{
+      type: :approval_required,
+      step: state.step,
+      data: %{pending: pending}
+    })
+
+    finish(state, {:pending, pending})
+  end
+
   # The pause hands the caller everything `resume/3` needs: the request for its
   # tools, the transcript and results so far, the calls still to dispatch, and
-  # the counters so the resumed run reports totals once.
-  defp pending(state, assistant, approval, results, remaining) do
+  # the counters so the resumed run reports totals once. `state.messages`
+  # already includes the assistant turn of the paused step.
+  defp pending(state, approval, results, produced_count, remaining) do
     %Pending{
       request: state.request,
       approval: approval,
-      transcript: state.messages ++ [assistant],
+      transcript: state.messages,
       results: results,
       remaining: remaining,
       steps: state.steps,
-      tool_calls: state.tool_calls + length(results),
+      tool_calls: state.tool_calls + produced_count,
       usage: Usage.sum(state.usages),
       last_usage: state.last_usage
     }

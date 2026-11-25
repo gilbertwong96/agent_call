@@ -75,8 +75,35 @@ defmodule AgentCall.Dispatch do
           | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config, step) when is_integer(step) do
-    collect(calls, tools, config, step, [])
+    run_serial(calls, tools, config, step, nil)
   end
+
+  @doc """
+  Runs the calls of a resumed turn.
+
+  `head_approval` overrides `tool_opts[:approval]` for the first call only: it is
+  the caller's decision on the call a previous run paused on. The rest of the
+  calls keep `tool_opts:` unchanged.
+  """
+  @spec run_serial(
+          [LlmCall.ToolCall.t()],
+          %{String.t() => module() | nil},
+          Options.t(),
+          pos_integer(),
+          Options.approval() | nil
+        ) ::
+          {:ok, [ToolResult.t()]}
+          | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:error, Error.t()}
+  def run_serial(calls, tools, %Options{} = config, step, head_approval)
+      when is_integer(step) do
+    collect(calls, tools, config, step, [], tool_opts(config, head_approval))
+  end
+
+  # The head of a resumed turn runs under the decision it was paused for; every
+  # later call in the same turn keeps the run's own `tool_opts:`.
+  defp tool_opts(config, nil), do: config.tool_opts
+  defp tool_opts(config, approval), do: Keyword.put(config.tool_opts, :approval, approval)
 
   @doc """
   Renders one call and its outcome as the `%LlmCall.ToolResult{}` the model sees.
@@ -116,15 +143,15 @@ defmodule AgentCall.Dispatch do
     {:ok, result(call, inspect(reason), true)}
   end
 
-  defp collect([], _tools, _config, _step, results), do: {:ok, Enum.reverse(results)}
+  defp collect([], _tools, _config, _step, results, _tool_opts), do: {:ok, Enum.reverse(results)}
 
-  defp collect([call | rest] = remaining, tools, config, step, results) do
+  defp collect([call | rest] = remaining, tools, config, step, results, tool_opts) do
     notify(config, :tool_call_started, step, %{call: call, module: Map.get(tools, call.name)})
 
-    case run_one(call, tools, config) do
+    case run_one(call, tools, config, tool_opts) do
       {:ok, result} ->
         notify(config, :tool_result, step, %{call: call, result: result})
-        collect(rest, tools, config, step, [result | results])
+        collect(rest, tools, config, step, [result | results], config.tool_opts)
 
       {:pending, request} ->
         {:pending, request, Enum.reverse(results), remaining}
@@ -138,21 +165,21 @@ defmodule AgentCall.Dispatch do
     Event.notify(config.on_event, %Event{type: type, step: step, data: data})
   end
 
-  defp run_one(%LlmCall.ToolCall{arguments_error: error} = call, _tools, config)
+  defp run_one(%LlmCall.ToolCall{arguments_error: error} = call, _tools, config, _tool_opts)
        when not is_nil(error) do
     render(call, :not_invoked, config)
   end
 
-  defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config) do
+  defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config, tool_opts) do
     case Map.fetch(tools, name) do
       {:ok, nil} -> {:ok, result(call, missing_runner(name), true)}
-      {:ok, module} -> invoke(module, call, config)
+      {:ok, module} -> invoke(module, call, config, tool_opts)
       :error -> {:ok, result(call, unknown_tool(name, tools), true)}
     end
   end
 
-  defp invoke(module, call, config) do
-    case dispatch_tool(module, call, config) do
+  defp invoke(module, call, config, tool_opts) do
+    case dispatch_tool(module, call, tool_opts) do
       {:ok, {:pending, _request} = pending} -> pending
       {:ok, outcome} -> render(call, outcome, config)
       {:error, %Error{}} = error -> error
@@ -161,8 +188,8 @@ defmodule AgentCall.Dispatch do
 
   # Only `ToolCall.run/4` is guarded: invalid `tool_opts:`, a `resolve/4` raise or
   # any other exception escaping it is a broken dispatcher, not a tool result.
-  defp dispatch_tool(module, %LlmCall.ToolCall{name: name, arguments: arguments}, config) do
-    {:ok, ToolCall.run(module, name, arguments, config.tool_opts)}
+  defp dispatch_tool(module, %LlmCall.ToolCall{name: name, arguments: arguments}, tool_opts) do
+    {:ok, ToolCall.run(module, name, arguments, tool_opts)}
   rescue
     exception -> {:error, tool_error(name, Exception.message(exception))}
   catch
