@@ -5,7 +5,7 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
-  alias AgentCall.{Dispatch, Error, Loop, Options, Pending, Result}
+  alias AgentCall.{Dispatch, Error, Event, Loop, Options, Pending, Result}
 
   @typedoc """
   What a run or a resumed run can return.
@@ -31,6 +31,7 @@ defmodule AgentCall do
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
     with {:ok, config} <- Options.run(opts),
          {:ok, tools} <- Dispatch.map(request.tools) do
+      notify_started(config, tools)
       Loop.run(client, request, config, tools)
     end
   end
@@ -55,5 +56,22 @@ defmodule AgentCall do
 
   def default_format(value) do
     inspect(value, printable_limit: :infinity, limit: :infinity)
+  end
+
+  # Validation has already run, so this is the first event of every accepted
+  # run. The loop neither streams nor consults a context policy yet, so the
+  # payload reports neither.
+  defp notify_started(config, tools) do
+    Event.notify(config.on_event, %Event{
+      type: :run_started,
+      step: nil,
+      data: %{
+        resumed?: false,
+        stream?: false,
+        max_steps: config.max_steps,
+        tools: tools |> Map.keys() |> Enum.sort(),
+        context?: false
+      }
+    })
   end
 end

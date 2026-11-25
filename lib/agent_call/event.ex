@@ -3,7 +3,10 @@ defmodule AgentCall.Event do
   An observe-only event emitted during a run.
 
   `on_event:` receives these synchronously in the loop's process, in order; its
-  return value is ignored and an exception from it does not change the run.
+  return value is ignored and an exception, throw or exit from it is caught and
+  does not change the run. It must return quickly: the library adds no queue or
+  backpressure, so a slow observer slows the loop.
+
   `step` is the model turn the event belongs to, and is `nil` on `:run_started`
   and `:finished`. Events are not stored: a caller that wants a full history
   records them, because `AgentCall.Result.transcript` is the model-visible
@@ -25,4 +28,17 @@ defmodule AgentCall.Event do
           | :finished
 
   @type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
+
+  @doc false
+  @spec notify((t() -> any()) | nil, t()) :: :ok
+  def notify(nil, %__MODULE__{}), do: :ok
+
+  def notify(on_event, %__MODULE__{} = event) when is_function(on_event, 1) do
+    on_event.(event)
+    :ok
+  rescue
+    _exception -> :ok
+  catch
+    _kind, _value -> :ok
+  end
 end

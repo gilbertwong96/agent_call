@@ -13,7 +13,7 @@ defmodule AgentCall.Dispatch do
   `AgentCall.Error`, because no text the model reads can repair it.
   """
 
-  alias AgentCall.{Error, Options}
+  alias AgentCall.{Error, Event, Options}
   alias LlmCall.{ToolResult, ToolSpec}
 
   @truncation_marker "\n[truncated]"
@@ -60,13 +60,22 @@ defmodule AgentCall.Dispatch do
   read rather than an abort. The first `{:pending, request}` stops the walk and
   returns the results produced so far with the calls still to dispatch, the
   paused one first; a paused call has not run, so it cannot be skipped.
+
+  Every call is announced with `:tool_call_started` before it is dispatched and
+  answered with `:tool_result` after rendering. A paused call and a dispatcher
+  error produce no `:tool_result`.
   """
-  @spec run_serial([LlmCall.ToolCall.t()], %{String.t() => module() | nil}, Options.t()) ::
+  @spec run_serial(
+          [LlmCall.ToolCall.t()],
+          %{String.t() => module() | nil},
+          Options.t(),
+          pos_integer()
+        ) ::
           {:ok, [ToolResult.t()]}
           | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
-  def run_serial(calls, tools, %Options{} = config) do
-    collect(calls, tools, config, [])
+  def run_serial(calls, tools, %Options{} = config, step) when is_integer(step) do
+    collect(calls, tools, config, step, [])
   end
 
   @doc """
@@ -107,14 +116,26 @@ defmodule AgentCall.Dispatch do
     {:ok, result(call, inspect(reason), true)}
   end
 
-  defp collect([], _tools, _config, results), do: {:ok, Enum.reverse(results)}
+  defp collect([], _tools, _config, _step, results), do: {:ok, Enum.reverse(results)}
 
-  defp collect([call | rest] = remaining, tools, config, results) do
+  defp collect([call | rest] = remaining, tools, config, step, results) do
+    notify(config, :tool_call_started, step, %{call: call, module: Map.get(tools, call.name)})
+
     case run_one(call, tools, config) do
-      {:ok, result} -> collect(rest, tools, config, [result | results])
-      {:pending, request} -> {:pending, request, Enum.reverse(results), remaining}
-      {:error, %Error{}} = error -> error
+      {:ok, result} ->
+        notify(config, :tool_result, step, %{call: call, result: result})
+        collect(rest, tools, config, step, [result | results])
+
+      {:pending, request} ->
+        {:pending, request, Enum.reverse(results), remaining}
+
+      {:error, %Error{}} = error ->
+        error
     end
+  end
+
+  defp notify(config, type, step, data) do
+    Event.notify(config.on_event, %Event{type: type, step: step, data: data})
   end
 
   defp run_one(%LlmCall.ToolCall{arguments_error: error} = call, _tools, config)
