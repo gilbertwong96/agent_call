@@ -3,7 +3,9 @@ defmodule AgentCall.Fixtures do
   Canonical wire fixtures for the fixture HTTP server.
 
   They return encoded bodies, ready for `AgentCall.TestHTTPServer.put_response/1`,
-  so a test scripts a provider response without assembling JSON by hand.
+  so a test scripts a provider response without assembling JSON by hand. The
+  `*_stream` builders return provider-shaped `text/event-stream` bodies, encoded
+  chunk by chunk, so the stream tests run the protocol layer for real.
   """
 
   @doc """
@@ -65,6 +67,160 @@ defmodule AgentCall.Fixtures do
       ],
       "usage" => usage(10, 2)
     })
+  end
+
+  @doc """
+  An OpenAI Chat `text/event-stream` body for `put_response/1`.
+
+  `chunks` are the provider's wire chunks in order; `:done` writes the `[DONE]`
+  terminator. A stream that leaves it out is a truncated body, which is an
+  `:llm` error rather than a synthesized stop.
+  """
+  @spec openai_chat_stream([map() | :done]) :: String.t()
+  def openai_chat_stream(chunks) when is_list(chunks) do
+    Enum.map_join(chunks, fn
+      :done -> "data: [DONE]\n\n"
+      chunk -> "data: " <> JSON.encode!(chunk) <> "\n\n"
+    end)
+  end
+
+  @doc """
+  A streamed OpenAI Chat text answer.
+
+  `deltas` are the text fragments in order, followed by the finish reason, the
+  usage and the terminator, so the assembled response matches
+  `openai_chat_text/2`'s content and counters.
+  """
+  @spec openai_chat_text_stream([String.t()]) :: String.t()
+  def openai_chat_text_stream(deltas) when is_list(deltas) do
+    openai_chat_stream(
+      Enum.map(deltas, &openai_chat_delta_chunk(%{"content" => &1})) ++
+        [finish_chunk("stop"), usage_chunk(10, 2), :done]
+    )
+  end
+
+  @doc """
+  A streamed OpenAI Chat tool call whose arguments arrive as two fragments.
+
+  `arguments` is encoded as the `function.arguments` JSON string, as
+  `openai_chat_tool_call/3` receives it; splitting the encoding proves the
+  assembler joins fragments instead of reading one chunk.
+  """
+  @spec openai_chat_tool_call_stream(String.t(), map(), String.t()) :: String.t()
+  def openai_chat_tool_call_stream(name, arguments, id \\ "call_1") do
+    {head, tail} = split_arguments(JSON.encode!(arguments))
+
+    openai_chat_stream([
+      openai_chat_delta_chunk(%{
+        "tool_calls" => [
+          %{
+            "index" => 0,
+            "id" => id,
+            "type" => "function",
+            "function" => %{"name" => name, "arguments" => head}
+          }
+        ]
+      }),
+      openai_chat_delta_chunk(%{
+        "tool_calls" => [%{"index" => 0, "function" => %{"arguments" => tail}}]
+      }),
+      finish_chunk("tool_calls"),
+      usage_chunk(10, 2),
+      :done
+    ])
+  end
+
+  @doc """
+  One OpenAI Chat `delta` chunk, for a stream a test scripts itself.
+  """
+  @spec openai_chat_delta_chunk(map()) :: map()
+  def openai_chat_delta_chunk(delta) when is_map(delta) do
+    %{
+      "id" => "chatcmpl-stream",
+      "model" => "test",
+      "choices" => [%{"index" => 0, "delta" => delta, "finish_reason" => nil}]
+    }
+  end
+
+  @doc """
+  An Anthropic Messages `text/event-stream` body for `put_response/1`.
+
+  `events` are the provider's wire events in order. Anthropic terminates with a
+  `message_stop` event rather than a sentinel, so the caller scripts it.
+  """
+  @spec anthropic_stream([map()]) :: String.t()
+  def anthropic_stream(events) when is_list(events) do
+    Enum.map_join(events, fn event -> "data: " <> JSON.encode!(event) <> "\n\n" end)
+  end
+
+  @doc """
+  A streamed Anthropic thinking block.
+
+  `deltas` are the thinking text fragments; `signature` arrives after them in
+  its own event when given, as a signed block does.
+  """
+  @spec anthropic_thinking_stream([String.t()], String.t() | nil) :: String.t()
+  def anthropic_thinking_stream(deltas, signature \\ nil) do
+    signature_events =
+      if is_binary(signature) do
+        [
+          %{
+            "type" => "content_block_delta",
+            "index" => 0,
+            "delta" => %{"type" => "signature_delta", "signature" => signature}
+          }
+        ]
+      else
+        []
+      end
+
+    anthropic_stream(
+      [
+        %{
+          "type" => "message_start",
+          "message" => %{
+            "id" => "msg_stream",
+            "model" => "test",
+            "usage" => %{"input_tokens" => 12, "output_tokens" => 1}
+          }
+        },
+        %{
+          "type" => "content_block_start",
+          "index" => 0,
+          "content_block" => %{"type" => "thinking", "thinking" => ""}
+        }
+      ] ++
+        Enum.map(deltas, fn text ->
+          %{
+            "type" => "content_block_delta",
+            "index" => 0,
+            "delta" => %{"type" => "thinking_delta", "thinking" => text}
+          }
+        end) ++
+        signature_events ++
+        [
+          %{"type" => "content_block_stop", "index" => 0},
+          %{
+            "type" => "message_delta",
+            "delta" => %{"stop_reason" => "end_turn", "stop_sequence" => nil},
+            "usage" => %{"output_tokens" => 5}
+          },
+          %{"type" => "message_stop"}
+        ]
+    )
+  end
+
+  defp finish_chunk(finish_reason) do
+    %{"choices" => [%{"index" => 0, "delta" => %{}, "finish_reason" => finish_reason}]}
+  end
+
+  defp usage_chunk(prompt_tokens, completion_tokens) do
+    %{"choices" => [], "usage" => usage(prompt_tokens, completion_tokens)}
+  end
+
+  defp split_arguments(encoded) do
+    at = div(byte_size(encoded), 2)
+    {binary_part(encoded, 0, at), binary_part(encoded, at, byte_size(encoded) - at)}
   end
 
   defp wire_tool_call({name, arguments, id}) do

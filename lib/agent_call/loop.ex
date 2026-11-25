@@ -117,7 +117,7 @@ defmodule AgentCall.Loop do
   defp request_turn(state) do
     notify(state, %Event{type: :step_started, step: state.step, data: %{}})
 
-    case complete(state.client, %{state.request | messages: state.messages}, state.config) do
+    case response(state) do
       {:ok, %Response{} = response} ->
         notify(state, %Event{type: :step_finished, step: state.step, data: %{response: response}})
 
@@ -139,8 +139,21 @@ defmodule AgentCall.Loop do
             dispatch(%{state | messages: state.messages ++ [assistant]}, response, calls)
         end
 
-      {:error, %LlmCall.Error{} = error} ->
-        finish(state, {:error, %Error{kind: :llm, message: error.message, cause: error}})
+      {:error, %Error{} = error} ->
+        finish(state, {:error, error})
+    end
+  end
+
+  # Both reading modes answer with `{:ok, response} | {:error, Error}`: the
+  # request that the context policy allowed is the one that is sent, and a
+  # streamed turn's assembled response replaces the non-streaming one.
+  defp response(state) do
+    request = %{state.request | messages: state.messages}
+
+    if state.config.stream do
+      AgentCall.Stream.run(state.client, request, state.config, state.step)
+    else
+      complete(state.client, request, state.config)
     end
   end
 
@@ -234,13 +247,13 @@ defmodule AgentCall.Loop do
   end
 
   defp complete(client, request, config) do
-    LlmCall.complete(client, request, call_options(config))
-  end
+    case LlmCall.complete(client, request, Options.call_options(config)) do
+      {:ok, %Response{} = response} ->
+        {:ok, response}
 
-  # `LlmCall.complete/3` accepts only these two options; the rest of `Options` is
-  # the loop's own and would be rejected as a provider validation error.
-  defp call_options(%Options{codec: codec, headers: headers}) do
-    Enum.reject([codec: codec, headers: headers], fn {_key, value} -> is_nil(value) end)
+      {:error, %LlmCall.Error{} = error} ->
+        {:error, %Error{kind: :llm, message: error.message, cause: error}}
+    end
   end
 
   defp result(state, response, transcript) do

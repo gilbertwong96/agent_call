@@ -104,15 +104,15 @@ defmodule AgentCall do
   end
 
   # Validation has already run, so this is the first event of every accepted
-  # run. Streaming arrives in a later task; a context policy is configured or
-  # not, and `context?:` reports which.
+  # run. `stream?` reports the reading mode the run will use; a context policy
+  # is configured or not, and `context?:` reports which.
   defp notify_started(config, tools, resumed?) do
     Event.notify(config.on_event, %Event{
       type: :run_started,
       step: nil,
       data: %{
         resumed?: resumed?,
-        stream?: false,
+        stream?: config.stream,
         max_steps: config.max_steps,
         tools: tools |> Map.keys() |> Enum.sort(),
         context?: not is_nil(config.context)

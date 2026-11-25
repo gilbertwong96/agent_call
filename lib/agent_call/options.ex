@@ -77,6 +77,15 @@ defmodule AgentCall.Options do
     end
   end
 
+  @doc false
+  # `LlmCall.complete/3` and `LlmCall.stream/3` accept only these two options; the
+  # rest of `Options` is the loop's own and would be rejected as a provider
+  # validation error.
+  @spec call_options(t()) :: keyword()
+  def call_options(%__MODULE__{codec: codec, headers: headers}) do
+    Enum.reject([codec: codec, headers: headers], fn {_key, value} -> is_nil(value) end)
+  end
+
   defp validate(opts, allowed) do
     with :ok <- validate_keyword(opts),
          :ok <- validate_keys(opts, allowed) do
