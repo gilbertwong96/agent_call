@@ -11,7 +11,8 @@ Module namespace: `AgentCall`
 takes a client, a canonical request and options, sends the request, runs the
 tools the model asks for with `ToolCall.run/4`, appends the results, and repeats
 until the model stops asking or the budget runs out. It returns the final
-response, the whole transcript and the counters that describe what happened.
+response, the transcript the model was last given, and the counters that
+describe what happened.
 
 The loop itself is small. The value is getting its hard edges right once, in a
 library that can be tested against fixtures: parallel and streamed call
@@ -33,6 +34,10 @@ store, no application config and no global state.
 While it runs, an `on_event:` observer reports step, token and tool boundaries so
 a product can show the work as it happens. The observer is read-only: it cannot
 change a call, a result or an outcome.
+
+Before each request, a caller-supplied `context:` policy may pass the transcript
+through, replace it with a compacted one, or stop the run. The library never
+counts tokens or drops a message on its own.
 
 ## 2. Position
 
@@ -74,6 +79,9 @@ with them.
   events; it does not change the outcome
 - an event bus: `on_event:` calls the caller's function in the loop's process;
   there is no queue, topic, replay or delivery guarantee beyond "in order"
+- a context manager: it exposes a `context:` policy before each request, but
+  owns no tokenizer, model window, trimming or summary. The caller decides
+  whether to pass through, compact or stop.
 
 ### 2.3 Relationship to `llm_call` and `tool_call`
 
@@ -115,12 +123,16 @@ conversation is routed.
 - Testable end to end against a local HTTP fixture server, the way `llm_call`
   tests codecs — no network, no mocking of the protocol layer.
 - Honest outcomes. A run that the loop itself stopped short — budget reached,
-  approval needed — never returns `{:ok, _}`. A provider-side truncation
-  (`:max_tokens`, `:content_filter`) is a normal model outcome, so it is carried
-  in `Result.stop_reason` rather than flattened into success or hidden.
+  approval needed, or a context policy stopped it — never returns `{:ok, _}`. A
+  provider-side truncation (`:max_tokens`, `:content_filter`) is a normal model
+  outcome, so it is carried in `Result.stop_reason` rather than flattened into
+  success or hidden.
 - Observable while it runs: an observe-only callback reports step, token and
   tool boundaries as they happen, so a product can render the loop live without
   this library owning a process.
+- Context is a caller policy: before each request, a `context:` function may
+  pass the transcript through, replace it, or stop the run. The library never
+  trims silently and owns no tokenizer.
 - No provider-specific branch anywhere in this library.
 
 ## 4. Non-goals for 0.1
@@ -134,7 +146,10 @@ conversation is routed.
   caller, as in `llm_call`.
 - Control through the observer. `on_event:` is read-only: it cannot halt, skip
   or alter a call, and a callback error cannot change the run. Stopping a run
-  early needs an explicit control option, not an observer return value.
+  early is the `context:` policy's decision, not an observer return value.
+- Built-in context management: token counting, model-window lookup, trimming,
+  summarization, or a default compaction policy. The `context:` seam is the
+  library's whole contribution; the caller implements the policy.
 - A durable event log or trace. The library emits events; recording them is the
   caller's job.
 - Parallel tool execution. 0.1 runs calls serially; `max_concurrency:` is the
@@ -167,9 +182,13 @@ conversation is routed.
 8. **Observation is not control.** The observer sees step, token and tool
    boundaries in order; its return value is ignored and its errors never change
    the outcome. The library keeps no event history.
-9. **One error type at the boundary.** `kind` says who is at fault;
-   `cause` keeps the original `LlmCall.Error` for a caller that wants
-   retryability.
+9. **Context is a policy, not a default.** Before each request the caller may
+   pass the transcript through, replace it, or stop; the library never counts
+   tokens, looks up a model window, or drops a message on its own. The transcript
+   is what the model saw, and the event stream is the full history.
+10. **One error type at the boundary.** `kind` says who is at fault;
+    `cause` keeps the original `LlmCall.Error` for a caller that wants
+    retryability.
 
 ## 6. Constraints
 
@@ -194,6 +213,7 @@ Hard facts this design lives with, each verified against the dependency:
 | `LlmCall.stream/3` accepts `on_event:`, an observe-only 1-arity function whose return is ignored; a failure while reading raises `LlmCall.HTTP.Error` carrying an `%LlmCall.Error{}` | `deps/llm_call/lib/llm_call/stream.ex`, `http/error.ex` |
 | `LlmCall.Tools.expand/2` turns modules, `{module, opts}` and specs into `%LlmCall.ToolSpec{}`; a module that does not `use ToolCall` is a `:validation` error | `deps/llm_call/lib/llm_call/tools.ex` |
 | A stream that ends without its protocol terminator is an error, not a synthesized stop | `llm_call` design §12 |
+| Capabilities are protocol-level; a model's context limit surfaces as a provider error, never a local fact | `deps/llm_call/lib/llm_call/capabilities.ex` |
 
 Dependencies: `llm_call ~> 0.2` and `tool_call ~> 0.4`, both direct. Elixir
 `~> 1.18`, matching `llm_call`.
@@ -249,6 +269,28 @@ one-shot outcome model: errors and pauses become awkward inside an `Enumerable`,
 and a caller that wants only the result must reduce. That is A3 in a different
 dress. Rejected for 0.1.
 
+### Context
+
+Three ways to keep a growing transcript inside a model window were weighed.
+
+**C1 — no seam; the caller pre-trims and restarts.** Smallest API, but the loop
+grows the transcript after the caller has handed it over. When the window fills
+mid-run there is no place to intervene; the provider fails the run after tools
+have already run. Rejected.
+
+**C2 — a caller-supplied policy before every request (chosen).** A `context:`
+function receives the current transcript plus the step, the step budget, the
+last turn's usage and the request; it returns the messages to send or a stop.
+The caller owns token counting, window lookup, trimming and summarization. The
+loop owns only the call site and the transcript replacement.
+
+**C3 — library-owned context management.** Built-in tokenizers, model windows,
+trimming or summarizing. Rejected: tokenizers and windows are model data
+`llm_call` deliberately does not own, summarization is another model call with
+its own cost and failure modes, and a default would silently change what the
+model sees. Automatic retry on a provider context error is rejected for the same
+reason plus provider-specific error detection.
+
 ## 8. Architecture
 
 ```text
@@ -284,10 +326,14 @@ dress. Rejected for 0.1.
 4. **Observer** — emits `%AgentCall.Event{}` at step, token, tool and approval
    boundaries; the caller's function runs in the same process and its return is
    ignored.
-5. **Types** — `Result`, `Pending`, `Error`, `Event`; plain structs, no behaviour.
+5. **Context policy** — a caller function called before every request; it may
+   replace the messages or stop the run, and the transcript follows what it
+   returns.
+6. **Types** — `Result`, `Pending`, `Error`, `Event`; plain structs, no behaviour.
 
 Events leave the loop through the observer; they are not a return value and not
-a stored log.
+a stored log. The context policy sits between the budget check and the request,
+not between the model and a tool call.
 
 `LlmCall` keeps the transport, the codecs and the JSON seam. `ToolCall` keeps
 schema derivation and execution policy. Neither is wrapped.
@@ -319,6 +365,7 @@ tools the model may call are the tools this loop can run. There is no second
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
 | `format_result:` | `&__MODULE__.default_format/1` | `(term() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
+| `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; see §9.7. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
 
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
@@ -326,9 +373,9 @@ reject it as a `:validation` error attributed to the provider, which reads as th
 wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
 non-negative one, `format_result:` a 1-arity function, `on_event:` a 1-arity
 function or `nil`, and `stream:` a boolean; anything else is a `:configuration`
-error. `timeout:` is not a call option — it is
-`%LlmCall.Client{timeout:}` for reads and `http_opts: [request_timeout: …]` for the
-request.
+error. `context:` must be a 2-arity function or `nil`. `timeout:` is not a call
+option — it is `%LlmCall.Client{timeout:}` for reads and
+`http_opts: [request_timeout: …]` for the request.
 
 `tool_opts:` is forwarded verbatim, so a caller may pass `approval: :granted` to
 auto-approve every call and never see a `Pending`. `resume/3` overrides
@@ -343,35 +390,43 @@ without printable limits — a truncated map is a different bug than a large one
 ### 9.2 `Result`
 
 ```elixir
-defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason]
+defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :halt_reason]
 
 @type t :: %__MODULE__{
-        response: LlmCall.Response.t(),
+        response: LlmCall.Response.t() | nil,
         transcript: [LlmCall.Message.t()],
         usage: LlmCall.Usage.t() | nil,
-        steps: pos_integer(),
+        steps: non_neg_integer(),
         tool_calls: non_neg_integer(),
-        stop_reason: LlmCall.stop_reason()
+        stop_reason: LlmCall.stop_reason() | nil,
+        halt_reason: nil | :budget | {:context, term()}
       }
 ```
 
-`Result` carries the final `%LlmCall.Response{}`, the whole `transcript` as
-`[%LlmCall.Message{}]`, summed `usage`, `steps` taken (model turns), how many tool
-results the loop produced (`tool_calls`), and `stop_reason`, which is the final
-response's own `LlmCall.stop_reason()`
-(`:end_turn | :max_tokens | :content_filter | :error | …`) rather than a value of
-our own. `{:ok, _}` means "the model asked for no more tools"; it does not claim
-the answer was complete. A `:max_tokens` finish therefore stays visible in
+`Result` carries the final `%LlmCall.Response{}` (nil only when a context policy
+stopped before the first request), the `transcript` the model was last given,
+summed `usage`, `steps` taken (model turns), how many tool results the loop
+produced (`tool_calls`), `stop_reason`, which is the final response's own
+`LlmCall.stop_reason()` (`:end_turn | :max_tokens | :content_filter | :error | …`)
+rather than a value of our own, and `halt_reason`, which is `nil` for a normal
+finish, `:budget` when the step budget stopped dispatch, and `{:context, reason}`
+when the context policy stopped the run.
+
+`{:ok, _}` means "the model asked for no more tools"; it does not claim the
+answer was complete. A `:max_tokens` finish therefore stays visible in
 `stop_reason` instead of being flattened into success.
+
+A context policy may replace the transcript (§9.7). `Result.transcript` is the
+model-visible context, not an audit log: the event stream is the full history.
 
 `{:exhausted, result}` carries the transcript so far, including the assistant turn
 whose tool calls did not run, so the caller can see what the model asked for and
-decide whether to raise the budget.
+decide whether to raise the budget. `halt_reason` says why the loop stopped.
 
 ### 9.3 `Pending`
 
 ```elixir
-defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool_calls, :usage]
+defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
 
 @type t :: %__MODULE__{
         request: LlmCall.Request.t(),
@@ -381,14 +436,17 @@ defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool
         remaining: [LlmCall.ToolCall.t()],
         steps: non_neg_integer(),
         tool_calls: non_neg_integer(),
-        usage: LlmCall.Usage.t() | nil
+        usage: LlmCall.Usage.t() | nil,
+        last_usage: LlmCall.Usage.t() | nil
       }
 ```
 
 `Pending` carries the serializable `%ToolCall.Approval.Request{}`, the request
 being run, the transcript up to the pause (assistant turn included), the results
 already produced in this turn, the calls still to dispatch — the paused one first
-— and the counters so a resumed run reports totals once. `request` is required,
+— and the counters so a resumed run reports totals once. `usage` is the
+accumulated total; `last_usage` is the paused turn's own usage, kept so the
+context policy sees the last prompt size after a resume. `request` is required,
 not optional: `resume/3` receives no request, and needs it to rebuild the
 dispatch map and continue the conversation.
 
@@ -413,8 +471,13 @@ One error type at the boundary:
 
 `resume(client, pending, opts)` takes `approval:` (`:granted | :denied`,
 required) plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
-`max_result_bytes:`, `format_result:`, `on_event:`, `codec:` and `headers:` the
-continued run needs.
+`max_result_bytes:`, `format_result:`, `on_event:`, `context:`, `codec:` and
+`headers:` the continued run needs.
+
+`context:` is re-supplied, not stored in `Pending`: a policy is code, and the
+resumed run is a new call. It runs before the next request, not before the
+re-dispatched head call; `pending.transcript` is the context at the pause,
+already compacted if the policy compacted it.
 
 It re-dispatches the head of `pending.remaining` with the approval decision, then
 runs the rest of `remaining` in order and sends **one** user turn of results in
@@ -444,6 +507,7 @@ defstruct [:type, :step, :data]
 
 @type type ::
         :run_started
+        | :context_updated
         | :step_started
         | :text_delta
         | :thinking_delta
@@ -469,7 +533,8 @@ or a job and lets the observer hand events to the UI process.
 
 | Event | When | Payload |
 | --- | --- | --- |
-| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()]}` |
+| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()], context?: boolean}` |
+| `:context_updated` | when the policy returns a different message list | `%{before: non_neg_integer, after: non_neg_integer}` |
 | `:step_started` | before each model request | `%{}`; the step is on the event |
 | `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
 | `:thinking_delta` | as thinking text arrives, only with `stream: true` | `%{text: String.t()}` |
@@ -477,7 +542,7 @@ or a job and lets the observer hand events to the UI process.
 | `:tool_result` | after a call is rendered | `%{call: LlmCall.ToolCall.t(), result: LlmCall.ToolResult.t()}` |
 | `:step_finished` | after the response is complete, before dispatch | `%{response: LlmCall.Response.t()}` |
 | `:approval_required` | when a call pauses | `%{pending: AgentCall.Pending.t()}` |
-| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer()}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
+| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
 
 Guarantees:
 
@@ -489,8 +554,16 @@ Guarantees:
   the assembled response and carries it whole, so a non-streaming UI is complete
   without delta events. A turn that errors before a response exists emits no
   `:step_finished`; `:finished(:error)` is the ending.
-- A model turn is one `:step_started` / `:step_finished` pair; the tool events
-  for its calls fall between `:step_finished` and the next `:step_started`.
+- A model turn is one `:step_started` / `:step_finished` pair; `:context_updated`
+  may immediately precede `:step_started`, and the tool events for the turn's
+  calls fall between `:step_finished` and the next `:context_updated` /
+  `:step_started`.
+- The context policy runs after the budget check and before `:step_started`.
+  When it returns a different message list, `:context_updated` is emitted first;
+  when it returns `{:stop, reason}`, no `:step_started` follows and
+  `:finished(:exhausted, halt_reason: {:context, reason})` ends the run.
+  `halt_reason` is `:budget` or `{:context, reason}` on `:exhausted`, and `nil`
+  on the other endings.
 - Every dispatched call is announced before it runs. A call that pauses is
   announced, then `:approval_required` follows and no `:tool_result` exists yet;
   `resume/3` announces the same head call again before producing the result. A UI
@@ -506,12 +579,75 @@ Guarantees:
   event carries a `client`, header, credential or provider payload.
 - A UI that appended delta events uses `:step_finished` to settle the step, not
   to render the same text again.
-- Events are not stored. A caller that wants a trace records them; the transcript
-  remains the replay artifact.
+- Events are not stored. A caller that wants a full history records them; the
+  transcript is the model-visible context, which a policy may have replaced.
 
 `resume/3` emits `:run_started` with `resumed?: true` and continues step
 numbering from `pending.steps`; the resumed head call keeps the step it was
 announced under before the pause.
+
+### 9.7 Context policy
+
+```elixir
+@type info :: %{
+        step: pos_integer(),
+        max_steps: pos_integer(),
+        usage: LlmCall.Usage.t() | nil,
+        request: LlmCall.Request.t()
+      }
+
+@type decision ::
+        {:cont, [LlmCall.Message.t()]}
+        | {:stop, term()}
+```
+
+`context:` is a 2-arity function called **before every model request**, after
+the step-budget check and before `:step_started`. A module works too: pass
+`&MyContext.fit/2`. It receives the current
+messages; `info` carries the turn number, the step budget, the last response's
+`LlmCall.Usage` (nil on the first request; `pending.last_usage` after a resume)
+and the request being run, with `info.request.messages` equal to the first
+argument. It decides:
+
+- `{:cont, messages}` — send these messages. Returning the input unchanged is
+  the no-op policy; returning a shorter list with old turns dropped, or a
+  summarized one, is compaction. The returned list becomes the loop's messages
+  and therefore the transcript.
+- `{:stop, reason}` — stop before the request. The run returns
+  `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no model call is
+  made. If the policy stops before the first turn, `response` and `stop_reason`
+  are `nil` and `steps` is `0`.
+
+The policy owns the decision the library cannot make: token counting, the model
+window, what to keep, whether to summarize, and whether to stop. The library
+does none of it. `info.usage` is the provider's own count for the last request,
+which a policy can use instead of tokenizing everything; the current tool
+results are not in it yet.
+
+The returned list must be a non-empty list of `%LlmCall.Message{}`. Tool-call and
+tool-result pairing is the policy's responsibility: `llm_call` validates the
+next request, and a broken pairing is an `:llm` error, not something the loop
+repairs. A policy that raises or returns anything else is a `:configuration`
+error; the loop does not crash on caller code.
+
+```elixir
+context: fn messages, info ->
+  if MyTokens.count(messages) > MyWindow.for(info.request.model) do
+    {:cont, MyCompactor.compact(messages)}
+  else
+    {:cont, messages}
+  end
+end
+```
+
+A compaction replaces the transcript. `Result.transcript` and
+`Pending.transcript` are the context the model actually saw; the event stream
+is the full history. `resume/3` re-supplies `context:` because a function is
+not serializable and the resumed run is a new call.
+
+If the policy lets a request through and the provider still rejects it as too
+long, the run returns `{:error, %Error{kind: :llm}}`; there is no automatic
+retry. The policy is the prevention; the provider error is the fallback.
 
 ## 10. The loop
 
@@ -523,19 +659,32 @@ run(client, request, opts):
 turn(step, messages, counters, tools, opts, request):
   # The budget is checked before the request, and again before any tool runs.
   # A turn at the budget still gets its answer; its tools do not run.
-  step > max_steps -> {:exhausted, result(transcript: messages)}
+  step > max_steps -> {:exhausted, result(transcript: messages, halt_reason: :budget)}
 
-  response  = complete(client, %{request | messages: messages}, opts)
-  assistant = %Message{role: :assistant, content: response.content}
-  calls     = LlmCall.Response.tool_calls(response)
+  info = %{
+    step: step,
+    max_steps: max_steps,
+    usage: counters.last_usage,
+    request: %{request | messages: messages}
+  }
 
-  []    -> {:ok, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)}
-  calls ->
-      if step == max_steps,
-        do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)},
-        else: dispatch(step, messages, assistant, calls, ...)
+  case fit(messages, info) do
+    {:stop, reason} ->
+      {:exhausted, result(transcript: messages, halt_reason: {:context, reason})}
 
-dispatch(step, messages, assistant, calls, tools, opts, counters):
+    {:cont, messages} ->
+      response  = complete(client, %{request | messages: messages}, opts)
+      assistant = %Message{role: :assistant, content: response.content}
+      calls     = LlmCall.Response.tool_calls(response)
+
+      []    -> {:ok, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)}
+      calls ->
+          if step == max_steps,
+            do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason, halt_reason: :budget)},
+            else: dispatch(step, messages, assistant, calls, tools, opts, counters, request)
+  end
+
+dispatch(step, messages, assistant, calls, tools, opts, counters, request):
   case run_serial(calls, tools, opts) do
     {:ok, results} ->
       turn(step + 1,
@@ -550,14 +699,21 @@ dispatch(step, messages, assistant, calls, tools, opts, counters):
   end
 ```
 
-Three rules the pseudocode pins, each of which a naive loop gets wrong:
+`fit/2` is the caller's `context:` policy, or a pass-through when none is
+configured.
+
+Four rules the pseudocode pins, each of which a naive loop gets wrong:
 
 1. **The guard is at entry and before dispatch.** Only checking it on the
    no-calls branch lets a model call tools forever.
 2. **A turn at `max_steps` still receives its answer; its tool calls do not
    run.** Running them would mean spending side effects after the budget is gone.
-3. **`{:exhausted, _}` carries the transcript so far**, so the caller can see what
-   the model asked for and decide whether to raise the budget.
+3. **`{:exhausted, _}` carries the transcript so far and a `halt_reason`**, so the
+   caller can see what the model asked for and why the loop stopped.
+4. **The context policy runs after the budget check and before the request.**
+   `{:cont, messages}` replaces the transcript; `{:stop, reason}` is an
+   `:exhausted` run with `halt_reason: {:context, reason}`, never `:ok` and never
+   an `:llm` error. Nothing else in the loop drops a message.
 
 Two shapes matter and are not interchangeable: the assistant turn carries the
 response's content verbatim (including `ToolCall` parts), and the tool results go
@@ -596,6 +752,11 @@ threads (`strict:`), not `tool_call` run options; run options live in
 
 | Situation | Behaviour |
 | --- | --- |
+| Context policy returns `{:cont, messages}` with a different list | Send the new list; emit `:context_updated`; the transcript becomes the model-visible context. |
+| Context policy returns `{:stop, reason}` | `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no request is made. `response` is `nil` if no turn ran. |
+| Context policy raises or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |
+| Context policy returns messages that break tool pairing | The next `llm_call` request returns `:llm`; the loop does not repair it. |
+| The provider rejects a request the policy allowed | `{:error, %Error{kind: :llm}}`; no retry; the policy is the prevention. |
 | `call.arguments_error` is set | Do not call the tool. Send a `ToolResult` (`is_error: true`) naming the reason, so the model can repair. |
 | Tool returns `{:ok, value}` | `ToolResult` with `format_result(value)`, capped at `max_result_bytes:`. |
 | Rendered result is empty or whitespace-only | Substitute `"(no output)"`. Anthropic rejects a `tool_result` whose text block is empty *or* whitespace-only, so passing an empty string through would fail one codec and pass three. |
@@ -608,7 +769,7 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | `resume/3` given a `Pending` whose head call no longer matches its approval | `:configuration` error before any call runs. |
 | `LlmCall.complete/3` returns `{:error, err}` | `{:error, %Error{kind: :llm, cause: err}}`. No retry. |
 | Streaming raises `LlmCall.HTTP.Error` | Rescued and mapped to `{:error, %Error{kind: :llm, cause: err}}`; stream mode and complete mode report the same outcome type. |
-| `max_steps` reached with calls pending | `{:exhausted, _}`; the calls do not run. The caller's budget is not a normal finish. |
+| `max_steps` reached with calls pending | `{:exhausted, _}` with `halt_reason: :budget`; the calls do not run. The caller's budget is not a normal finish. |
 | Rendered result exceeds the cap | Truncate and say so in the content — the marker is part of the text the model sees. |
 
 Truncation and `is_error` both land in the content text because OpenAI has no
@@ -619,10 +780,12 @@ reason is the builder's.
 ## 13. Streaming
 
 With `stream: true`, each turn is `LlmCall.stream/3` folded by the loop itself.
-`%LlmCall.StreamAssembler{}` supplies **only** the tool calls — `feed/2` handles
-tool-call and stop events and ignores everything else — so text, thinking, `Raw`
-parts, usage and the stop reason are this library's accumulator. The contract has
-to be written down or the two reading modes disagree:
+The context policy runs before the stream is started, so it sees and may replace
+the messages that are streamed. `%LlmCall.StreamAssembler{}` supplies **only**
+the tool calls — `feed/2` handles tool-call and stop events and ignores
+everything else — so text, thinking, `Raw` parts, usage and the stop reason are
+this library's accumulator. The contract has to be written down or the two
+reading modes disagree:
 
 | Part | Folded from |
 | --- | --- |
@@ -670,9 +833,10 @@ usage has `usage: nil`, not a zeroed struct.
 
 `lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
 `lib/agent_call/result.ex`, `pending.ex`, `error.ex` and `event.ex` hold the four
-public structs. The loop, the dispatch map, the result renderer and the stream
-accumulator are internal modules; their names and boundaries are the builder's,
-and nothing outside the package may depend on them.
+public structs; `context.ex` holds the `AgentCall.Context` policy types. The
+loop, the dispatch map, the result renderer and the stream accumulator are
+internal modules; their names and boundaries are the builder's, and nothing
+outside the package may depend on them.
 
 `test/support/` holds the fixture HTTP server and the stub tool modules; they are
 test support, not part of the design. There is no configuration file, no
@@ -696,6 +860,16 @@ The suite must not need a live API. A local fixture server per codec, as
   deltas arrive in order with `stream: true`.
 - **Resume events:** `:run_started` carries `resumed?: true`, step numbering
   continues from `pending.steps`, and the paused head is announced again.
+- **Context policy:** a pass-through returns the same list and emits no
+  `:context_updated`; a compaction sends the compacted messages to the fixture
+  server, emits `:context_updated`, and replaces `Result.transcript`; a stop at
+  step 1 returns `{:exhausted, %Result{response: nil, steps: 0, halt_reason: ...}}`;
+  a stop after a turn keeps the last response; a raise or bad return is a
+  `:configuration` error; a pairing-breaking return is an `:llm` error.
+- **Context inputs and resume:** `info.step`, `info.max_steps` and `info.usage`
+  follow §9.7 (usage is nil on the first request), the policy is not called when
+  the step budget is already exhausted, and `resume/3` re-supplies `context:`
+  before the resumed request.
 - **Honesty tests:** `{:exhausted, _}` is never `{:ok, _}`; `{:pending, _}` is
   never `{:ok, _}`; a truncated result says so; a `:max_tokens` finish surfaces in
   `stop_reason` rather than as a plain success; a stream without `finish/1` cannot
@@ -733,6 +907,11 @@ gate failure, by design.
 - `AgentCall.Event` is public. A new event type can appear in a minor release, so
   a consumer needs a catch-all clause; removing or renaming an event type is
   breaking.
+- `AgentCall.Context` is a public type. A new `decision` variant is breaking;
+  `Result.halt_reason` and the nilable `response` are additive, but a consumer
+  must handle a policy stop.
+- A context policy is code, not data: it is not stored in `Pending`, so a resumed
+  run must supply it again.
 - The transcript is `llm_call`'s canonical message form. An `llm_call` breaking
   change to that form is a breaking dependency bump here.
 - An unknown option is rejected, so a new option is additive. A new outcome
@@ -754,8 +933,11 @@ If any of these appear, the design has drifted:
 - provider-specific branches anywhere in this library
 - a second `tools:` option that can disagree with `request.tools`
 - a retry loop or a backoff policy
-- a callback that can change control flow inside the loop, or whose return value
-  is read
+- an observer callback that can change control flow; the only control callback
+  is the explicit `context:` policy
+- an implicit or default context policy: the loop never trims on its own
+- in-library token counting, window lookup, trimming or summarization
+- a transcript that drops messages without a context policy
 - events that carry client credentials, headers or provider payloads
 - an event history kept by the library
 - a fifth outcome variant
@@ -787,6 +969,11 @@ Settled:
 10. **Live observation is a 0.1 feature.** `on_event:` is typed and observe-only;
     token deltas exist only with `stream: true`; a run cannot be stopped by an
     observer return.
+11. **Context is a caller policy.** `context:` runs after the budget check and
+    before each request; it may pass through, compact or stop. A stop is
+    `:exhausted` with `halt_reason: {:context, reason}`. The transcript is
+    model-visible, the event stream is the full history, and the library owns no
+    tokenizer, model window, trimming or summary.
 
 ## 20. Design success criteria
 
@@ -805,6 +992,10 @@ This design is working if:
 - A product can render a run live — step, token, tool and approval boundaries —
   without the library owning a process or a store.
 - A bug in the observer cannot change the run's outcome.
+- A caller can compact, pass through or stop a run before a request without the
+  library owning a tokenizer or a model window.
+- No message is dropped without a context policy, and a policy stop is never
+  `:ok`; `halt_reason` says whether the budget or the policy stopped the run.
 - A `Pending` can be persisted as a binary and resumed without re-running a
   completed call.
 - Adding a tool module requires no `AgentCall` change, and adding a provider
@@ -828,4 +1019,6 @@ The rest is the builder's:
   oversized), and fixture layout.
 - Where inside each step the delta events are emitted, provided §9.6's order and
   the start/result pairing hold.
+- A reference compaction policy or example (not shipped); the `decision` union
+  and the `info` map are pinned.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
