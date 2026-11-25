@@ -143,6 +143,91 @@ defmodule AgentCall.Fixtures do
   end
 
   @doc """
+  A canonical Anthropic Messages response carrying `text` and finishing the turn.
+  """
+  @spec anthropic_text(String.t()) :: String.t()
+  def anthropic_text(text) do
+    JSON.encode!(%{
+      "id" => "msg_test",
+      "type" => "message",
+      "role" => "assistant",
+      "model" => "test",
+      "content" => [%{"type" => "text", "text" => text}],
+      "stop_reason" => "end_turn",
+      "stop_sequence" => nil,
+      "usage" => anthropic_usage()
+    })
+  end
+
+  @doc """
+  A canonical Anthropic Messages response carrying one `tool_use` block.
+
+  `id` is the `tool_use` id the result names as its `tool_use_id`.
+  """
+  @spec anthropic_tool_use(String.t(), map(), String.t()) :: String.t()
+  def anthropic_tool_use(name, arguments, id \\ "toolu_1") do
+    JSON.encode!(%{
+      "id" => "msg_test",
+      "type" => "message",
+      "role" => "assistant",
+      "model" => "test",
+      "content" => [%{"type" => "tool_use", "id" => id, "name" => name, "input" => arguments}],
+      "stop_reason" => "tool_use",
+      "stop_sequence" => nil,
+      "usage" => anthropic_usage()
+    })
+  end
+
+  @doc """
+  A canonical Gemini `generateContent` response carrying `text` and finishing
+  the turn.
+  """
+  @spec gemini_text(String.t()) :: String.t()
+  def gemini_text(text) do
+    gemini_response([%{"text" => text}])
+  end
+
+  @doc """
+  A canonical Gemini `generateContent` response carrying one `functionCall`.
+
+  Gemini identifies the call by function `name`, so no call id is sent.
+  """
+  @spec gemini_function_call(String.t(), map()) :: String.t()
+  def gemini_function_call(name, arguments) do
+    gemini_response([%{"functionCall" => %{"name" => name, "args" => arguments}}])
+  end
+
+  @doc """
+  A canonical OpenAI Responses response carrying `text` and finishing the turn.
+  """
+  @spec responses_text(String.t()) :: String.t()
+  def responses_text(text) do
+    responses_response([
+      responses_message([%{"type" => "output_text", "text" => text, "annotations" => []}])
+    ])
+  end
+
+  @doc """
+  A canonical OpenAI Responses response carrying one `function_call` item.
+
+  `arguments` is encoded as the item's arguments JSON string, and `call_id` is
+  what the `function_call_output` item answers.
+  """
+  @spec responses_function_call(String.t(), map(), String.t()) :: String.t()
+  def responses_function_call(name, arguments, call_id \\ "call_1") do
+    responses_response([
+      %{
+        "type" => "function_call",
+        "id" => "fc_test",
+        "call_id" => call_id,
+        "name" => name,
+        "arguments" => JSON.encode!(arguments),
+        "status" => "completed"
+      }
+    ])
+  end
+
+  @doc """
   An Anthropic Messages `text/event-stream` body for `put_response/1`.
 
   `events` are the provider's wire events in order. Anthropic terminates with a
@@ -208,6 +293,48 @@ defmodule AgentCall.Fixtures do
           %{"type" => "message_stop"}
         ]
     )
+  end
+
+  defp anthropic_usage, do: %{"input_tokens" => 10, "output_tokens" => 2}
+
+  defp gemini_response(parts) do
+    JSON.encode!(%{
+      "candidates" => [
+        %{
+          "content" => %{"role" => "model", "parts" => parts},
+          "finishReason" => "STOP",
+          "index" => 0
+        }
+      ],
+      "usageMetadata" => %{
+        "promptTokenCount" => 10,
+        "candidatesTokenCount" => 2,
+        "totalTokenCount" => 12
+      },
+      "modelVersion" => "test",
+      "responseId" => "resp_test"
+    })
+  end
+
+  defp responses_response(output) do
+    JSON.encode!(%{
+      "id" => "resp_test",
+      "object" => "response",
+      "model" => "test",
+      "status" => "completed",
+      "output" => output,
+      "usage" => %{"input_tokens" => 10, "output_tokens" => 2, "total_tokens" => 12}
+    })
+  end
+
+  defp responses_message(content) do
+    %{
+      "type" => "message",
+      "id" => "msg_test",
+      "role" => "assistant",
+      "status" => "completed",
+      "content" => content
+    }
   end
 
   defp finish_chunk(finish_reason) do
