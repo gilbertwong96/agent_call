@@ -1,0 +1,682 @@
+# AgentCall Design
+
+Status: draft for implementation
+Date: 2026-11-25
+Project: `agent_call`
+Module namespace: `AgentCall`
+
+## 1. Summary
+
+`AgentCall` runs the tool loop that `LlmCall` deliberately does not: one call
+takes a client, a canonical request and options, sends the request, runs the
+tools the model asks for with `ToolCall.run/4`, appends the results, and repeats
+until the model stops asking or the budget runs out. It returns the final
+response, the whole transcript and the counters that describe what happened.
+
+The loop itself is small. The value is getting its hard edges right once, in a
+library that can be tested against fixtures: parallel and streamed call
+fragments, arguments the model did not generate as valid JSON, a tool that wants
+human approval, a tool that fails or raises, a result too large for the next
+request, and a loop that must stop.
+
+The whole surface is two functions over data:
+
+```text
+AgentCall.run/3   -> {:ok | :exhausted, Result} | {:pending, Pending} | {:error, Error}
+AgentCall.resume/3 -> the same, after an approval decision
+```
+
+`run/3` is a complete tool loop in one call. `resume/3` continues a loop that
+paused on an approval request. There is no process, no supervision tree, no
+store, no application config and no global state.
+
+## 2. Position
+
+### 2.1 What problem this solves
+
+`LlmCall` names the agent loop as an anti-goal, and says so at the point of use:
+
+> Approvals, audits and timeouts stay in `tool_call`, and the follow-up request
+> stays with you: the library does not run an agent loop.
+
+So every caller writes the same glue: read `LlmCall.Response.tool_calls/1`, run
+each call through `ToolCall.run/4`, build a `%LlmCall.ToolResult{}`, append an
+assistant turn plus a user turn of results, send again, and decide when to stop.
+Every line of that glue has a hard edge.
+
+The gap is narrow and real. Elixir's agent layer is already built on `req_llm`:
+LangChain and Jido AI both depend on it. Both are frameworks — chains,
+workflows, durable actors. A thin, stateless, one-call loop over a canonical IR
+is unoccupied. It is also distribution: without an agent story, an `llm_call`
+user who wants one adopts a different substrate and takes their message shapes
+with them.
+
+### 2.2 What this is not
+
+`AgentCall` is not:
+
+- a framework: no chains, graphs, workflows, planning, memory or prompt templates
+- an orchestration runtime: no process per conversation, no durable actor, no
+  scheduler
+- a conversation store: no ETS, database or file format; `Pending` is data the
+  caller stores
+- a provider layer: providers remain `LlmCall` client modules; there is no
+  catalog, routing or auth here
+- a retry policy: it reports `LlmCall.Error.retryable?` and `retry_after_ms` and
+  leaves the decision to the caller
+- a tool framework: schema derivation, dispatch, approval, audit and timeouts
+  stay in `tool_call`
+- a streaming API: `stream: true` changes how a turn is read, not what `run/3`
+  returns
+
+### 2.3 Relationship to `llm_call` and `tool_call`
+
+`llm_call` owns the wire: canonical request/response/messages, the codecs, the
+client and the transport. `AgentCall` never re-encodes a request, never parses a
+provider payload, and never invents a canonical message shape. Its transcript is
+`LlmCall.Message` — assistant turns carry the response content verbatim,
+including `ToolCall` parts, and tool results are content parts in a **user**
+turn, which is `llm_call`'s canonical form.
+
+`tool_call` owns dispatch: a module declares its tools and their schemas from
+`@spec`/`@doc`, and `ToolCall.run/4` applies the module's approval, audit and
+timeout policies. `AgentCall` derives its dispatch map from
+`ToolCall.describe/2`, calls `ToolCall.run/4`, and turns the result into a
+`%LlmCall.ToolResult{}`. It does not derive a schema.
+
+`tool_call` is a direct dependency, not an implementation detail:
+`%ToolCall.Approval.Request{}` appears in this library's public `Pending` type.
+
+### 2.4 Relationship to LangChain and Jido AI
+
+| Project | Focus |
+| --- | --- |
+| LangChain Elixir | Chains, conversation flow, tool execution, callbacks |
+| Jido AI | Durable agents, actions, workflows, multi-agent orchestration |
+| `AgentCall` | One stateless tool loop over `llm_call`'s canonical IR |
+
+`AgentCall` can sit underneath those systems. It deliberately has no answer for
+what a framework answers: where state lives, how many agents exist, or how a
+conversation is routed.
+
+## 3. Goals
+
+- `AgentCall.run/3` performs a complete tool loop in one call.
+- Correct on the hard edges: streamed call assembly, invalid arguments, tool
+  failure, pending approval, result size, termination.
+- Pure data in, pure data out. No processes, no supervision tree, no store, no
+  application config, no globals.
+- Testable end to end against a local HTTP fixture server, the way `llm_call`
+  tests codecs — no network, no mocking of the protocol layer.
+- Honest outcomes. A run that the loop itself stopped short — budget reached,
+  approval needed — never returns `{:ok, _}`. A provider-side truncation
+  (`:max_tokens`, `:content_filter`) is a normal model outcome, so it is carried
+  in `Result.stop_reason` rather than flattened into success or hidden.
+- No provider-specific branch anywhere in this library.
+
+## 4. Non-goals for 0.1
+
+- Memory, RAG, prompt templates, planning, sub-agents, multi-agent orchestration.
+- Persistence of any kind, including resumable sessions across BEAM restarts.
+  `{:pending, _}` carries serializable data, but nothing here stores it.
+- A provider catalog or model routing. Providers remain caller modules.
+- HTTP retry, backoff, or rate limiting. The loop surfaces
+  `LlmCall.Error.retryable?` and `retry_after_ms`; the policy stays with the
+  caller, as in `llm_call`.
+- Event passthrough while streaming (callback or `Enumerable`). The loop
+  assembles streamed responses internally and returns the same `Result`.
+- Parallel tool execution. 0.1 runs calls serially; `max_concurrency:` is the
+  0.2 opt-in.
+- A public step machine. `run/3` is the only execution surface; approval is
+  expressed as data, not as an insertion point.
+- Tool schema authoring. `tool_call` derives schemas from `@spec`/`@doc`;
+  `llm_call` projects them per dialect. Neither job moves here.
+
+## 5. Design principles
+
+1. **One call, one outcome.** The caller gets a finished state, not a machine to
+   drive. Escape hatches are data (`Pending`) plus one resume function, not a
+   second API.
+2. **Honest outcomes.** `{:ok, _}` means the model asked for no more tools; it
+   does not claim the answer was complete. A loop-stopped run is never `:ok`.
+3. **Data, not processes.** Everything a paused run needs is in a struct, so the
+   caller can persist it, hand it to a job, or drop it.
+4. **Reuse the canonical form.** Transcripts are `LlmCall.Message`; tool results
+   are `LlmCall.ToolResult`; failures are `LlmCall.Error` when `llm_call`
+   produced them. No parallel types.
+5. **Fail visibly, continue when the model can repair.** A broken tool result is
+   sent back as an error result the model can read. A broken dispatcher or a
+   broken approval is a tagged error to the caller.
+6. **The budget guards side effects.** The step limit is checked before a model
+   turn and again before any tool runs; a turn that has reached the budget still
+   gets its answer, its tools do not run.
+7. **Streaming is a reading mode.** `stream: true` and `stream: false` produce the
+   same transcript and the same outcome shape from the same provider content.
+8. **One error type at the boundary.** `kind` says who is at fault;
+   `cause` keeps the original `LlmCall.Error` for a caller that wants
+   retryability.
+
+## 6. Constraints
+
+Hard facts this design lives with, each verified against the dependency:
+
+| Constraint | Source |
+| --- | --- |
+| `ToolCall.run/4` returns `{:ok, term} \| {:pending, %ToolCall.Approval.Request{}} \| {:error, term}` | `deps/tool_call/lib/tool_call.ex` (`run/4`) |
+| `%ToolCall.Approval.Request{}` holds `id, module, tool, args, reason, context, inserted_at` and contains no pids or closures | `deps/tool_call/lib/tool_call/approval.ex` |
+| A resumed call must re-supply `validate_result:`, `timeout:`, `audit:`, `task_supervisor:`; the request stores no one-off options | `deps/tool_call/lib/tool_call/approval.ex` moduledoc |
+| The pause happens before invocation; `{:required, reason}` does not run the tool | `deps/tool_call/lib/tool_call.ex` (`run/4` docs) |
+| `LlmCall.Message.role` is `:user \| :assistant`; **tool results are content parts in a user turn**, not a `:tool` role | `deps/llm_call/lib/llm_call/message.ex` |
+| `%LlmCall.ToolResult{}.content` is text-only (`[Content.Text.t()] \| String.t()`) | `deps/llm_call/lib/llm_call/tool_result.ex` |
+| OpenAI Chat and Responses drop `is_error` on a tool result; the failure must be in the content text | `deps/llm_call/lib/llm_call/tool_result.ex` |
+| A `ToolCall` with `arguments_error` set is replayable, and the repair is to send it back with a tool result saying the arguments were invalid | `llm_call` design §8.3 |
+| `LlmCall.StreamAssembler.new/1` takes a `json_decoder:`; `feed/2` → `{:ok, asm, [ToolCall.t()]}`, and `finish/1` | `deps/llm_call/lib/llm_call/stream_assembler.ex` |
+| `StreamAssembler` handles tool-call and stop events and ignores every other event | `deps/llm_call/lib/llm_call/stream_assembler.ex` |
+| `%LlmCall.Response{}.usage` is `%LlmCall.Usage{} \| nil`, with `nil` meaning "not reported" per field | `deps/llm_call/lib/llm_call/usage.ex` |
+| `LlmCall.Response.tool_calls/1` returns tool call parts in order | `deps/llm_call/lib/llm_call/response.ex` |
+| `ToolCall.describe/2` returns `%{module:, name:, description:, parameters:}` per tool, so the dispatch map is derivable | `deps/tool_call/lib/tool_call.ex` |
+| `LlmCall.complete/3` accepts only `codec:` and `headers:`; an unknown option is a `:validation` error attributed to the provider | `deps/llm_call/lib/llm_call.ex` (`@call_options`) |
+| `LlmCall.stream/3` returns a stream or an error; a failure while reading raises `LlmCall.HTTP.Error` carrying an `%LlmCall.Error{}` | `deps/llm_call/lib/llm_call/stream.ex`, `http/error.ex` |
+| `LlmCall.Tools.expand/2` turns modules, `{module, opts}` and specs into `%LlmCall.ToolSpec{}`; a module that does not `use ToolCall` is a `:validation` error | `deps/llm_call/lib/llm_call/tools.ex` |
+| A stream that ends without its protocol terminator is an error, not a synthesized stop | `llm_call` design §12 |
+
+Dependencies: `llm_call ~> 0.2` and `tool_call ~> 0.4`, both direct. Elixir
+`~> 1.18`, matching `llm_call`.
+
+Quality gate: the same VibeKit `mix ci` `llm_call` runs — `credo`, `dialyzer`,
+`spec_lint` with warnings as errors, `ex_dna` at a zero clone budget, and
+`reach`. That gate shapes the code: the tool-result failure paths share one
+builder rather than a clause each.
+
+## 7. Approaches considered
+
+Three shapes were weighed.
+
+**A1 — one-shot `run/3` that executes tools.** One call does everything and
+returns a result. The 90% case writes nothing. Cost: no insertion point between
+"the model asked" and "the tool ran".
+
+**A2 — only a pure `step/2` machine.** `{:tool_calls, calls, cont}` or
+`{:done, response}`. Fully inspectable, human-in-the-loop for free. Cost: the
+caller writes the glue again, so the library earns nothing; without a `run/3`
+nobody reaches for it.
+
+**A3 — `run/3` implemented on top of `step/2`.** Both surfaces, one
+implementation, so the step API cannot rot. Cost: two public APIs to specify and
+defend.
+
+**Chosen: A1.** The escape hatches that actually matter are expressible as data
+rather than as an extra API. Pending approval is the only one, and it needs a
+serializable struct and one `resume/3` — not a step machine. A3 was rejected as
+scope the project did not want; A2 as a library with no reason to exist. A
+second pause type would be the signal to reopen this.
+
+## 8. Architecture
+
+```text
+                    caller (application, job, LiveView, CLI)
+                                   |
+                     AgentCall.run/3  |  resume/3
+                                   |
+                 +-----------------v------------------+
+                 |            AgentCall loop          |
+                 |  transcript, budget, tool results  |
+                 +---------+----------------+---------+
+                           |                |
+            LlmCall.complete/3,       ToolCall.run/4
+              LlmCall.stream/3               |
+                           |                |
+                 +---------v--------+   +---v------------------+
+                 | LlmCall codecs   |   | tool_call modules    |
+                 | OpenAI, Anthropic|   | (declared schemas,   |
+                 | Gemini, ...      |   |  policies, dispatch) |
+                 +---------+--------+   +----------------------+
+                           |
+                     provider HTTP
+```
+
+### Layers
+
+1. **Loop** — sends a turn, reads tool calls, enforces the budget, builds the
+   transcript, counts usage.
+2. **Dispatch** — derives `name -> module` from `request.tools`, runs calls
+   serially through `ToolCall.run/4`, renders results.
+3. **Stream fold** — when enabled, folds events into the same response content
+   the non-streaming path decodes.
+4. **Types** — `Result`, `Pending`, `Error`; plain structs, no behaviour.
+
+`LlmCall` keeps the transport, the codecs and the JSON seam. `ToolCall` keeps
+schema derivation and execution policy. Neither is wrapped.
+
+## 9. Public API
+
+```elixir
+@type outcome ::
+        {:ok, AgentCall.Result.t()}
+        | {:exhausted, AgentCall.Result.t()}
+        | {:pending, AgentCall.Pending.t()}
+        | {:error, AgentCall.Error.t()}
+
+@spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
+@spec resume(LlmCall.Client.t(), AgentCall.Pending.t(), keyword()) :: outcome()
+```
+
+### 9.1 `run/3`
+
+`run(client, request, opts)` — `request.tools` is the single source of truth: the
+tools the model may call are the tools this loop can run. There is no second
+`tools:` list to keep in sync.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `max_steps:` | `8` | Model turns allowed. Must be a positive integer. |
+| `stream:` | `false` | Run each turn over `LlmCall.stream/3` and assemble internally. |
+| `tool_opts:` | `[]` | Passed to `ToolCall.run/4`: `timeout:`, `audit:`, `task_supervisor:`, `validate_result:`, `context:`, `approval:`. |
+| `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
+| `format_result:` | `&__MODULE__.default_format/1` | `(term() -> String.t())` for a tool's return value. |
+| `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
+
+An unknown key is a `:configuration` error, never forwarded: `llm_call` would
+reject it as a `:validation` error attributed to the provider, which reads as the
+wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
+non-negative one, `format_result:` a 1-arity function and `stream:` a boolean;
+anything else is a `:configuration` error. `timeout:` is not a call option — it is
+`%LlmCall.Client{timeout:}` for reads and `http_opts: [request_timeout: …]` for the
+request.
+
+`tool_opts:` is forwarded verbatim, so a caller may pass `approval: :granted` to
+auto-approve every call and never see a `Pending`. `resume/3` overrides
+`approval:` for the head call it was paused on; the rest of the turn uses
+`tool_opts:` unchanged.
+
+`format_result:` must return a binary. A renderer that returns anything else is a
+broken dispatcher, so it is a `:tool` error rather than a silently inspected
+value. `default_format/1` renders a binary verbatim and inspects everything else
+without printable limits — a truncated map is a different bug than a large one.
+
+### 9.2 `Result`
+
+```elixir
+defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason]
+
+@type t :: %__MODULE__{
+        response: LlmCall.Response.t(),
+        transcript: [LlmCall.Message.t()],
+        usage: LlmCall.Usage.t() | nil,
+        steps: pos_integer(),
+        tool_calls: non_neg_integer(),
+        stop_reason: LlmCall.stop_reason()
+      }
+```
+
+`Result` carries the final `%LlmCall.Response{}`, the whole `transcript` as
+`[%LlmCall.Message{}]`, summed `usage`, `steps` taken (model turns), how many tool
+results the loop produced (`tool_calls`), and `stop_reason`, which is the final
+response's own `LlmCall.stop_reason()`
+(`:end_turn | :max_tokens | :content_filter | :error | …`) rather than a value of
+our own. `{:ok, _}` means "the model asked for no more tools"; it does not claim
+the answer was complete. A `:max_tokens` finish therefore stays visible in
+`stop_reason` instead of being flattened into success.
+
+`{:exhausted, result}` carries the transcript so far, including the assistant turn
+whose tool calls did not run, so the caller can see what the model asked for and
+decide whether to raise the budget.
+
+### 9.3 `Pending`
+
+```elixir
+defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool_calls, :usage]
+
+@type t :: %__MODULE__{
+        request: LlmCall.Request.t(),
+        approval: ToolCall.Approval.Request.t(),
+        transcript: [LlmCall.Message.t()],
+        results: [LlmCall.ToolResult.t()],
+        remaining: [LlmCall.ToolCall.t()],
+        steps: non_neg_integer(),
+        tool_calls: non_neg_integer(),
+        usage: LlmCall.Usage.t() | nil
+      }
+```
+
+`Pending` carries the serializable `%ToolCall.Approval.Request{}`, the request
+being run, the transcript up to the pause (assistant turn included), the results
+already produced in this turn, the calls still to dispatch — the paused one first
+— and the counters so a resumed run reports totals once. `request` is required,
+not optional: `resume/3` receives no request, and needs it to rebuild the
+dispatch map and continue the conversation.
+
+### 9.4 `Error`
+
+```elixir
+defstruct [:kind, :message, :cause]
+
+@type kind :: :configuration | :llm | :tool
+```
+
+One error type at the boundary:
+
+- `:configuration` — the caller's inputs cannot be run (unknown option, duplicate
+  tool name, a `Pending` that no longer matches its approval).
+- `:llm` — `llm_call` refused or failed the call; `cause` holds the
+  `%LlmCall.Error{}`, so retryability is `cause.retryable?`.
+- `:tool` — the dispatcher itself is broken (invalid `tool_opts:`, a `resolve`
+  that raises, a renderer that returns a non-binary).
+
+### 9.5 `resume/3`
+
+`resume(client, pending, opts)` takes `approval:` (`:granted | :denied`,
+required) plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
+`max_result_bytes:`, `format_result:`, `codec:` and `headers:` the continued run
+needs.
+
+It re-dispatches the head of `pending.remaining` with the approval decision, then
+runs the rest of `remaining` in order and sends **one** user turn of results in
+call order. A denial becomes a normal `is_error` result — the model asked, was
+refused, and is told. Re-dispatch is safe because the pause happened before
+invocation; the paused call never ran.
+
+The budget follows the run, not the call. The paused turn already passed both
+budget guards, so `resume/3` finishes it; the next turn's entry checks the budget
+against `pending.steps`. Lowering `max_steps:` below the steps already taken
+therefore stops the loop before the next model turn, not in the middle of the
+paused one.
+
+A resumed run can pause again on a later call in the same turn: it returns a new
+`Pending` with the updated `results`, `remaining` and counters.
+
+Before any call runs, `resume/3` checks that `pending.approval` still describes
+the head call: `approval.tool` must equal the call's name and `approval.args` must
+equal its parsed arguments. The approval request stores no `call_id`, so that is
+the strongest check the data allows. A mismatch is a `:configuration` error, not
+a best-effort dispatch.
+
+## 10. The loop
+
+```
+run(client, request, opts):
+  tools = dispatch_map(request.tools)           # name -> module, via ToolCall.describe/2
+  turn(1, request.messages, counters, tools, opts, request)
+
+turn(step, messages, counters, tools, opts, request):
+  # The budget is checked before the request, and again before any tool runs.
+  # A turn at the budget still gets its answer; its tools do not run.
+  step > max_steps -> {:exhausted, result(transcript: messages)}
+
+  response  = complete(client, %{request | messages: messages}, opts)
+  assistant = %Message{role: :assistant, content: response.content}
+  calls     = LlmCall.Response.tool_calls(response)
+
+  []    -> {:ok, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)}
+  calls ->
+      if step == max_steps,
+        do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)},
+        else: dispatch(step, messages, assistant, calls, ...)
+
+dispatch(step, messages, assistant, calls, tools, opts, counters):
+  case run_serial(calls, tools, opts) do
+    {:ok, results} ->
+      turn(step + 1,
+           messages ++ [assistant, %Message{role: :user, content: results}],
+           count(counters, results), tools, opts, request)
+
+    {:pending, approval, results, remaining} ->
+      {:pending, %Pending{approval: approval,
+                          transcript: messages ++ [assistant],
+                          results: results,
+                          remaining: remaining}}
+  end
+```
+
+Three rules the pseudocode pins, each of which a naive loop gets wrong:
+
+1. **The guard is at entry and before dispatch.** Only checking it on the
+   no-calls branch lets a model call tools forever.
+2. **A turn at `max_steps` still receives its answer; its tool calls do not
+   run.** Running them would mean spending side effects after the budget is gone.
+3. **`{:exhausted, _}` carries the transcript so far**, so the caller can see what
+   the model asked for and decide whether to raise the budget.
+
+Two shapes matter and are not interchangeable: the assistant turn carries the
+response's content verbatim (including `ToolCall` parts), and the tool results go
+into a **user** turn. That is `llm_call`'s canonical form; the four bundled codecs
+each translate it into their own wire shape, and they accept it back.
+
+`run_serial/3` runs calls in order and stops at the first `{:pending, _}`. A
+paused call cannot be skipped: the model asked for it and no result exists yet.
+`llm_call`'s pairing check validates result → call and leaves a call with no
+result alone, so a turn sent with three calls and one result encodes cleanly here
+and is rejected by the provider. That is the bug the `results`/`remaining` split
+exists to prevent: `resume/3` re-dispatches the head of `remaining` with the
+approval decision, continues the rest in order, then sends one user turn of
+results in call order.
+
+## 11. Tool dispatch
+
+`request.tools` accepts `module`, `{module, opts}`, and `%LlmCall.ToolSpec{}`
+(`llm_call` normalizes them per codec). Dispatch is built from the modules only:
+`ToolCall.describe(module, codec_opts)` yields `%{module:, name:, ...}` per tool,
+so `name -> module` needs no extra declaration and cannot drift from the schema
+actually sent. `{module, opts}` reuses the codec options `llm_call` already
+threads (`strict:`), not `tool_call` run options; run options live in
+`tool_opts:`.
+
+- A `%LlmCall.ToolSpec{}` entry declares a tool with no runner. If the model
+  calls it, the loop does **not** abort: the call becomes a `ToolResult` with
+  `is_error: true` and content naming the missing runner, and the model sees why.
+- The same tool name declared by two modules is a `:configuration` error before
+  the first request. Silently picking one would make the transcript unreplayable.
+- A module that does not `use ToolCall`, a malformed entry, or a `describe/2`
+  raise is a `:configuration` error before the first request, not a `:validation`
+  error attributed to a codec.
+
+## 12. Tool results and failure handling
+
+| Situation | Behaviour |
+| --- | --- |
+| `call.arguments_error` is set | Do not call the tool. Send a `ToolResult` (`is_error: true`) naming the reason, so the model can repair. |
+| Tool returns `{:ok, value}` | `ToolResult` with `format_result(value)`, capped at `max_result_bytes:`. |
+| Rendered result is empty or whitespace-only | Substitute `"(no output)"`. Anthropic rejects a `tool_result` whose text block is empty *or* whitespace-only, so passing an empty string through would fail one codec and pass three. |
+| Tool returns `{:error, reason}` | `ToolResult` with `is_error: true` and `inspect(reason)`; the turn continues. |
+| Tool returns `{:pending, req}` | Stop. Return `{:pending, %Pending{}}` with `results` and `remaining`; `resume/3` continues. |
+| Tool raises or exits | Rescued (or caught on exit), recorded as an `is_error` result naming the exception. A loop that dies on one bad tool is not worth its API. |
+| The model calls a name no declared module provides | `is_error` result naming the name and the names that exist. The model hallucinated a tool; the loop tells it so. |
+| A declared `%LlmCall.ToolSpec{}` has no runner | `is_error` result naming the tool and the missing runner. |
+| `tool_opts` is invalid, a renderer returns a non-binary, or `resolve` itself raises | `{:error, %Error{kind: :tool}}`. The dispatcher is broken, not the tool. |
+| `resume/3` given a `Pending` whose head call no longer matches its approval | `:configuration` error before any call runs. |
+| `LlmCall.complete/3` returns `{:error, err}` | `{:error, %Error{kind: :llm, cause: err}}`. No retry. |
+| Streaming raises `LlmCall.HTTP.Error` | Rescued and mapped to `{:error, %Error{kind: :llm, cause: err}}`; stream mode and complete mode report the same outcome type. |
+| `max_steps` reached with calls pending | `{:exhausted, _}`; the calls do not run. The caller's budget is not a normal finish. |
+| Rendered result exceeds the cap | Truncate and say so in the content — the marker is part of the text the model sees. |
+
+Truncation and `is_error` both land in the content text because OpenAI has no
+error flag and no other channel; that is `llm_call`'s documented drop. The exact
+wording of the truncation marker, the missing-runner text and the invalid-argument
+reason is the builder's.
+
+## 13. Streaming
+
+With `stream: true`, each turn is `LlmCall.stream/3` folded by the loop itself.
+`%LlmCall.StreamAssembler{}` supplies **only** the tool calls — `feed/2` handles
+tool-call and stop events and ignores everything else — so text, thinking, `Raw`
+parts, usage and the stop reason are this library's accumulator. The contract has
+to be written down or the two reading modes disagree:
+
+| Part | Folded from |
+| --- | --- |
+| `Content.Text` | `:text_delta`, in order |
+| `Content.Thinking` | `:thinking_delta` text + signature, **paired** — an unsigned thinking block is rejected by Anthropic and OpenAI, so a signature that arrives in a later event is joined to the same block, not dropped |
+| `Content.Raw` | provider blocks carried by their own events |
+| `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order |
+| `usage`, `stop_reason` | the terminal event; never synthesized |
+| `response.id`, `response.model` | **not recoverable** — `nil` in stream mode, documented rather than faked |
+
+Content parts keep the order the provider emitted them in; tool calls keep
+`index` order among themselves, and `finish/1` closes any call still open when
+the stream ends.
+
+The assembler is built with the client's resolved JSON module
+(`client.config.json`) as its `json_decoder:`. Without it, every streamed call
+would arrive with `arguments_error: :no_json_decoder` and be reported as invalid
+arguments the model never produced. With it, streamed arguments decode exactly as
+they do over `complete/3`, and a genuinely malformed fragment still reaches the
+repair path.
+
+`finish/1` is mandatory: a stream that ends without it is how truncated arguments
+get reported as complete. A stream that ends without its protocol terminator is a
+`:llm` error, not a synthesized stop — `llm_call` raises `LlmCall.HTTP.Error` for
+it, and the loop maps that exception rather than inventing a terminal event.
+
+The loop returns `{:ok, _}` or `{:exhausted, _}` with the same shape either way;
+only the response fields the stream cannot recover (`id`, `model`) are `nil`. A
+caller can switch `stream:` on without changing anything else it does. Events are
+not passed to the caller in 0.1; when they are (0.2), it will be a callback
+option, not a second return type.
+
+## 14. Usage accounting
+
+`%LlmCall.Usage{}` uses `nil` per field to mean "not reported". Summing must
+therefore skip `nil` rather than coerce it to `0`: a run where one step reported
+no cache reads and another reported 40 has 40, not 40-by-assumption. A field that
+is `nil` in every step stays `nil` in the total, and a run where no step reported
+usage has `usage: nil`, not a zeroed struct.
+
+## 15. Module layout
+
+`lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
+`lib/agent_call/result.ex`, `pending.ex` and `error.ex` hold the three public
+structs. The loop, the dispatch map, the result renderer and the stream
+accumulator are internal modules; their names and boundaries are the builder's,
+and nothing outside the package may depend on them.
+
+`test/support/` holds the fixture HTTP server and the stub tool modules; they are
+test support, not part of the design. There is no configuration file, no
+application callback module, and no supervision tree.
+
+## 16. Testing
+
+The suite must not need a live API. A local fixture server per codec, as
+`llm_call` does with `test/support/test_http_server.ex`, answers
+`complete/3` and `stream/3`; the protocol layer is never mocked.
+
+- **One test per row of §12**, each asserting the exact `ToolResult` the model
+  would see — not just the return value.
+- **Honesty tests:** `{:exhausted, _}` is never `{:ok, _}`; `{:pending, _}` is
+  never `{:ok, _}`; a truncated result says so; a `:max_tokens` finish surfaces in
+  `stop_reason` rather than as a plain success; a stream without `finish/1` cannot
+  report complete.
+- **A replay test per codec:** the transcript `run/3` builds must encode again
+  through `LlmCall.encode(codec, %{request | messages: transcript}, config)` for
+  the four bundled dialects. `Codec.Conformance.assert_replays/3` builds its own
+  assistant fixtures and cannot consume a transcript, so it is the wrong tool
+  here.
+- **A multi-call pause test:** three calls, the second needs approval — the
+  resumed run sends one user turn with three results in call order, and the first
+  result is not re-executed.
+- **A serialization test:** `Pending` survives `:erlang.term_to_binary/1` and
+  `binary_to_term/1` and resumes with the same counters.
+- **A streaming parity test:** the same provider content read through
+  `complete/3` and `stream/3` produces the same transcript, including thinking
+  signatures.
+- **Termination:** no input reaches step `max_steps + 1`, and a turn at the budget
+  runs no tool.
+- **Usage:** nil fields are skipped, not zeroed.
+
+`mix ci` must be green with `ex_dna` at zero clones — a duplicated stop clause is a
+gate failure, by design.
+
+## 17. Compatibility and release policy
+
+- The project is 0.x. This design is the contract; internals may change in a
+  minor release without a shim. No compatibility layer is added for code this
+  package just wrote.
+- `Result`, `Pending` and `Error` are the public structs. Adding a field to
+  `Result` or `Error` is additive; adding one to `Pending` crosses a
+  serialization boundary and is noted in the changelog.
+- A `Pending` is data, not a session. It is guaranteed to resume with the release
+  that produced it; cross-version resumption is not promised while 0.x.
+- The transcript is `llm_call`'s canonical message form. An `llm_call` breaking
+  change to that form is a breaking dependency bump here.
+- An unknown option is rejected, so a new option is additive. A new outcome
+  variant would be breaking.
+- `%ToolCall.Approval.Request{}` is part of the public `Pending` type; a change to
+  its serializable fields is breaking here too.
+- Retry, persistence and provider routing are caller policy. Nothing in this
+  library stores or retries anything.
+
+## 18. Anti-goals
+
+If any of these appear, the design has drifted:
+
+- a process per conversation, a supervision tree, or a GenServer
+- a conversation store, ETS table, or Ecto schema
+- re-implementing protocol, transport, JSON, or schema logic
+- swallowing `{:pending, _}`, `arguments_error`, a tool error, or truncation
+- inventing a canonical type that `llm_call` already owns
+- provider-specific branches anywhere in this library
+- a second `tools:` option that can disagree with `request.tools`
+- a retry loop or a backoff policy
+- a callback that can change control flow inside the loop
+- a fifth outcome variant
+
+## 19. Decisions
+
+Settled:
+
+1. **A1, one-shot `run/3`.** A step machine is not public; approval is data plus
+   `resume/3`. Reopen only if a second pause type appears.
+2. **`Pending` carries the request.** `resume/3` has no request argument, and
+   needs the model, params and tools to continue; this is a requirement, not a
+   convenience.
+3. **Serial tool execution in 0.1.** Order is the transcript contract; parallel
+   execution is an opt-in for later.
+4. **Streaming is assembled internally.** The accumulator lives here because
+   `StreamAssembler` only owns tool calls; its JSON decoder comes from the
+   client's config.
+5. **Stream failures are `:llm` errors.** `LlmCall.HTTP.Error` is rescued so both
+   reading modes return the same outcome type.
+6. **The budget guards side effects.** Entry and pre-dispatch checks; a turn at
+   the budget answers but does not run tools.
+7. **Tool results are a user turn.** That is `llm_call`'s canonical form, not a
+   choice.
+8. **`tool_call` is a direct dependency.** Its approval request is in the public
+   type.
+9. **Only `codec:` and `headers:` are forwarded.** Everything else is either this
+   library's option or an error.
+
+## 20. Design success criteria
+
+This design is working if:
+
+- A caller can run a complete tool loop with one function call, without writing
+  the transcript, result and stop logic by hand.
+- Every hard edge has a test that asserts the exact tool result the model would
+  see, not just a return value.
+- `{:ok, _}` never hides a budget stop, an approval pause, or a provider
+  truncation.
+- A transcript built by `run/3` replays through all four bundled codecs without
+  repair.
+- Streamed and non-streamed runs produce the same transcript from the same
+  provider content.
+- A `Pending` can be persisted as a binary and resumed without re-running a
+  completed call.
+- Adding a tool module requires no `AgentCall` change, and adding a provider
+  requires no branch here.
+- The package has no process, no store, no application config and no global state.
+- The core has no retry, routing, memory or orchestration layer.
+
+## 21. Builder's latitude
+
+Naming and defaults are settled above only where a wrong guess changes the API.
+The rest is the builder's:
+
+- Internal module names and boundaries: loop, dispatch, renderer, accumulator.
+- The exact wording of truncation, missing-runner, invalid-argument and
+  hallucinated-name content.
+- `default_format/1` beyond its two pinned rules: binaries verbatim (empty and
+  whitespace-only handled per §12), everything else inspected without printable
+  limits.
+- Test strategy details beyond the required cases: the fixture server shape, the
+  stub tool modules (ok, error, raise, pending, invalid arguments, empty,
+  oversized), and fixture layout.
+- Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.

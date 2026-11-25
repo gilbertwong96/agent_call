@@ -1,0 +1,102 @@
+# Roadmap
+
+`docs/design.md` is the canonical spec. This page is the plan of record: the
+order work lands in, what each slice has to prove, and what is deliberately not
+scheduled. It changes more often than the design.
+
+Current release line: `0.1.0`, unreleased.
+
+## 1. Where this stands
+
+- Mix project scaffold, formatter, `.gitignore`, and the two declared
+  dependencies (`llm_call ~> 0.2`, `tool_call ~> 0.4`).
+- The design is committed. No loop code exists; the only module is the generated
+  `AgentCall` stub.
+- CI is not wired yet.
+
+Nothing in §2 is implemented yet.
+
+## 2. Delivery order for 0.1
+
+Each slice ends with a green gate and a commit, and depends only on the slices
+before it.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Baseline.** VibeKit `mix ci` (`credo`, `dialyzer`, `spec_lint`, `ex_dna`, `reach`), a fixture HTTP server skeleton, and the CI workflow. Dependencies and the formatter are already in the scaffold. | `mix ci` green on the empty suite. |
+| 2 | **Types and options.** `Result`, `Pending`, `Error` with exactly the fields design §9 pins; option validation as `:configuration`; usage summation that skips `nil`. | Unit tests for validation, the structs' shapes, and nil-preserving totals. |
+| 3 | **Single-turn loop.** Dispatch map from `ToolCall.describe/2`; `complete/3`; assistant turn plus user turn of results; the no-call finish; `:max_tokens` left visible. | Happy path against a fixture server, plus a replay test per bundled codec. |
+| 4 | **Dispatch edges.** Invalid arguments, tool error, raise/exit, hallucinated name, a spec with no runner, empty and oversized results, duplicate names. | One test per row of design §12, each asserting the exact `ToolResult` the model would see. |
+| 5 | **Budget.** Entry and pre-dispatch guards; a turn at the budget answers but runs no tool; `{:exhausted, _}` carries the transcript; nothing reaches `max_steps + 1`. | Termination tests, including a model that calls tools forever. |
+| 6 | **Pending and resume.** Resuming from a serialized `Pending`; a multi-call pause; one user turn in call order; denial; approval/head mismatch; a re-pause; counters reported once. | `term_to_binary` round trip, and the three-call pause test. |
+| 7 | **Streaming.** Accumulator for text, thinking with signatures, and raw parts; assembler built with the client's JSON decoder; `finish/1`; `HTTP.Error` mapped to `:llm`; `id`/`model` nil; stream failures not synthesized. | Stream/complete parity from the same fixture content, plus the replay tests in stream mode. |
+| 8 | **Release.** README example, Hex metadata, CHANGELOG, docs. | `mix ci` green at zero clones; `mix hex.build` clean. |
+
+Slices 3–7 are the library; slices 1 and 8 are the packaging around it. Nothing
+in a later slice changes a public type introduced earlier, so a slice can ship as
+a pre-release if that becomes useful.
+
+## 3. Deferred by choice
+
+- **Parallel tool execution (`max_concurrency:`).** 0.2. Serial order is the
+  transcript contract; parallelism changes result ordering and pause semantics, so
+  it comes after those are pinned. Trigger: a caller with several slow,
+  independent tools.
+- **Event passthrough (`on_event:`).** 0.2, as a callback on the existing return
+  type, never a second return type. Trigger: a caller that wants token streaming
+  to a UI.
+- **A public `step/2`.** Not scheduled. Reopen only if a second pause type
+  (deferred execution, an external tool) appears; approval alone does not justify
+  it.
+- **Retry, backoff and rate limiting.** Never in core. `Error.cause` carries
+  `retryable?` and `retry_after_ms`; the policy stays with the caller.
+- **Persistence and resumable sessions.** `Pending` is serializable, but storage,
+  expiry and rehydration are the caller's. No ETS table, database or process is
+  planned.
+- **Provider catalog, model routing and auth lookup.** `llm_call`'s non-goals
+  too.
+- **Memory, RAG, planning, sub-agents, multi-agent orchestration.** Framework
+  territory.
+- **Prompt templates and tool schema authoring.** `llm_call` and `tool_call` own
+  them.
+- **Non-text tool results.** Blocked on `llm_call`'s `ToolResult` type; revisit
+  only if it widens.
+
+## 4. What would change this plan
+
+- **`StreamAssembler` grows a full-response fold.** Delete our accumulator. It is
+  the largest bespoke piece and the one most likely to drift from the codecs.
+- **`llm_call` changes the canonical transcript shape.** The replay tests and
+  slices 3–7 move before any new feature; a broken transcript is not a bug to
+  work around.
+- **`ToolCall.Approval.Request` stops being serializable.** `Pending` is no
+  longer data, the A1 escape hatch is gone, and the design reopens.
+- **A second pause type appears.** The data-only escape hatch stops being
+  sufficient and a `step/2` surface returns.
+- **A caller needs parallel tools before 0.1 ships.** `max_concurrency:` moves
+  into 0.1 — after pause semantics are pinned, not before.
+- **Fixture-server replay fails for any dialect.** Stop feature work; the loop's
+  transcript is wrong.
+
+## 5. Criteria for a new capability
+
+A capability enters the core only when all three hold:
+
+1. It is expressible as data plus the existing outcome union, not as a new
+   execution mode or a new return shape.
+2. It adds no provider-specific branch, and `llm_call`/`tool_call` keep their
+   jobs.
+3. Its failure modes are testable against fixtures, and the tests assert what the
+   model sees — not just what `run/3` returns.
+
+Anything that fails the first is a different library, not a feature here.
+
+## 6. Definition of done for 0.1
+
+- `run/3` and `resume/3` implemented per design §9–§12.
+- Every row of design §12 has a test asserting the exact tool result.
+- Replay tests pass for the four bundled codecs.
+- Termination, honesty and `Pending`-serialization tests pass.
+- `mix ci` green with `ex_dna` at zero clones.
+- README example compiles, Hex docs build, CHANGELOG records 0.1.0.
+- No anti-goal from design §18 is present.
