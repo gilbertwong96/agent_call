@@ -403,14 +403,19 @@ defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :h
       }
 ```
 
-`Result` carries the final `%LlmCall.Response{}` (nil only when a context policy
-stopped before the first request), the `transcript` the model was last given,
-summed `usage`, `steps` taken (model turns), how many tool results the loop
-produced (`tool_calls`), `stop_reason`, which is the final response's own
+`Result` carries the final `%LlmCall.Response{}`, the `transcript` the model was
+last given, summed `usage`, `steps` taken (model turns), how many tool results
+the loop produced (`tool_calls`), `stop_reason`, which is the final response's own
 `LlmCall.stop_reason()` (`:end_turn | :max_tokens | :content_filter | :error | …`)
 rather than a value of our own, and `halt_reason`, which is `nil` for a normal
 finish, `:budget` when the step budget stopped dispatch, and `{:context, reason}`
 when the context policy stopped the run.
+
+`response` and `stop_reason` are `nil` when there is no response to report: a
+context policy stopped before the first request, or a resumed run had no new
+model turn — its next step was already beyond `max_steps:`, or the context policy
+stopped before it. `resume/3` does not receive the paused turn's response in
+`Pending`, so a resumed run reports none rather than an invented one.
 
 `{:ok, _}` means "the model asked for no more tools"; it does not claim the
 answer was complete. A `:max_tokens` finish therefore stays visible in

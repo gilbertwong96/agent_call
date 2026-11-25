@@ -4,8 +4,13 @@ defmodule AgentCall.Result do
 
   `{:ok, result}` means the model asked for no more tools; it does not claim the
   answer was complete. `stop_reason` is the final response's own
-  `LlmCall.stop_reason()`, and `response` is `nil` only when a context policy
-  stopped the run before the first request.
+  `LlmCall.stop_reason()`.
+
+  `response` and `stop_reason` are `nil` when there is no response to report: a
+  context policy stopped before the first request, or a resumed run had no new
+  model turn — its next step was already beyond `max_steps:`, or the context
+  policy stopped before it. `Pending` does not carry the paused turn's response,
+  so a resumed run reports none rather than an invented one.
 
   `halt_reason` is `nil` for a normal finish, `:budget` when the step budget
   stopped dispatch, and `{:context, reason}` when the context policy stopped the

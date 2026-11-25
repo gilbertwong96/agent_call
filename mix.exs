@@ -1,6 +1,8 @@
 defmodule AgentCall.MixProject do
   use Mix.Project
 
+  @source_url "https://github.com/gilbertwong96/agent_call"
+
   def project do
     [
       app: :agent_call,
@@ -9,9 +11,14 @@ defmodule AgentCall.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
-      # Test support is infrastructure, not product code; coverage tracks lib.
+      description:
+        "A stateless tool loop over llm_call: dispatch tools, pause for approval, resume, and stop at a step budget.",
+      package: package(),
+      docs: docs(),
+      # Test support and the compiled README example are infrastructure, not
+      # product code; coverage tracks lib.
       test_coverage: [
-        ignore_modules: [~r/^AgentCall\.(Fixtures|TestProvider|TestTools|TestHTTPServer)/]
+        ignore_modules: [~r/^AgentCall\.(Fixtures|TestProvider|TestTools|TestHTTPServer|Example)/]
       ],
       dialyzer: [
         plt_add_apps: [:ex_unit],
@@ -35,7 +42,10 @@ defmodule AgentCall.MixProject do
     ]
   end
 
-  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  # The README's example is compiled in :dev and :test so it cannot rot; it is
+  # not part of the package.
+  defp elixirc_paths(:test), do: ["lib", "test/support", "examples"]
+  defp elixirc_paths(:dev), do: ["lib", "examples"]
   defp elixirc_paths(_), do: ["lib"]
 
   # Run "mix help deps" to learn about dependencies.
@@ -51,6 +61,26 @@ defmodule AgentCall.MixProject do
       {:credo, "~> 1.0", only: [:dev, :test], runtime: false},
       {:spec_lint, "~> 0.1", only: [:dev, :test], runtime: false},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib docs/design.md docs/roadmap.md README.md CHANGELOG.md LICENSE mix.exs
+                .formatter.exs)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      # The example module is compiled in :dev so it cannot rot; it is not
+      # public API and is reached from the README instead of from the docs.
+      filter_modules: ~r/^Elixir\.AgentCall(?!\.Example)/,
+      extras: ["README.md", "CHANGELOG.md", "docs/design.md", "docs/roadmap.md"],
+      source_url: @source_url
     ]
   end
 
