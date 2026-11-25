@@ -3,10 +3,14 @@ defmodule AgentCall.UsageTest do
 
   alias AgentCall.Usage
 
-  test "add/2 returns nil only when both sides are nil" do
+  test "add/2 returns nil when no side reported usage" do
     usage = %LlmCall.Usage{input_tokens: 3}
 
     assert Usage.add(nil, nil) == nil
+    assert Usage.add(nil, %LlmCall.Usage{}) == nil
+    assert Usage.add(%LlmCall.Usage{}, nil) == nil
+    assert Usage.add(%LlmCall.Usage{}, %LlmCall.Usage{}) == nil
+
     assert Usage.add(nil, usage) == usage
     assert Usage.add(usage, nil) == usage
   end
@@ -28,6 +32,7 @@ defmodule AgentCall.UsageTest do
   test "sum/1 of no usage is nil, not a zeroed struct" do
     assert Usage.sum([]) == nil
     assert Usage.sum([nil, nil]) == nil
+    assert Usage.sum([%LlmCall.Usage{}]) == nil
   end
 
   test "sum/1 skips nil per field instead of coercing to zero" do

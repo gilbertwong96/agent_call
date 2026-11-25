@@ -20,17 +20,18 @@ defmodule AgentCall.Usage do
   @doc """
   Adds two usage reports field by field, skipping `nil`.
 
-  Returns `nil` only when both sides are `nil`.
+  Returns `nil` when no field on either side was reported, so a provider that
+  sends an empty usage object is not mistaken for a zero token count.
   """
   @spec add(LlmCall.Usage.t() | nil, LlmCall.Usage.t() | nil) :: LlmCall.Usage.t() | nil
   def add(nil, nil), do: nil
-  def add(nil, %LlmCall.Usage{} = usage), do: usage
-  def add(%LlmCall.Usage{} = usage, nil), do: usage
+  def add(nil, %LlmCall.Usage{} = usage), do: normalize(usage)
+  def add(%LlmCall.Usage{} = usage, nil), do: normalize(usage)
 
   def add(%LlmCall.Usage{} = left, %LlmCall.Usage{} = right) do
     sums = Map.new(@fields, fn field -> {field, add_field(left, right, field)} end)
 
-    struct(LlmCall.Usage, sums)
+    normalize(struct(LlmCall.Usage, sums))
   end
 
   @doc """
@@ -39,6 +40,14 @@ defmodule AgentCall.Usage do
   @spec sum([LlmCall.Usage.t() | nil]) :: LlmCall.Usage.t() | nil
   def sum(usages) do
     Enum.reduce(usages, nil, &add/2)
+  end
+
+  defp normalize(%LlmCall.Usage{} = usage) do
+    if Enum.all?(@fields, &is_nil(Map.get(usage, &1))) do
+      nil
+    else
+      usage
+    end
   end
 
   defp add_field(left, right, field) do
