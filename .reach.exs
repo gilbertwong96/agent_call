@@ -1,19 +1,14 @@
+# Public surface of agent_call. Task 12 finalizes the internal layers and
+# forbidden dependency directions once those modules exist.
 [
   layers: [
-    helpers: "LlmCall.Dialect.Helpers",
-    chat: [
-      "LlmCall.Dialect.Adapter",
-      "LlmCall.Dialect.OpenAI.*",
-      "LlmCall.Dialect.Anthropic.*",
-      "LlmCall.Dialect.Gemini.*",
-      "LlmCall.Dialect.Bedrock.*"
-    ],
-    media: "LlmCall.Media.*"
-  ],
-  deps: [
-    forbidden: [
-      {:chat, :media},
-      {:media, :chat}
+    public: [
+      "AgentCall",
+      "AgentCall.Result",
+      "AgentCall.Pending",
+      "AgentCall.Error",
+      "AgentCall.Event",
+      "AgentCall.Context"
     ]
   ]
 ]
