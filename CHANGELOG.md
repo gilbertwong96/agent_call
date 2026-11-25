@@ -34,9 +34,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   boundaries. `:run_started` is first and `:finished` is last, and an observer
   that raises cannot change the outcome.
 - `stream: true`: each turn is read through `LlmCall.stream/3` and assembled
-  internally, including thinking signatures and `Content.Raw` parts, with
-  `:text_delta` and `:thinking_delta` events. Only `response.id` and
-  `response.model` are unrecoverable; the outcome shape is unchanged.
+  internally — text, thinking with the signature that follows its block,
+  `Content.Raw` parts and tool calls — with `:text_delta` and
+  `:thinking_delta` events. The outcome shape is unchanged, but streamed
+  responses do not fully match `complete/3`: `response.id` and `response.model`
+  stay `nil`, `response.raw` is not captured, and a thinking signature that
+  arrives after another content part is not reattached in 0.1.
 - `tool_opts:`, `max_result_bytes:` and `format_result:` for dispatch and result
   rendering, plus `codec:` and `headers:` forwarded to `llm_call`.
 - `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`, `AgentCall.Event`
