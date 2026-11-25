@@ -4,16 +4,17 @@ defmodule AgentCall.Loop do
 
   The assistant turn carries the response content verbatim, including its tool
   calls; tool results go back in a user turn, which is `LlmCall`'s canonical
-  form. The loop ends when the model asks for no more tools.
+  form. The loop ends when the model asks for no more tools, or pauses on a
+  tool call that needs approval so `AgentCall.resume/3` can finish the turn.
   """
 
-  alias AgentCall.{Dispatch, Error, Options, Result, Usage}
+  alias AgentCall.{Dispatch, Error, Options, Pending, Result, Usage}
   alias LlmCall.{Client, Message, Request, Response}
 
   @doc """
-  Runs turns until the model asks for no more tools.
+  Runs turns until the model asks for no more tools or a call needs approval.
   """
-  @spec run(Client.t(), Request.t(), Options.t(), %{String.t() => module()}) ::
+  @spec run(Client.t(), Request.t(), Options.t(), %{String.t() => module() | nil}) ::
           AgentCall.outcome()
   def run(%Client{} = client, %Request{} = request, %Options{} = config, tools)
       when is_map(tools) do
@@ -25,7 +26,8 @@ defmodule AgentCall.Loop do
       messages: request.messages,
       step: 1,
       tool_calls: 0,
-      usages: []
+      usages: [],
+      last_usage: nil
     })
   end
 
@@ -33,7 +35,7 @@ defmodule AgentCall.Loop do
     case complete(state.client, %{state.request | messages: state.messages}, state.config) do
       {:ok, %Response{} = response} ->
         assistant = %Message{role: :assistant, content: response.content}
-        state = %{state | usages: [response.usage | state.usages]}
+        state = %{state | usages: [response.usage | state.usages], last_usage: response.usage}
 
         case Response.tool_calls(response) do
           [] ->
@@ -60,9 +62,29 @@ defmodule AgentCall.Loop do
 
         turn(state)
 
+      {:pending, approval, results, remaining} ->
+        {:pending, pending(state, assistant, approval, results, remaining)}
+
       {:error, %Error{}} = error ->
         error
     end
+  end
+
+  # The pause hands the caller everything `resume/3` needs: the request for its
+  # tools, the transcript and results so far, the calls still to dispatch, and
+  # the counters so the resumed run reports totals once.
+  defp pending(state, assistant, approval, results, remaining) do
+    %Pending{
+      request: state.request,
+      approval: approval,
+      transcript: state.messages ++ [assistant],
+      results: results,
+      remaining: remaining,
+      steps: state.step,
+      tool_calls: state.tool_calls + length(results),
+      usage: Usage.sum(state.usages),
+      last_usage: state.last_usage
+    }
   end
 
   defp complete(client, request, config) do

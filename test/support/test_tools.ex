@@ -100,6 +100,21 @@ defmodule AgentCall.TestTools do
     def check(_tool, _args, _context), do: {:required, :human}
   end
 
+  defmodule ThrowingApproval do
+    @moduledoc """
+    An approval policy that throws instead of deciding.
+
+    It stands in for caller code that breaks inside `ToolCall.run/4` after the
+    resolve step, which is the dispatcher's `:tool` error rather than a result.
+    """
+
+    @behaviour ToolCall.Approval
+
+    @impl true
+    @spec check(ToolCall.IR.Tool.t(), map(), term()) :: no_return()
+    def check(_tool, _args, _context), do: throw(:approval_policy_threw)
+  end
+
   defmodule Weather do
     @moduledoc false
 
@@ -128,5 +143,43 @@ defmodule AgentCall.TestTools do
     """
     @spec forecast(city :: String.t()) :: {:ok, %{city: String.t()}}
     def forecast(city), do: {:ok, %{city: String.trim(city)}}
+  end
+
+  defmodule Counter do
+    @moduledoc """
+    Executions recorded by `AgentCall.TestTools.Counting`.
+
+    A tool that records its own calls is how a dispatch test proves the loop did
+    not invoke a call it rendered as an error or left pending. The Agent is named
+    after this module, so a test starts one process and reads it back without
+    threading a pid through the tool.
+    """
+
+    @spec start() :: {:ok, pid()}
+    def start, do: Agent.start(fn -> 0 end, name: __MODULE__)
+
+    @spec increment() :: :ok
+    def increment, do: Agent.update(__MODULE__, &(&1 + 1))
+
+    @spec calls() :: non_neg_integer()
+    def calls, do: Agent.get(__MODULE__, & &1)
+  end
+
+  defmodule Counting do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc """
+    Count the call, then echo the text.
+
+    ## Parameters
+      * `text` - text
+    """
+    @spec count(text :: String.t()) :: {:ok, String.t()}
+    def count(text) do
+      AgentCall.TestTools.Counter.increment()
+      {:ok, text}
+    end
   end
 end

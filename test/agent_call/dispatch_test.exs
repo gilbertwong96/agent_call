@@ -1,0 +1,344 @@
+defmodule AgentCall.DispatchTest do
+  use ExUnit.Case, async: false
+
+  alias AgentCall.{
+    Dispatch,
+    Error,
+    Fixtures,
+    Options,
+    Pending,
+    TestHTTPServer,
+    TestProvider,
+    TestTools
+  }
+
+  alias LlmCall.{Content, Message, Request, ToolResult, ToolSpec}
+
+  setup do
+    {:ok, counter} = TestTools.Counter.start()
+    on_exit(fn -> Agent.stop(counter) end)
+
+    server = TestHTTPServer.start()
+    on_exit(fn -> TestHTTPServer.stop(server) end)
+    :ok
+  end
+
+  describe "Dispatch.run_serial/3" do
+    test "a call with arguments_error is an error result and the tool never runs" do
+      call = %LlmCall.ToolCall{
+        id: "call_1",
+        name: "count",
+        arguments_error: {:invalid_json, "unexpected token at 1"}
+      }
+
+      assert {:ok, [result]} =
+               Dispatch.run_serial([call], %{"count" => TestTools.Counting}, options([]))
+
+      assert result == %ToolResult{
+               call_id: "call_1",
+               name: "count",
+               content: ~s(invalid arguments: {:invalid_json, "unexpected token at 1"}),
+               is_error: true
+             }
+
+      assert TestTools.Counter.calls() == 0
+    end
+
+    test "a successful call renders format_result's text and is not an error" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "count", arguments: %{"text" => "hi"}}
+      config = options(format_result: fn value -> "<" <> value <> ">" end)
+
+      assert {:ok, [result]} =
+               Dispatch.run_serial([call], %{"count" => TestTools.Counting}, config)
+
+      assert result == %ToolResult{
+               call_id: "call_1",
+               name: "count",
+               content: "<hi>",
+               is_error: false
+             }
+
+      assert TestTools.Counter.calls() == 1
+    end
+
+    test "empty and whitespace-only output become (no output)" do
+      calls = [
+        %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => ""}},
+        %LlmCall.ToolCall{id: "call_2", name: "echo", arguments: %{"text" => " \n\t"}}
+      ]
+
+      assert {:ok, results} =
+               Dispatch.run_serial(calls, %{"echo" => TestTools.Echo}, options([]))
+
+      assert results == [
+               %ToolResult{
+                 call_id: "call_1",
+                 name: "echo",
+                 content: "(no output)",
+                 is_error: false
+               },
+               %ToolResult{
+                 call_id: "call_2",
+                 name: "echo",
+                 content: "(no output)",
+                 is_error: false
+               }
+             ]
+    end
+
+    test "output over max_result_bytes is truncated and the content says so" do
+      huge_call = %LlmCall.ToolCall{id: "call_1", name: "huge", arguments: %{"text" => "prefix"}}
+      utf8_call = %LlmCall.ToolCall{id: "call_2", name: "echo", arguments: %{"text" => "héllo"}}
+      tools = %{"huge" => TestTools.Huge, "echo" => TestTools.Echo}
+
+      assert {:ok, [huge]} =
+               Dispatch.run_serial([huge_call], tools, options(max_result_bytes: 64))
+
+      assert huge == %ToolResult{
+               call_id: "call_1",
+               name: "huge",
+               content: "prefix" <> String.duplicate("x", 58) <> "\n[truncated]",
+               is_error: false
+             }
+
+      assert byte_size(huge.content) <= 64 + byte_size("\n[truncated]")
+
+      # A two-byte cap splits "héllo" inside `é`; the prefix stops before the
+      # partial code point so the content stays valid UTF-8 for every codec.
+      assert {:ok, [utf8]} =
+               Dispatch.run_serial([utf8_call], tools, options(max_result_bytes: 2))
+
+      assert utf8 == %ToolResult{
+               call_id: "call_2",
+               name: "echo",
+               content: "h\n[truncated]",
+               is_error: false
+             }
+    end
+
+    test "a tool error is an is_error result carrying inspect(reason)" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "fail", arguments: %{}}
+
+      assert {:ok, [result]} =
+               Dispatch.run_serial([call], %{"fail" => TestTools.Fail}, options([]))
+
+      assert result == %ToolResult{
+               call_id: "call_1",
+               name: "fail",
+               content: ":nope",
+               is_error: true
+             }
+    end
+
+    # `ToolCall.run/4` logs the exception it caught, then reports it as a result.
+    @tag capture_log: true
+    test "a raising tool is an is_error result and the next call still runs" do
+      calls = [
+        %LlmCall.ToolCall{id: "call_1", name: "boom", arguments: %{}},
+        %LlmCall.ToolCall{id: "call_2", name: "count", arguments: %{"text" => "after"}}
+      ]
+
+      tools = %{"boom" => TestTools.Boom, "count" => TestTools.Counting}
+
+      assert {:ok, [raised, after_raise]} = Dispatch.run_serial(calls, tools, options([]))
+
+      assert raised == %ToolResult{
+               call_id: "call_1",
+               name: "boom",
+               content: ~s({:raised, "boom"}),
+               is_error: true
+             }
+
+      assert after_raise == %ToolResult{
+               call_id: "call_2",
+               name: "count",
+               content: "after",
+               is_error: false
+             }
+
+      assert TestTools.Counter.calls() == 1
+    end
+
+    test "a name no declaration provides is an error result naming it and the available names" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "teleport", arguments: %{}}
+      tools = %{"echo" => TestTools.Echo, "search" => nil}
+
+      assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]))
+
+      assert result == %ToolResult{
+               call_id: "call_1",
+               name: "teleport",
+               content:
+                 ~s(no tool named "teleport" is declared; available tools: ["echo", "search"]),
+               is_error: true
+             }
+    end
+
+    test "a declared ToolSpec with no runner is an error result naming the missing runner" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "search", arguments: %{"query" => "elixir"}}
+      tools = %{"search" => nil}
+
+      assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]))
+
+      assert result == %ToolResult{
+               call_id: "call_1",
+               name: "search",
+               content:
+                 ~s("search" is declared as a %LlmCall.ToolSpec{} with no runner module; it cannot be called),
+               is_error: true
+             }
+    end
+
+    test "invalid tool_opts is a tool error, not a result the model sees" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}}
+      config = options(tool_opts: [unknown_key: true])
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config)
+
+      assert message =~ "unknown_key"
+    end
+
+    test "an exception escaping ToolCall.run/4 is a tool error, not a result" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}}
+      config = options(tool_opts: [approval: TestTools.ThrowingApproval])
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config)
+
+      assert message =~ "approval_policy_threw"
+    end
+
+    test "a format_result that returns a non-binary is a tool error" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}}
+      config = options(format_result: fn _value -> :not_a_binary end)
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config)
+
+      assert message =~ "format_result"
+    end
+
+    test "a gated call pauses with the results so far and the paused call first in remaining" do
+      first = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "one"}}
+      gated = %LlmCall.ToolCall{id: "call_2", name: "ask", arguments: %{"text" => "approve?"}}
+      last = %LlmCall.ToolCall{id: "call_3", name: "echo", arguments: %{"text" => "three"}}
+      tools = %{"echo" => TestTools.Echo, "ask" => TestTools.Gated}
+
+      assert {:pending, approval, results, remaining} =
+               Dispatch.run_serial([first, gated, last], tools, options([]))
+
+      assert %ToolCall.Approval.Request{
+               module: TestTools.Gated,
+               tool: "ask",
+               args: %{"text" => "approve?"},
+               reason: :human
+             } = approval
+
+      assert results == [
+               %ToolResult{
+                 call_id: "call_1",
+                 name: "echo",
+                 content: "one",
+                 is_error: false
+               }
+             ]
+
+      assert remaining == [gated, last]
+    end
+  end
+
+  describe "Dispatch.map/1" do
+    test "maps a module's name to the module and a runner-less ToolSpec to nil" do
+      assert {:ok, tools} =
+               Dispatch.map([
+                 TestTools.Echo,
+                 {TestTools.Weather, strict: true},
+                 %ToolSpec{name: "search"}
+               ])
+
+      assert tools == %{
+               "echo" => TestTools.Echo,
+               "forecast" => TestTools.Weather,
+               "search" => nil
+             }
+    end
+
+    test "a duplicate name is a configuration error before the first request" do
+      assert {:error, %Error{kind: :configuration, message: duplicate}} =
+               Dispatch.map([TestTools.Weather, TestTools.Duplicate])
+
+      assert duplicate =~ ~s(duplicate tool name "forecast")
+
+      assert {:error, %Error{kind: :configuration}} =
+               Dispatch.map([%ToolSpec{name: "echo"}, TestTools.Echo])
+    end
+
+    test "an entry that cannot be described is a configuration error" do
+      assert {:error, %Error{kind: :configuration}} = Dispatch.map(["not a tool entry"])
+      assert {:error, %Error{kind: :configuration}} = Dispatch.map([String])
+      assert {:error, %Error{kind: :configuration}} = Dispatch.map([%ToolSpec{name: nil}])
+      assert {:error, %Error{kind: :configuration}} = Dispatch.map(:not_a_list)
+    end
+  end
+
+  test "run/3 returns a pending pause instead of dispatching the gated call" do
+    TestHTTPServer.put_response(
+      respond(
+        Fixtures.openai_chat_tool_calls([
+          {"echo", %{"text" => "one"}, "call_1"},
+          {"ask", %{"text" => "approve?"}, "call_2"},
+          {"echo", %{"text" => "three"}, "call_3"}
+        ])
+      )
+    )
+
+    request = %Request{
+      model: "test",
+      messages: [%Message{role: :user, content: [%Content.Text{text: "go"}]}],
+      tools: [TestTools.Echo, TestTools.Gated]
+    }
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(TestProvider.for_test(), request, [])
+
+    assert pending.request == request
+
+    assert [initial, assistant] = pending.transcript
+    assert initial == hd(request.messages)
+    assert assistant.role == :assistant
+    assert Enum.map(assistant.content, & &1.name) == ["echo", "ask", "echo"]
+    assert Enum.map(assistant.content, & &1.id) == ["call_1", "call_2", "call_3"]
+
+    assert pending.results == [
+             %ToolResult{
+               call_id: "call_1",
+               name: "echo",
+               content: "one",
+               is_error: false
+             }
+           ]
+
+    assert Enum.map(pending.remaining, & &1.name) == ["ask", "echo"]
+    assert Enum.map(pending.remaining, & &1.id) == ["call_2", "call_3"]
+
+    assert %ToolCall.Approval.Request{tool: "ask", args: %{"text" => "approve?"}} =
+             pending.approval
+
+    assert pending.steps == 1
+    assert pending.tool_calls == 1
+    assert pending.usage == %LlmCall.Usage{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+    assert pending.last_usage == pending.usage
+
+    # The pause stops the turn: the model is not asked again until resume/3.
+    assert [_request] = TestHTTPServer.requests()
+  end
+
+  defp options(opts) do
+    {:ok, config} = Options.run(opts)
+    config
+  end
+
+  defp respond(body),
+    do: {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
+end

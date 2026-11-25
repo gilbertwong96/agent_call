@@ -5,21 +5,39 @@ defmodule AgentCall.Dispatch do
   The map comes from the same modules `llm_call` expands into schemas, so it
   cannot drift from what the model was offered. A duplicate name would make the
   transcript unreplayable, so it is refused before the first request.
+
+  Every failure a tool can produce becomes a `%LlmCall.ToolResult{}` the model
+  can read: a bad argument payload, a raising tool and a hallucinated name do
+  not abort the loop. Only a broken dispatcher — invalid `tool_opts:`, a
+  `resolve/4` raise, a renderer that returns a non-binary — is an
+  `AgentCall.Error`, because no text the model reads can repair it.
   """
 
   alias AgentCall.{Error, Options}
   alias LlmCall.{ToolResult, ToolSpec}
 
+  @truncation_marker "\n[truncated]"
+
+  @typedoc """
+  What `render/3` renders.
+
+  `{:ok, value}` and `{:error, reason}` are what `ToolCall.run/4` answered;
+  `:not_invoked` is the `arguments_error` path, where there is no outcome
+  because the tool never ran.
+  """
+  @type outcome :: {:ok, term()} | {:error, term()} | :not_invoked
+
   @doc """
   Maps each declared tool name to its runner module.
 
   Accepts the same tool entries as `LlmCall.Request.tools`. A bare
-  `%LlmCall.ToolSpec{}` declares a tool with no runner, so it contributes no map
-  entry. A malformed entry, a module that is not a `ToolCall` module, a
-  `describe/2` raise and a duplicate name are `:configuration` errors.
+  `%LlmCall.ToolSpec{}` declares a tool with no runner, so its name maps to
+  `nil`; a name absent from the map is a call no declaration provides. A
+  malformed entry, a spec with no name, a module that is not a `ToolCall` module,
+  a `describe/2` raise and a duplicate name are `:configuration` errors.
   """
   @spec map([LlmCall.Request.tool_entry()]) ::
-          {:ok, %{String.t() => module()}} | {:error, Error.t()}
+          {:ok, %{String.t() => module() | nil}} | {:error, Error.t()}
   def map(tools) when is_list(tools) do
     Enum.reduce_while(tools, {:ok, %{}}, fn entry, {:ok, map} ->
       with {:ok, described} <- describe(entry),
@@ -38,62 +56,151 @@ defmodule AgentCall.Dispatch do
   @doc """
   Runs `calls` in order through the modules in `tools`.
 
-  A missing runner becomes an error result the model can read rather than an
-  abort. Results keep the call order.
+  A missing runner and a hallucinated name become error results the model can
+  read rather than an abort. The first `{:pending, request}` stops the walk and
+  returns the results produced so far with the calls still to dispatch, the
+  paused one first; a paused call has not run, so it cannot be skipped.
   """
-  @spec run_serial([LlmCall.ToolCall.t()], %{String.t() => module()}, Options.t()) ::
+  @spec run_serial([LlmCall.ToolCall.t()], %{String.t() => module() | nil}, Options.t()) ::
           {:ok, [ToolResult.t()]}
           | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config) do
-    dispatch(calls, tools, config, [])
+    collect(calls, tools, config, [])
   end
 
-  defp dispatch([], _tools, _config, results), do: {:ok, Enum.reverse(results)}
+  @doc """
+  Renders one call and its outcome as the `%LlmCall.ToolResult{}` the model sees.
 
-  defp dispatch([call | remaining], tools, config, results) do
+  `arguments_error` short-circuits: there is no outcome, because a call whose
+  payload did not decode is not invoked. Rendered content is never empty —
+  whitespace-only output becomes `"(no output)"`, which some protocols require —
+  and never longer than `max_result_bytes:` without a marker saying it was cut.
+
+  A renderer that does not return a binary is a `:tool` error: the call ran, but
+  there is no text to send back, and inventing one would hide the bug.
+  """
+  @spec render(LlmCall.ToolCall.t(), outcome(), Options.t()) ::
+          {:ok, ToolResult.t()} | {:error, Error.t()}
+  def render(%LlmCall.ToolCall{arguments_error: error} = call, _outcome, _config)
+      when not is_nil(error) do
+    {:ok, result(call, "invalid arguments: " <> inspect(error), true)}
+  end
+
+  def render(%LlmCall.ToolCall{} = call, {:ok, value}, %Options{} = config) do
+    case config.format_result.(value) do
+      content when is_binary(content) ->
+        {:ok, result(call, renderable(content, config.max_result_bytes), false)}
+
+      other ->
+        {:error,
+         %Error{
+           kind: :tool,
+           message:
+             "format_result/1 must return a binary for #{inspect(call.name)}, " <>
+               "got: #{inspect(other)}"
+         }}
+    end
+  end
+
+  def render(%LlmCall.ToolCall{} = call, {:error, reason}, _config) do
+    {:ok, result(call, inspect(reason), true)}
+  end
+
+  defp collect([], _tools, _config, results), do: {:ok, Enum.reverse(results)}
+
+  defp collect([call | rest] = remaining, tools, config, results) do
     case run_one(call, tools, config) do
-      {:ok, result} -> dispatch(remaining, tools, config, [result | results])
+      {:ok, result} -> collect(rest, tools, config, [result | results])
+      {:pending, request} -> {:pending, request, Enum.reverse(results), remaining}
       {:error, %Error{}} = error -> error
     end
   end
 
+  defp run_one(%LlmCall.ToolCall{arguments_error: error} = call, _tools, config)
+       when not is_nil(error) do
+    render(call, :not_invoked, config)
+  end
+
   defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config) do
     case Map.fetch(tools, name) do
+      {:ok, nil} -> {:ok, result(call, missing_runner(name), true)}
       {:ok, module} -> invoke(module, call, config)
-      :error -> {:ok, result(call, "no tool named #{inspect(name)} is declared", true)}
+      :error -> {:ok, result(call, unknown_tool(name, tools), true)}
     end
   end
 
-  defp invoke(module, %LlmCall.ToolCall{name: name, arguments: arguments} = call, config) do
-    case ToolCall.run(module, name, arguments, config.tool_opts) do
-      {:ok, value} ->
-        case config.format_result.(value) do
-          content when is_binary(content) ->
-            {:ok, result(call, content, false)}
-
-          other ->
-            {:error,
-             %Error{
-               kind: :tool,
-               message:
-                 "format_result/1 must return a binary for #{inspect(name)}, " <>
-                   "got: #{inspect(other)}"
-             }}
-        end
-
-      {:error, reason} ->
-        {:ok, result(call, inspect(reason), true)}
+  defp invoke(module, call, config) do
+    case dispatch_tool(module, call, config) do
+      {:ok, {:pending, _request} = pending} -> pending
+      {:ok, outcome} -> render(call, outcome, config)
+      {:error, %Error{}} = error -> error
     end
+  end
+
+  # Only `ToolCall.run/4` is guarded: invalid `tool_opts:`, a `resolve/4` raise or
+  # any other exception escaping it is a broken dispatcher, not a tool result.
+  defp dispatch_tool(module, %LlmCall.ToolCall{name: name, arguments: arguments}, config) do
+    {:ok, ToolCall.run(module, name, arguments, config.tool_opts)}
+  rescue
+    exception -> {:error, tool_error(name, Exception.message(exception))}
+  catch
+    kind, value -> {:error, tool_error(name, "#{kind} #{inspect(value)}")}
+  end
+
+  defp renderable(content, max_result_bytes) do
+    content
+    |> blank_to_no_output()
+    |> truncate(max_result_bytes)
+  end
+
+  defp blank_to_no_output(content) do
+    if String.trim(content) == "", do: "(no output)", else: content
+  end
+
+  defp truncate(content, max_result_bytes) when byte_size(content) <= max_result_bytes,
+    do: content
+
+  defp truncate(content, max_result_bytes) do
+    valid_prefix(content, max_result_bytes) <> @truncation_marker
+  end
+
+  # Cutting at a byte offset can split a multi-byte code point; back off until
+  # the prefix is valid UTF-8, which every codec's JSON encoder requires.
+  defp valid_prefix(content, max_result_bytes) do
+    prefix = binary_part(content, 0, max_result_bytes)
+
+    if String.valid?(prefix) do
+      prefix
+    else
+      valid_prefix(content, max_result_bytes - 1)
+    end
+  end
+
+  defp missing_runner(name) do
+    "#{inspect(name)} is declared as a %LlmCall.ToolSpec{} with no runner module; " <>
+      "it cannot be called"
+  end
+
+  defp unknown_tool(name, tools) do
+    "no tool named #{inspect(name)} is declared; available tools: " <>
+      inspect(tools |> Map.keys() |> Enum.sort())
   end
 
   defp result(call, content, is_error) do
     %ToolResult{call_id: call.id, name: call.name, content: content, is_error: is_error}
   end
 
-  defp describe(%ToolSpec{}), do: {:ok, []}
-  defp describe({module, opts}) when is_atom(module) and is_list(opts), do: describe(module, opts)
-  defp describe(module) when is_atom(module), do: describe(module, [])
+  defp describe(%ToolSpec{name: name}) when is_binary(name), do: {:ok, [{name, nil}]}
+
+  defp describe(%ToolSpec{} = spec) do
+    {:error, configuration("a %LlmCall.ToolSpec{} must have a name, got: #{inspect(spec)}")}
+  end
+
+  defp describe({module, opts}) when is_atom(module) and is_list(opts),
+    do: describe_module(module, opts)
+
+  defp describe(module) when is_atom(module), do: describe_module(module, [])
 
   defp describe(entry) do
     {:error,
@@ -103,15 +210,15 @@ defmodule AgentCall.Dispatch do
      )}
   end
 
-  defp describe(module, opts) do
-    {:ok, ToolCall.describe(module, opts)}
+  defp describe_module(module, opts) do
+    {:ok, Enum.map(ToolCall.describe(module, opts), &{&1.name, module})}
   rescue
     error ->
       {:error, configuration("cannot describe #{inspect(module)}: #{Exception.message(error)}")}
   end
 
   defp add(map, described) do
-    Enum.reduce_while(described, {:ok, map}, fn %{module: module, name: name}, {:ok, map} ->
+    Enum.reduce_while(described, {:ok, map}, fn {name, module}, {:ok, map} ->
       case Map.fetch(map, name) do
         :error ->
           {:cont, {:ok, Map.put(map, name, module)}}
@@ -121,10 +228,17 @@ defmodule AgentCall.Dispatch do
            {:error,
             configuration(
               "duplicate tool name #{inspect(name)} declared by " <>
-                "#{inspect(existing)} and #{inspect(module)}"
+                "#{declarer(existing)} and #{declarer(module)}"
             )}}
       end
     end)
+  end
+
+  defp declarer(nil), do: "a bare %LlmCall.ToolSpec{}"
+  defp declarer(module), do: inspect(module)
+
+  defp tool_error(name, message) do
+    %Error{kind: :tool, message: "ToolCall.run/4 failed for #{inspect(name)}: #{message}"}
   end
 
   defp configuration(message), do: %Error{kind: :configuration, message: message}

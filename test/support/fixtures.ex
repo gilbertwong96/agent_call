@@ -36,6 +36,18 @@ defmodule AgentCall.Fixtures do
   """
   @spec openai_chat_tool_call(String.t(), map(), String.t()) :: String.t()
   def openai_chat_tool_call(name, arguments, id \\ "call_1") do
+    openai_chat_tool_calls([{name, arguments, id}])
+  end
+
+  @doc """
+  A canonical OpenAI Chat response carrying several tool calls in one turn.
+
+  Each call is `{name, arguments, id}`; `arguments` is encoded as the
+  `function.arguments` JSON string, so the codec sees the same payload a
+  provider sends.
+  """
+  @spec openai_chat_tool_calls([{String.t(), map(), String.t()}]) :: String.t()
+  def openai_chat_tool_calls(calls) when is_list(calls) do
     JSON.encode!(%{
       "id" => "chatcmpl-test",
       "object" => "chat.completion",
@@ -46,19 +58,21 @@ defmodule AgentCall.Fixtures do
           "message" => %{
             "role" => "assistant",
             "content" => nil,
-            "tool_calls" => [
-              %{
-                "id" => id,
-                "type" => "function",
-                "function" => %{"name" => name, "arguments" => JSON.encode!(arguments)}
-              }
-            ]
+            "tool_calls" => Enum.map(calls, &wire_tool_call/1)
           },
           "finish_reason" => "tool_calls"
         }
       ],
       "usage" => usage(10, 2)
     })
+  end
+
+  defp wire_tool_call({name, arguments, id}) do
+    %{
+      "id" => id,
+      "type" => "function",
+      "function" => %{"name" => name, "arguments" => JSON.encode!(arguments)}
+    }
   end
 
   defp usage(prompt_tokens, completion_tokens) do

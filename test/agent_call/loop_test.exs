@@ -1,7 +1,7 @@
 defmodule AgentCall.LoopTest do
   use ExUnit.Case, async: false
 
-  alias AgentCall.{Dispatch, Error, Fixtures, Options, TestHTTPServer, TestProvider}
+  alias AgentCall.{Error, Fixtures, TestHTTPServer, TestProvider}
   alias LlmCall.{Content, Message, Request}
 
   setup do
@@ -107,76 +107,6 @@ defmodule AgentCall.LoopTest do
     assert Enum.map(messages, & &1["role"]) == ["user", "assistant", "tool", "assistant"]
   end
 
-  describe "Dispatch" do
-    test "maps modules and module options and leaves a runner-less spec out" do
-      assert {:ok, tools} =
-               Dispatch.map([
-                 AgentCall.TestTools.Echo,
-                 {AgentCall.TestTools.Weather, strict: true},
-                 %LlmCall.ToolSpec{name: "search"}
-               ])
-
-      assert tools == %{
-               "echo" => AgentCall.TestTools.Echo,
-               "forecast" => AgentCall.TestTools.Weather
-             }
-    end
-
-    test "refuses duplicates and entries that cannot be described" do
-      assert {:error, %Error{kind: :configuration, message: duplicate}} =
-               Dispatch.map([AgentCall.TestTools.Weather, AgentCall.TestTools.Duplicate])
-
-      assert duplicate =~ "forecast"
-
-      assert {:error, %Error{kind: :configuration}} = Dispatch.map(["not a tool entry"])
-      assert {:error, %Error{kind: :configuration}} = Dispatch.map([String])
-      assert {:error, %Error{kind: :configuration}} = Dispatch.map(:not_a_list)
-    end
-
-    test "runs calls in order and renders success and failure" do
-      calls = [
-        %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}},
-        %LlmCall.ToolCall{id: "call_2", name: "fail", arguments: %{}}
-      ]
-
-      tools = %{
-        "echo" => AgentCall.TestTools.Echo,
-        "fail" => AgentCall.TestTools.Fail
-      }
-
-      assert {:ok, results} = Dispatch.run_serial(calls, tools, options([]))
-
-      assert results == [
-               %LlmCall.ToolResult{call_id: "call_1", name: "echo", content: "hi"},
-               %LlmCall.ToolResult{
-                 call_id: "call_2",
-                 name: "fail",
-                 content: ":nope",
-                 is_error: true
-               }
-             ]
-    end
-
-    test "names a missing runner in an error result" do
-      call = %LlmCall.ToolCall{id: "call_1", name: "missing", arguments: %{}}
-
-      assert {:ok, [%LlmCall.ToolResult{call_id: "call_1", is_error: true, content: content}]} =
-               Dispatch.run_serial([call], %{}, options([]))
-
-      assert content =~ "missing"
-    end
-
-    test "a renderer that returns a non-binary is a tool error" do
-      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}}
-      config = options(format_result: fn _value -> :not_a_binary end)
-
-      assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], %{"echo" => AgentCall.TestTools.Echo}, config)
-
-      assert message =~ "format_result"
-    end
-  end
-
   test "a broken renderer ends the run as a tool error" do
     put_echo_turn()
     request = request([AgentCall.TestTools.Echo])
@@ -220,10 +150,5 @@ defmodule AgentCall.LoopTest do
 
   defp response(body) do
     {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
-  end
-
-  defp options(opts) do
-    {:ok, config} = Options.run(opts)
-    config
   end
 end
