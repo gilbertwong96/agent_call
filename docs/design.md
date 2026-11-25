@@ -799,7 +799,7 @@ reading modes disagree:
 
 | Part | Folded from |
 | --- | --- |
-| `Content.Text` | `:text_delta`, in provider order; consecutive deltas form one block and a delta after another part opens a new one |
+| `Content.Text` | `:text_delta`, in provider order; consecutive deltas form one block and a delta after another text or thinking part opens a new one |
 | `Content.Thinking` | `:thinking_delta` text + signature, **paired**. A delta joins the block it opened only while that block is open: any other stream event (a content or tool-call boundary, a text delta, a terminal delta) closes it. A later thinking block therefore appends a new `Content.Thinking{}`, and its signature signs that block; a signature with no open block is dropped rather than attached to an earlier block. An unsigned thinking block is rejected by Anthropic and OpenAI. |
 | `Content.Raw` | provider events the codec did not map; `data` is the stream event, not the complete-mode block |
 | `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order, **appended after** every text, thinking and `Raw` part |
