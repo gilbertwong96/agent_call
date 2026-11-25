@@ -5,11 +5,12 @@ defmodule AgentCall.Loop do
   The assistant turn carries the response content verbatim, including its tool
   calls; tool results go back in a user turn, which is `LlmCall`'s canonical
   form. The loop ends when the model asks for no more tools, pauses on a tool
-  call that needs approval so `AgentCall.resume/3` can finish the turn, or stops
-  at `max_steps:` before the next request or before a call at the budget runs.
+  call that needs approval so `AgentCall.resume/3` can finish the turn, stops at
+  `max_steps:` before the next request or before a call at the budget runs, or
+  stops when the caller's context policy refuses the next request.
   """
 
-  alias AgentCall.{Dispatch, Error, Event, Options, Pending, Result, Usage}
+  alias AgentCall.{Context, Dispatch, Error, Event, Options, Pending, Result, Usage}
   alias LlmCall.{Client, Message, Request, Response}
 
   @doc """
@@ -30,7 +31,8 @@ defmodule AgentCall.Loop do
       steps: 0,
       tool_calls: 0,
       usages: [],
-      last_usage: nil
+      last_usage: nil,
+      last_response: nil
     })
   end
 
@@ -56,7 +58,8 @@ defmodule AgentCall.Loop do
       steps: pending.steps,
       tool_calls: pending.tool_calls,
       usages: [pending.usage],
-      last_usage: pending.last_usage
+      last_usage: pending.last_usage,
+      last_response: nil
     }
 
     resume_calls(state, pending.remaining, pending.results)
@@ -65,10 +68,53 @@ defmodule AgentCall.Loop do
   # The budget is checked before the request and again before dispatch: a turn
   # at `max_steps` still gets its answer, but its tool calls do not run.
   defp turn(%{step: step, config: %{max_steps: max_steps}} = state) when step > max_steps do
-    finish(state, {:exhausted, budget_result(state, nil, state.messages)})
+    finish(state, {:exhausted, halt_result(state, nil, state.messages, :budget)})
   end
 
+  # The policy runs after the budget check and before the request, on every
+  # turn including the first and after a resume. It may replace the transcript
+  # or stop the run; either way the loop never repairs caller code.
   defp turn(state) do
+    case Context.fit(state.config.context, state.messages, context_info(state)) do
+      {:ok, messages} ->
+        state
+        |> apply_context(messages)
+        |> request_turn()
+
+      {:stop, reason} ->
+        finish(
+          state,
+          {:exhausted,
+           halt_result(state, state.last_response, state.messages, {:context, reason})}
+        )
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  defp context_info(state) do
+    %{
+      step: state.step,
+      max_steps: state.config.max_steps,
+      usage: state.last_usage,
+      request: %{state.request | messages: state.messages}
+    }
+  end
+
+  defp apply_context(state, messages) do
+    if messages != state.messages do
+      notify(state, %Event{
+        type: :context_updated,
+        step: state.step,
+        data: %{before: length(state.messages), after: length(messages)}
+      })
+    end
+
+    %{state | messages: messages}
+  end
+
+  defp request_turn(state) do
     notify(state, %Event{type: :step_started, step: state.step, data: %{}})
 
     case complete(state.client, %{state.request | messages: state.messages}, state.config) do
@@ -81,6 +127,7 @@ defmodule AgentCall.Loop do
           state
           | usages: [response.usage | state.usages],
             last_usage: response.usage,
+            last_response: response,
             steps: state.steps + 1
         }
 
@@ -101,7 +148,7 @@ defmodule AgentCall.Loop do
   # budget forbids.
   defp dispatch(state, response, calls) do
     if state.step == state.config.max_steps do
-      finish(state, {:exhausted, budget_result(state, response, state.messages)})
+      finish(state, {:exhausted, halt_result(state, response, state.messages, :budget)})
     else
       run_calls(state, calls)
     end
@@ -208,8 +255,8 @@ defmodule AgentCall.Loop do
     }
   end
 
-  defp budget_result(state, response, transcript) do
-    %{result(state, response, transcript) | halt_reason: :budget}
+  defp halt_result(state, response, transcript, halt_reason) do
+    %{result(state, response, transcript) | halt_reason: halt_reason}
   end
 
   # The four endings share one terminal event, built from the outcome the

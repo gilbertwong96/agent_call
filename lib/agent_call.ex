@@ -63,7 +63,10 @@ defmodule AgentCall do
   steps already taken. When that check stops the resumed run,
   `{:exhausted, result}` carries `response: nil` and `stop_reason: nil`, because
   the paused turn's response is not stored in `Pending`; `halt_reason: :budget`,
-  the counters and the transcript describe the ending.
+  the counters and the transcript describe the ending. A `context:` policy
+  supplied to `resume/3` runs before the next model request, not before the
+  re-dispatched head call; a policy stop there has the same nil `response` and
+  `stop_reason`, with `halt_reason: {:context, reason}`.
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
@@ -101,8 +104,8 @@ defmodule AgentCall do
   end
 
   # Validation has already run, so this is the first event of every accepted
-  # run. The loop neither streams nor consults a context policy yet, so the
-  # payload reports neither.
+  # run. Streaming arrives in a later task; a context policy is configured or
+  # not, and `context?:` reports which.
   defp notify_started(config, tools, resumed?) do
     Event.notify(config.on_event, %Event{
       type: :run_started,
@@ -112,7 +115,7 @@ defmodule AgentCall do
         stream?: false,
         max_steps: config.max_steps,
         tools: tools |> Map.keys() |> Enum.sort(),
-        context?: false
+        context?: not is_nil(config.context)
       }
     })
   end
