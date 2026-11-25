@@ -26,6 +26,21 @@ defmodule AgentCall.TestTools do
     def fail, do: {:error, :nope}
   end
 
+  defmodule LongFail do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc """
+    Answer an error whose reason is the given text.
+
+    ## Parameters
+      * `text` - the failure reason
+    """
+    @spec long_fail(text :: String.t()) :: {:error, String.t()}
+    def long_fail(text), do: {:error, text}
+  end
+
   defmodule Boom do
     @moduledoc false
 

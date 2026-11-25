@@ -8,14 +8,9 @@ defmodule AgentCall.Usage do
   zeroed struct.
   """
 
-  @fields [
-    :input_tokens,
-    :output_tokens,
-    :total_tokens,
-    :cache_read_tokens,
-    :cache_write_tokens,
-    :reasoning_tokens
-  ]
+  # Derived from the dependency's struct so a field `llm_call` adds is summed
+  # rather than silently dropped from every total.
+  @fields Map.keys(%LlmCall.Usage{}) -- [:__struct__]
 
   @doc """
   Adds two usage reports field by field, skipping `nil`.

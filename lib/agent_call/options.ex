@@ -49,7 +49,7 @@ defmodule AgentCall.Options do
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
             | nil,
           codec: atom() | nil,
-          headers: [{String.t(), String.t()}],
+          headers: [{String.t(), String.t()}] | nil,
           approval: approval() | nil
         }
 
@@ -168,7 +168,38 @@ defmodule AgentCall.Options do
     {:error, configuration("approval: must be :granted or :denied, got: #{inspect(value)}")}
   end
 
-  defp validate_value(key, _value) when key in [:codec, :headers], do: :ok
+  defp validate_value(:codec, value) when is_atom(value), do: :ok
+
+  defp validate_value(:codec, value) do
+    {:error, configuration("codec: must be an atom or nil, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:headers, nil), do: :ok
+
+  defp validate_value(:headers, value) when is_list(value) do
+    if valid_headers?(value) do
+      :ok
+    else
+      {:error,
+       configuration(
+         "headers: must be a list of {binary, binary} pairs or nil, got: #{inspect(value)}"
+       )}
+    end
+  end
+
+  defp validate_value(:headers, value) do
+    {:error,
+     configuration(
+       "headers: must be a list of {binary, binary} pairs or nil, got: #{inspect(value)}"
+     )}
+  end
+
+  defp valid_headers?([]), do: true
+
+  defp valid_headers?([{name, value} | rest]) when is_binary(name) and is_binary(value),
+    do: valid_headers?(rest)
+
+  defp valid_headers?(_other), do: false
 
   defp validate_approval(opts) do
     if Keyword.has_key?(opts, :approval) do

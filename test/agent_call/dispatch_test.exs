@@ -219,6 +219,65 @@ defmodule AgentCall.DispatchTest do
       assert message =~ "format_result"
     end
 
+    test "a format_result that raises, throws or exits is a tool error" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "hi"}}
+
+      for renderer <- [
+            fn _value -> raise "render failed" end,
+            fn _value -> throw(:render_threw) end,
+            fn _value -> exit(:render_exited) end
+          ] do
+        config = options(format_result: renderer)
+
+        assert {:error, %Error{kind: :tool, message: message}} =
+                 Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config, 1)
+
+        assert message =~ "format_result"
+      end
+    end
+
+    test "error, invalid-argument, unknown-name and no-runner results are capped too" do
+      reason = String.duplicate("e", 64)
+      arguments_error = {:invalid_json, String.duplicate("a", 64)}
+
+      calls = [
+        %LlmCall.ToolCall{id: "call_1", name: "long_fail", arguments: %{"text" => reason}},
+        %LlmCall.ToolCall{id: "call_2", name: "echo", arguments_error: arguments_error},
+        %LlmCall.ToolCall{id: "call_3", name: "teleport", arguments: %{}},
+        %LlmCall.ToolCall{id: "call_4", name: "search", arguments: %{}}
+      ]
+
+      tools = %{
+        "long_fail" => TestTools.LongFail,
+        "echo" => TestTools.Echo,
+        "search" => nil
+      }
+
+      max = 16
+
+      assert {:ok, [failure, invalid, unknown, missing]} =
+               Dispatch.run_serial(calls, tools, options(max_result_bytes: max), 1)
+
+      assert failure.content == capped(inspect(reason), max)
+      assert invalid.content == capped("invalid arguments: " <> inspect(arguments_error), max)
+
+      assert unknown.content ==
+               capped(
+                 ~s(no tool named "teleport" is declared; available tools: ) <>
+                   ~s(["echo", "long_fail", "search"]),
+                 max
+               )
+
+      assert missing.content ==
+               capped(
+                 ~s("search" is declared as a %LlmCall.ToolSpec{} with no runner module; ) <>
+                   "it cannot be called",
+                 max
+               )
+
+      assert Enum.all?([failure, invalid, unknown, missing], & &1.is_error)
+    end
+
     test "a gated call pauses with the results so far and the paused call first in remaining" do
       first = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "one"}}
       gated = %LlmCall.ToolCall{id: "call_2", name: "ask", arguments: %{"text" => "approve?"}}
@@ -338,6 +397,8 @@ defmodule AgentCall.DispatchTest do
     {:ok, config} = Options.run(opts)
     config
   end
+
+  defp capped(content, max), do: binary_part(content, 0, max) <> "\n[truncated]"
 
   defp respond(body),
     do: {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}

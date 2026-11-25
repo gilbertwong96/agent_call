@@ -56,10 +56,24 @@ defmodule AgentCall.OptionsTest do
             [on_event: :nope],
             [context: :nope],
             [tool_opts: :nope],
+            [codec: "anthropic"],
+            [codec: 1],
+            [headers: "x-api-key"],
+            [headers: [:nope]],
+            [headers: [{"x-api-key", 1}]],
+            [headers: [{"x-api-key"}]],
+            [headers: [{"x-api-key", "secret"} | :improper]],
             [unknown: true]
           ] do
         assert {:error, %Error{kind: :configuration}} = Options.run(opts)
       end
+    end
+
+    test "accepts a nil codec and nil headers" do
+      assert {:ok, options} = Options.run(codec: nil, headers: nil)
+
+      assert options.codec == nil
+      assert options.headers == nil
     end
 
     test "rejects a non-keyword argument" do

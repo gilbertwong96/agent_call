@@ -114,33 +114,47 @@ defmodule AgentCall.Dispatch do
   and never longer than `max_result_bytes:` without a marker saying it was cut.
 
   A renderer that does not return a binary is a `:tool` error: the call ran, but
-  there is no text to send back, and inventing one would hide the bug.
+  there is no text to send back, and inventing one would hide the bug. The same
+  is true of a renderer that raises, throws or exits; a caller's renderer bug
+  must not kill the run after the tool's side effect.
   """
   @spec render(LlmCall.ToolCall.t(), outcome(), Options.t()) ::
           {:ok, ToolResult.t()} | {:error, Error.t()}
-  def render(%LlmCall.ToolCall{arguments_error: error} = call, _outcome, _config)
+  def render(%LlmCall.ToolCall{arguments_error: error} = call, _outcome, %Options{} = config)
       when not is_nil(error) do
-    {:ok, result(call, "invalid arguments: " <> inspect(error), true)}
+    content = renderable("invalid arguments: " <> inspect(error), config.max_result_bytes)
+    {:ok, result(call, content, true)}
   end
 
   def render(%LlmCall.ToolCall{} = call, {:ok, value}, %Options{} = config) do
-    case config.format_result.(value) do
-      content when is_binary(content) ->
+    case formatted(config.format_result, call, value) do
+      {:ok, content} ->
         {:ok, result(call, renderable(content, config.max_result_bytes), false)}
 
-      other ->
-        {:error,
-         %Error{
-           kind: :tool,
-           message:
-             "format_result/1 must return a binary for #{inspect(call.name)}, " <>
-               "got: #{inspect(other)}"
-         }}
+      {:error, message} ->
+        {:error, %Error{kind: :tool, message: message}}
     end
   end
 
-  def render(%LlmCall.ToolCall{} = call, {:error, reason}, _config) do
-    {:ok, result(call, inspect(reason), true)}
+  def render(%LlmCall.ToolCall{} = call, {:error, reason}, %Options{} = config) do
+    {:ok, result(call, renderable(inspect(reason), config.max_result_bytes), true)}
+  end
+
+  defp formatted(format_result, %LlmCall.ToolCall{name: name}, value) do
+    case format_result.(value) do
+      content when is_binary(content) ->
+        {:ok, content}
+
+      other ->
+        {:error,
+         "format_result/1 must return a binary for #{inspect(name)}, got: #{inspect(other)}"}
+    end
+  rescue
+    exception ->
+      {:error, "format_result/1 raised for #{inspect(name)}: #{Exception.message(exception)}"}
+  catch
+    kind, value ->
+      {:error, "format_result/1 #{kind} for #{inspect(name)}: #{inspect(value)}"}
   end
 
   defp collect([], _tools, _config, _step, results, _tool_opts), do: {:ok, Enum.reverse(results)}
@@ -172,9 +186,14 @@ defmodule AgentCall.Dispatch do
 
   defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config, tool_opts) do
     case Map.fetch(tools, name) do
-      {:ok, nil} -> {:ok, result(call, missing_runner(name), true)}
-      {:ok, module} -> invoke(module, call, config, tool_opts)
-      :error -> {:ok, result(call, unknown_tool(name, tools), true)}
+      {:ok, nil} ->
+        {:ok, result(call, renderable(missing_runner(name), config.max_result_bytes), true)}
+
+      {:ok, module} ->
+        invoke(module, call, config, tool_opts)
+
+      :error ->
+        {:ok, result(call, renderable(unknown_tool(name, tools), config.max_result_bytes), true)}
     end
   end
 

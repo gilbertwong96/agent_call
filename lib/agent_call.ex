@@ -74,8 +74,8 @@ defmodule AgentCall do
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
     with {:ok, config} <- Options.resume(opts),
-         {:ok, tools} <- Dispatch.map(pending.request.tools),
-         :ok <- check_approval(pending) do
+         :ok <- check_approval(pending),
+         {:ok, tools} <- Dispatch.map(pending.request.tools) do
       notify_started(config, tools, true)
       Loop.resume(client, pending, config, tools)
     end
@@ -121,8 +121,32 @@ defmodule AgentCall do
   end
 
   # The approval request stores no call id, so the head call's name and parsed
-  # arguments are the strongest check the data allows. A mismatch means the
-  # Pending no longer describes the call it paused on.
+  # arguments are the strongest check the data allows. Each malformed field is
+  # named before the comparison runs, so a bad `Pending` reports its actual
+  # shape instead of a downstream `KeyError` or a misleading approval message.
+  defp check_approval(%Pending{request: request})
+       when not is_struct(request, LlmCall.Request) do
+    {:error, configuration("Pending.request is not a %LlmCall.Request{}")}
+  end
+
+  defp check_approval(%Pending{approval: approval})
+       when not is_struct(approval, ToolCall.Approval.Request) do
+    {:error, configuration("Pending.approval is not a %ToolCall.Approval.Request{}")}
+  end
+
+  defp check_approval(%Pending{remaining: remaining}) when not is_list(remaining) do
+    {:error, configuration("Pending.remaining is not a list of %LlmCall.ToolCall{}")}
+  end
+
+  defp check_approval(%Pending{remaining: []}) do
+    {:error, configuration("Pending has no call left to resume")}
+  end
+
+  defp check_approval(%Pending{remaining: [call | _]})
+       when not is_struct(call, LlmCall.ToolCall) do
+    {:error, configuration("Pending.remaining does not start with a %LlmCall.ToolCall{}")}
+  end
+
   defp check_approval(%Pending{
          approval: %ToolCall.Approval.Request{tool: tool, args: args},
          remaining: [%LlmCall.ToolCall{name: name, arguments: arguments} | _]
@@ -141,15 +165,5 @@ defmodule AgentCall do
     end
   end
 
-  defp check_approval(%Pending{remaining: []}) do
-    {:error, %Error{kind: :configuration, message: "Pending has no call left to resume"}}
-  end
-
-  defp check_approval(%Pending{}) do
-    {:error,
-     %Error{
-       kind: :configuration,
-       message: "Pending.approval is not a %ToolCall.Approval.Request{}"
-     }}
-  end
+  defp configuration(message), do: %Error{kind: :configuration, message: message}
 end

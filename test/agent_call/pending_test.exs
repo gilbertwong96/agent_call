@@ -19,6 +19,7 @@ defmodule AgentCall.PendingTest do
     TestTools
   }
 
+  alias Elixir.ToolCall.Approval
   alias LlmCall.{Content, Message, Request, ToolCall, ToolResult}
 
   setup do
@@ -234,6 +235,45 @@ defmodule AgentCall.PendingTest do
 
     assert [_] = TestHTTPServer.requests()
     assert mailbox() == []
+  end
+
+  test "a malformed Pending names the field that is wrong" do
+    call = %ToolCall{name: "echo", arguments: %{}}
+
+    approval = %Approval.Request{
+      id: "approval_1",
+      module: TestTools.Echo,
+      tool: "echo",
+      args: %{}
+    }
+
+    valid = %Pending{
+      request: request([]),
+      approval: approval,
+      transcript: [%Message{role: :user, content: [%Content.Text{text: "go"}]}],
+      remaining: [call]
+    }
+
+    assert {:error, %Error{kind: :configuration, message: request_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | request: nil},
+               approval: :granted
+             )
+
+    assert request_message =~ "Pending.request"
+
+    assert {:error, %Error{kind: :configuration, message: approval_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | approval: :nope},
+               approval: :granted
+             )
+
+    assert approval_message =~ "Pending.approval"
+
+    assert {:error, %Error{kind: :configuration, message: remaining_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | remaining: :nope},
+               approval: :granted
+             )
+
+    assert remaining_message =~ "Pending.remaining"
   end
 
   test "a later gated call in the same turn pauses again with the transcript unchanged" do
