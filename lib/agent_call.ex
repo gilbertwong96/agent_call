@@ -1,18 +1,7 @@
 defmodule AgentCall do
   @moduledoc """
-  Documentation for `AgentCall`.
+  A stateless tool loop over `LlmCall`.
+
+  See `docs/design.md` for the contract.
   """
-
-  @doc """
-  Hello world.
-
-  ## Examples
-
-      iex> AgentCall.hello()
-      :world
-
-  """
-  def hello do
-    :world
-  end
 end

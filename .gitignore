@@ -24,5 +24,8 @@ erl_crash.dump
 agent_call-*.tar
 
 
+# Dialyzer PLTs
+/priv/plts/
+
 # Local git worktrees
 /.worktrees/
