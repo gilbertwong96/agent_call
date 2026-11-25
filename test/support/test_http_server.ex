@@ -3,8 +3,11 @@ defmodule AgentCall.TestHTTPServer do
   A minimal HTTP/1.1 server for transport tests.
 
   Each test starts one server (`start/0`), points a provider at `url/0`, and
-  configures the next response with `put_response/1` or `put_events/1`. The
-  server records the requests it received (`requests/0`).
+  configures the next response with `put_response/1` or `put_events/1`, or a
+  sequence of responses with `put_responses/1`. A queued response uses the same
+  `{:ok, response}` term as `put_response/1`; once the queue is empty the
+  configured single response is used again. The server records the requests it
+  received (`requests/0`).
 
   Responses always carry `connection: close`, so Finch opens a new connection
   per request and one test cannot leak a pooled socket into another.
@@ -38,6 +41,9 @@ defmodule AgentCall.TestHTTPServer do
   def put_response(response) when is_tuple(response),
     do: GenServer.call(pid(), {:response, response})
 
+  def put_responses(responses) when is_list(responses),
+    do: GenServer.call(pid(), {:responses, responses})
+
   def put_events(events) when is_list(events), do: GenServer.call(pid(), {:events, events})
 
   def requests, do: GenServer.call(pid(), :requests)
@@ -65,6 +71,7 @@ defmodule AgentCall.TestHTTPServer do
        owner: owner,
        acceptor: acceptor,
        response: {:ok, %{status: 200, headers: [], body: "{}"}},
+       responses: [],
        events: nil,
        requests: []
      }}
@@ -77,6 +84,9 @@ defmodule AgentCall.TestHTTPServer do
   def handle_call({:response, response}, _from, state),
     do: {:reply, :ok, %{state | response: response}}
 
+  def handle_call({:responses, responses}, _from, state),
+    do: {:reply, :ok, %{state | responses: responses}}
+
   def handle_call({:events, events}, _from, state),
     do: {:reply, :ok, %{state | events: events}}
 
@@ -85,21 +95,24 @@ defmodule AgentCall.TestHTTPServer do
      %{
        state
        | requests: [],
+         responses: [],
          events: nil,
          response: {:ok, %{status: 200, headers: [], body: "{}"}}
      }}
   end
 
   def handle_call({:next, request}, _from, state) do
-    reply =
-      if state.events do
-        {:stream, state.events}
-      else
-        {:response, state.response}
-      end
-
+    {reply, state} = next_reply(state)
     {:reply, reply, %{state | requests: state.requests ++ [request]}}
   end
+
+  defp next_reply(%{events: events} = state) when is_list(events),
+    do: {{:stream, events}, state}
+
+  defp next_reply(%{responses: [response | rest]} = state),
+    do: {{:response, response}, %{state | responses: rest}}
+
+  defp next_reply(state), do: {{:response, state.response}, state}
 
   @impl true
   def terminate(_reason, state) do

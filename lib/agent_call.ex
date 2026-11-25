@@ -5,6 +5,44 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
+  alias AgentCall.{Dispatch, Error, Loop, Options, Pending, Result}
+
+  @typedoc """
+  What a run or a resumed run can return.
+
+  `{:ok, result}` means the model asked for no more tools; `{:exhausted,
+  result}` means the loop stopped before the model finished; `{:pending,
+  pending}` means a tool call needs approval; `{:error, error}` means the inputs
+  or a dependency refused the run.
+  """
+  @type outcome ::
+          {:ok, Result.t()}
+          | {:exhausted, Result.t()}
+          | {:pending, Pending.t()}
+          | {:error, Error.t()}
+
+  @doc """
+  Runs one tool loop over `request`.
+
+  `request.tools` is the single source of truth: the tools the model may call
+  are the tools this loop can run. Options are those of design §9.1.
+  """
+  @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
+  def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
+    with {:ok, config} <- Options.run(opts),
+         {:ok, tools} <- Dispatch.map(request.tools) do
+      Loop.run(client, request, config, tools)
+    end
+  end
+
+  def run(_client, _request, _opts) do
+    {:error,
+     %Error{
+       kind: :configuration,
+       message: "run/3 expects a %LlmCall.Client{}, a %LlmCall.Request{} and keyword options"
+     }}
+  end
+
   @doc """
   Renders a tool's return value as the text the model sees.
 

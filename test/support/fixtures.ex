@@ -6,9 +6,14 @@ defmodule AgentCall.Fixtures do
   so a test scripts a provider response without assembling JSON by hand.
   """
 
-  @doc "A canonical OpenAI Chat response carrying `text` and finishing the turn."
-  @spec openai_chat_text(String.t()) :: String.t()
-  def openai_chat_text(text) do
+  @doc """
+  A canonical OpenAI Chat response carrying `text` and finishing the turn.
+
+  `finish_reason` is the provider's own value; it defaults to `"stop"` and is
+  `"length"` for a `:max_tokens` finish.
+  """
+  @spec openai_chat_text(String.t(), String.t()) :: String.t()
+  def openai_chat_text(text, finish_reason \\ "stop") do
     JSON.encode!(%{
       "id" => "chatcmpl-test",
       "object" => "chat.completion",
@@ -17,7 +22,7 @@ defmodule AgentCall.Fixtures do
         %{
           "index" => 0,
           "message" => %{"role" => "assistant", "content" => text},
-          "finish_reason" => "stop"
+          "finish_reason" => finish_reason
         }
       ],
       "usage" => usage(10, 2)
