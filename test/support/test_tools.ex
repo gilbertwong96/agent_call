@@ -1,0 +1,132 @@
+defmodule AgentCall.TestTools do
+  @moduledoc """
+  Stub `ToolCall` modules covering the dispatch and loop edges.
+
+  Every tool declares `@doc` and `@spec`, because `ToolCall.describe/2` derives
+  the schema from them.
+  """
+
+  defmodule Echo do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc "Echo text. ## Parameters * `text` - text"
+    @spec echo(text :: String.t()) :: {:ok, String.t()}
+    def echo(text), do: {:ok, text}
+  end
+
+  defmodule Fail do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc "Always answer an error."
+    @spec fail() :: {:error, :nope}
+    def fail, do: {:error, :nope}
+  end
+
+  defmodule Boom do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc "Always raise."
+    @spec boom() :: no_return()
+    def boom, do: raise("boom")
+  end
+
+  defmodule Empty do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc "Answer empty text."
+    @spec empty() :: {:ok, String.t()}
+    def empty, do: {:ok, ""}
+  end
+
+  defmodule Huge do
+    @moduledoc false
+
+    use ToolCall
+
+    @padding 10_000
+
+    @doc """
+    Answer text larger than the default result cap.
+
+    ## Parameters
+      * `text` - the prefix
+    """
+    @spec huge(text :: String.t()) :: {:ok, String.t()}
+    def huge(text), do: {:ok, text <> String.duplicate("x", @padding)}
+  end
+
+  defmodule Slow do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc """
+    Sleep before answering.
+
+    ## Parameters
+      * `ms` - milliseconds to sleep
+    """
+    @spec slow(ms :: non_neg_integer()) :: {:ok, String.t()}
+    def slow(ms) do
+      Process.sleep(ms)
+      {:ok, "slept"}
+    end
+  end
+
+  defmodule Gated do
+    @moduledoc false
+
+    use ToolCall, approval: AgentCall.TestTools.GatedApproval
+
+    @doc "Ask for approval. ## Parameters * `text` - text"
+    @spec ask(text :: String.t()) :: {:ok, String.t()}
+    def ask(text), do: {:ok, text}
+  end
+
+  defmodule GatedApproval do
+    @moduledoc false
+
+    @behaviour ToolCall.Approval
+
+    @impl true
+    def check(_tool, _args, _context), do: {:required, :human}
+  end
+
+  defmodule Weather do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc """
+    Forecast for a city.
+
+    ## Parameters
+      * `city` - city name
+    """
+    @spec forecast(city :: String.t()) :: {:ok, %{city: String.t()}}
+    def forecast(city), do: {:ok, %{city: city}}
+  end
+
+  defmodule Duplicate do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc """
+    Forecast for a city, from a second module under the same tool name.
+
+    ## Parameters
+      * `city` - city name
+    """
+    @spec forecast(city :: String.t()) :: {:ok, %{city: String.t()}}
+    def forecast(city), do: {:ok, %{city: String.trim(city)}}
+  end
+end

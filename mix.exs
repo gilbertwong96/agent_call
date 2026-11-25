@@ -9,6 +9,10 @@ defmodule AgentCall.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      # Test support is infrastructure, not product code; coverage tracks lib.
+      test_coverage: [
+        ignore_modules: [~r/^AgentCall\.(Fixtures|TestProvider|TestTools|TestHTTPServer)/]
+      ],
       dialyzer: [
         plt_add_apps: [:ex_unit],
         plt_local_path: "priv/plts",
