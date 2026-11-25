@@ -30,6 +30,10 @@ AgentCall.resume/3 -> the same, after an approval decision
 paused on an approval request. There is no process, no supervision tree, no
 store, no application config and no global state.
 
+While it runs, an `on_event:` observer reports step, token and tool boundaries so
+a product can show the work as it happens. The observer is read-only: it cannot
+change a call, a result or an outcome.
+
 ## 2. Position
 
 ### 2.1 What problem this solves
@@ -66,8 +70,10 @@ with them.
   leaves the decision to the caller
 - a tool framework: schema derivation, dispatch, approval, audit and timeouts
   stay in `tool_call`
-- a streaming API: `stream: true` changes how a turn is read, not what `run/3`
-  returns
+- a streaming API: `stream: true` changes how a turn is read and enables delta
+  events; it does not change the outcome
+- an event bus: `on_event:` calls the caller's function in the loop's process;
+  there is no queue, topic, replay or delivery guarantee beyond "in order"
 
 ### 2.3 Relationship to `llm_call` and `tool_call`
 
@@ -112,6 +118,9 @@ conversation is routed.
   approval needed — never returns `{:ok, _}`. A provider-side truncation
   (`:max_tokens`, `:content_filter`) is a normal model outcome, so it is carried
   in `Result.stop_reason` rather than flattened into success or hidden.
+- Observable while it runs: an observe-only callback reports step, token and
+  tool boundaries as they happen, so a product can render the loop live without
+  this library owning a process.
 - No provider-specific branch anywhere in this library.
 
 ## 4. Non-goals for 0.1
@@ -123,8 +132,11 @@ conversation is routed.
 - HTTP retry, backoff, or rate limiting. The loop surfaces
   `LlmCall.Error.retryable?` and `retry_after_ms`; the policy stays with the
   caller, as in `llm_call`.
-- Event passthrough while streaming (callback or `Enumerable`). The loop
-  assembles streamed responses internally and returns the same `Result`.
+- Control through the observer. `on_event:` is read-only: it cannot halt, skip
+  or alter a call, and a callback error cannot change the run. Stopping a run
+  early needs an explicit control option, not an observer return value.
+- A durable event log or trace. The library emits events; recording them is the
+  caller's job.
 - Parallel tool execution. 0.1 runs calls serially; `max_concurrency:` is the
   0.2 opt-in.
 - A public step machine. `run/3` is the only execution surface; approval is
@@ -152,7 +164,10 @@ conversation is routed.
    gets its answer, its tools do not run.
 7. **Streaming is a reading mode.** `stream: true` and `stream: false` produce the
    same transcript and the same outcome shape from the same provider content.
-8. **One error type at the boundary.** `kind` says who is at fault;
+8. **Observation is not control.** The observer sees step, token and tool
+   boundaries in order; its return value is ignored and its errors never change
+   the outcome. The library keeps no event history.
+9. **One error type at the boundary.** `kind` says who is at fault;
    `cause` keeps the original `LlmCall.Error` for a caller that wants
    retryability.
 
@@ -176,7 +191,7 @@ Hard facts this design lives with, each verified against the dependency:
 | `LlmCall.Response.tool_calls/1` returns tool call parts in order | `deps/llm_call/lib/llm_call/response.ex` |
 | `ToolCall.describe/2` returns `%{module:, name:, description:, parameters:}` per tool, so the dispatch map is derivable | `deps/tool_call/lib/tool_call.ex` |
 | `LlmCall.complete/3` accepts only `codec:` and `headers:`; an unknown option is a `:validation` error attributed to the provider | `deps/llm_call/lib/llm_call.ex` (`@call_options`) |
-| `LlmCall.stream/3` returns a stream or an error; a failure while reading raises `LlmCall.HTTP.Error` carrying an `%LlmCall.Error{}` | `deps/llm_call/lib/llm_call/stream.ex`, `http/error.ex` |
+| `LlmCall.stream/3` accepts `on_event:`, an observe-only 1-arity function whose return is ignored; a failure while reading raises `LlmCall.HTTP.Error` carrying an `%LlmCall.Error{}` | `deps/llm_call/lib/llm_call/stream.ex`, `http/error.ex` |
 | `LlmCall.Tools.expand/2` turns modules, `{module, opts}` and specs into `%LlmCall.ToolSpec{}`; a module that does not `use ToolCall` is a `:validation` error | `deps/llm_call/lib/llm_call/tools.ex` |
 | A stream that ends without its protocol terminator is an error, not a synthesized stop | `llm_call` design §12 |
 
@@ -211,6 +226,29 @@ serializable struct and one `resume/3` — not a step machine. A3 was rejected a
 scope the project did not want; A2 as a library with no reason to exist. A
 second pause type would be the signal to reopen this.
 
+### Observation
+
+Three ways to expose the loop were weighed once live display became a
+requirement rather than an afterthought.
+
+**O1 — typed, observe-only events on `run/3` and `resume/3` (chosen).** An
+`on_event:` 1-arity function receives an `%AgentCall.Event{}` at step, token,
+tool and approval boundaries. Its return is ignored and its errors are rescued,
+so it cannot alter the run. It fits A1: observation is data flowing out, not an
+insertion point. Cost: a new public event vocabulary, and the caller must run the
+loop off the UI process.
+
+**O2 — forward `LlmCall.StreamEvent` and add tool events.** Full provider
+fidelity and less new vocabulary, but a UI must handle two event types, raw
+events carry no step or tool boundary, and `llm_call`'s event shape becomes part
+of this library's public contract. Rejected.
+
+**O3 — return an `Enumerable` of events, or subscribe to a run process.** The
+most idiomatic streaming surface, with natural backpressure, but it replaces the
+one-shot outcome model: errors and pauses become awkward inside an `Enumerable`,
+and a caller that wants only the result must reduce. That is A3 in a different
+dress. Rejected for 0.1.
+
 ## 8. Architecture
 
 ```text
@@ -243,7 +281,13 @@ second pause type would be the signal to reopen this.
    serially through `ToolCall.run/4`, renders results.
 3. **Stream fold** — when enabled, folds events into the same response content
    the non-streaming path decodes.
-4. **Types** — `Result`, `Pending`, `Error`; plain structs, no behaviour.
+4. **Observer** — emits `%AgentCall.Event{}` at step, token, tool and approval
+   boundaries; the caller's function runs in the same process and its return is
+   ignored.
+5. **Types** — `Result`, `Pending`, `Error`, `Event`; plain structs, no behaviour.
+
+Events leave the loop through the observer; they are not a return value and not
+a stored log.
 
 `LlmCall` keeps the transport, the codecs and the JSON seam. `ToolCall` keeps
 schema derivation and execution policy. Neither is wrapped.
@@ -274,13 +318,15 @@ tools the model may call are the tools this loop can run. There is no second
 | `tool_opts:` | `[]` | Passed to `ToolCall.run/4`: `timeout:`, `audit:`, `task_supervisor:`, `validate_result:`, `context:`, `approval:`. |
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
 | `format_result:` | `&__MODULE__.default_format/1` | `(term() -> String.t())` for a tool's return value. |
+| `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
 
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
 reject it as a `:validation` error attributed to the provider, which reads as the
 wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
-non-negative one, `format_result:` a 1-arity function and `stream:` a boolean;
-anything else is a `:configuration` error. `timeout:` is not a call option — it is
+non-negative one, `format_result:` a 1-arity function, `on_event:` a 1-arity
+function or `nil`, and `stream:` a boolean; anything else is a `:configuration`
+error. `timeout:` is not a call option — it is
 `%LlmCall.Client{timeout:}` for reads and `http_opts: [request_timeout: …]` for the
 request.
 
@@ -367,8 +413,8 @@ One error type at the boundary:
 
 `resume(client, pending, opts)` takes `approval:` (`:granted | :denied`,
 required) plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
-`max_result_bytes:`, `format_result:`, `codec:` and `headers:` the continued run
-needs.
+`max_result_bytes:`, `format_result:`, `on_event:`, `codec:` and `headers:` the
+continued run needs.
 
 It re-dispatches the head of `pending.remaining` with the approval decision, then
 runs the rest of `remaining` in order and sends **one** user turn of results in
@@ -390,6 +436,82 @@ the head call: `approval.tool` must equal the call's name and `approval.args` mu
 equal its parsed arguments. The approval request stores no `call_id`, so that is
 the strongest check the data allows. A mismatch is a `:configuration` error, not
 a best-effort dispatch.
+
+### 9.6 Events
+
+```elixir
+defstruct [:type, :step, :data]
+
+@type type ::
+        :run_started
+        | :step_started
+        | :text_delta
+        | :thinking_delta
+        | :tool_call_started
+        | :tool_result
+        | :step_finished
+        | :approval_required
+        | :finished
+
+@type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
+```
+
+`on_event:` is an observe-only 1-arity function. It runs synchronously in the
+loop's process, in order; its return value is ignored; an exception, throw or
+exit from it is caught and does not change the run. It must return quickly — a UI
+process is reached by `send/2` or PubSub, not by a blocking call. The library
+adds no queue, no process and no backpressure, so a slow observer slows the loop.
+`run/3` is synchronous; a product that must stay responsive runs it in a `Task`
+or a job and lets the observer hand events to the UI process.
+
+`step` is the model turn the event belongs to; it is `nil` on `:run_started` and
+`:finished`.
+
+| Event | When | Payload |
+| --- | --- | --- |
+| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()]}` |
+| `:step_started` | before each model request | `%{}`; the step is on the event |
+| `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
+| `:thinking_delta` | as thinking text arrives, only with `stream: true` | `%{text: String.t()}` |
+| `:tool_call_started` | before a call is dispatched | `%{call: LlmCall.ToolCall.t(), module: module() \| nil}` |
+| `:tool_result` | after a call is rendered | `%{call: LlmCall.ToolCall.t(), result: LlmCall.ToolResult.t()}` |
+| `:step_finished` | after the response is complete, before dispatch | `%{response: LlmCall.Response.t()}` |
+| `:approval_required` | when a call pauses | `%{pending: AgentCall.Pending.t()}` |
+| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer()}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
+
+Guarantees:
+
+- `:run_started` is first and `:finished` is last, exactly once. `status` mirrors
+  the outcome union, so a UI renders the same four endings the caller receives.
+- Validation happens before `:run_started`: a run rejected for options, a bad
+  tool map or a bad `Pending` emits no events.
+- `:step_started` precedes the request for that step; `:step_finished` follows
+  the assembled response and carries it whole, so a non-streaming UI is complete
+  without delta events. A turn that errors before a response exists emits no
+  `:step_finished`; `:finished(:error)` is the ending.
+- A model turn is one `:step_started` / `:step_finished` pair; the tool events
+  for its calls fall between `:step_finished` and the next `:step_started`.
+- Every dispatched call is announced before it runs. A call that pauses is
+  announced, then `:approval_required` follows and no `:tool_result` exists yet;
+  `resume/3` announces the same head call again before producing the result. A UI
+  that keeps both the transcript and the live events dedupes by `call_id`, not by
+  event count.
+- Arguments that failed to parse, a name with no runner, a tool error and a
+  raised tool all get the same start/result pair; the failure is in
+  `result.is_error`, exactly as the model sees it.
+- A dispatcher-level `:tool` error can end a run after `:tool_call_started`;
+  `:finished(:error)` is the terminal signal and the UI clears the running call.
+- Thinking signatures, provider `Raw` parts and response `raw` are not events of
+  their own; they ride in the transcript and in `:step_finished`'s response. No
+  event carries a `client`, header, credential or provider payload.
+- A UI that appended delta events uses `:step_finished` to settle the step, not
+  to render the same text again.
+- Events are not stored. A caller that wants a trace records them; the transcript
+  remains the replay artifact.
+
+`resume/3` emits `:run_started` with `resumed?: true` and continues step
+numbering from `pending.steps`; the resumed head call keeps the step it was
+announced under before the pause.
 
 ## 10. The loop
 
@@ -526,12 +648,15 @@ repair path.
 get reported as complete. A stream that ends without its protocol terminator is a
 `:llm` error, not a synthesized stop — `llm_call` raises `LlmCall.HTTP.Error` for
 it, and the loop maps that exception rather than inventing a terminal event.
+`finish/1` also closes the step: no `:step_finished` is emitted before it.
 
 The loop returns `{:ok, _}` or `{:exhausted, _}` with the same shape either way;
 only the response fields the stream cannot recover (`id`, `model`) are `nil`. A
-caller can switch `stream:` on without changing anything else it does. Events are
-not passed to the caller in 0.1; when they are (0.2), it will be a callback
-option, not a second return type.
+caller can switch `stream:` on without changing anything else it does. With
+`stream: true` the fold reports text and thinking as `:text_delta` /
+`:thinking_delta` events (§9.6); with `stream: false` those events do not exist
+and `:step_finished` carries the whole response. There is still no second return
+type.
 
 ## 14. Usage accounting
 
@@ -544,8 +669,8 @@ usage has `usage: nil`, not a zeroed struct.
 ## 15. Module layout
 
 `lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
-`lib/agent_call/result.ex`, `pending.ex` and `error.ex` hold the three public
-structs. The loop, the dispatch map, the result renderer and the stream
+`lib/agent_call/result.ex`, `pending.ex`, `error.ex` and `event.ex` hold the four
+public structs. The loop, the dispatch map, the result renderer and the stream
 accumulator are internal modules; their names and boundaries are the builder's,
 and nothing outside the package may depend on them.
 
@@ -561,6 +686,16 @@ The suite must not need a live API. A local fixture server per codec, as
 
 - **One test per row of §12**, each asserting the exact `ToolResult` the model
   would see — not just the return value.
+- **Event sequences:** one test per outcome (`:ok`, `:exhausted`, `:pending`,
+  `:error`) asserting the exact ordered event list, that `:run_started` is first,
+  and that `:finished` appears once and last.
+- **Observer safety:** an `on_event:` function that raises does not change the
+  outcome, and a stub tool records its invocation to prove
+  `:tool_call_started` arrives before the side effect.
+- **Delta gating:** no `:text_delta` or `:thinking_delta` with `stream: false`;
+  deltas arrive in order with `stream: true`.
+- **Resume events:** `:run_started` carries `resumed?: true`, step numbering
+  continues from `pending.steps`, and the paused head is announced again.
 - **Honesty tests:** `{:exhausted, _}` is never `{:ok, _}`; `{:pending, _}` is
   never `{:ok, _}`; a truncated result says so; a `:max_tokens` finish surfaces in
   `stop_reason` rather than as a plain success; a stream without `finish/1` cannot
@@ -590,11 +725,14 @@ gate failure, by design.
 - The project is 0.x. This design is the contract; internals may change in a
   minor release without a shim. No compatibility layer is added for code this
   package just wrote.
-- `Result`, `Pending` and `Error` are the public structs. Adding a field to
-  `Result` or `Error` is additive; adding one to `Pending` crosses a
+- `Result`, `Pending`, `Error` and `Event` are the public structs. Adding a field
+  to `Result` or `Error` is additive; adding one to `Pending` crosses a
   serialization boundary and is noted in the changelog.
 - A `Pending` is data, not a session. It is guaranteed to resume with the release
   that produced it; cross-version resumption is not promised while 0.x.
+- `AgentCall.Event` is public. A new event type can appear in a minor release, so
+  a consumer needs a catch-all clause; removing or renaming an event type is
+  breaking.
 - The transcript is `llm_call`'s canonical message form. An `llm_call` breaking
   change to that form is a breaking dependency bump here.
 - An unknown option is rejected, so a new option is additive. A new outcome
@@ -616,7 +754,10 @@ If any of these appear, the design has drifted:
 - provider-specific branches anywhere in this library
 - a second `tools:` option that can disagree with `request.tools`
 - a retry loop or a backoff policy
-- a callback that can change control flow inside the loop
+- a callback that can change control flow inside the loop, or whose return value
+  is read
+- events that carry client credentials, headers or provider payloads
+- an event history kept by the library
 - a fifth outcome variant
 
 ## 19. Decisions
@@ -643,6 +784,9 @@ Settled:
    type.
 9. **Only `codec:` and `headers:` are forwarded.** Everything else is either this
    library's option or an error.
+10. **Live observation is a 0.1 feature.** `on_event:` is typed and observe-only;
+    token deltas exist only with `stream: true`; a run cannot be stopped by an
+    observer return.
 
 ## 20. Design success criteria
 
@@ -658,6 +802,9 @@ This design is working if:
   repair.
 - Streamed and non-streamed runs produce the same transcript from the same
   provider content.
+- A product can render a run live — step, token, tool and approval boundaries —
+  without the library owning a process or a store.
+- A bug in the observer cannot change the run's outcome.
 - A `Pending` can be persisted as a binary and resumed without re-running a
   completed call.
 - Adding a tool module requires no `AgentCall` change, and adding a provider
@@ -679,4 +826,6 @@ The rest is the builder's:
 - Test strategy details beyond the required cases: the fixture server shape, the
   stub tool modules (ok, error, raise, pending, invalid arguments, empty,
   oversized), and fixture layout.
+- Where inside each step the delta events are emitted, provided §9.6's order and
+  the start/result pairing hold.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
