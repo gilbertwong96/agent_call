@@ -1,0 +1,173 @@
+defmodule AgentCall.Options do
+  @moduledoc """
+  The validated options of a run or a resumed run.
+
+  `run/1` fills in the defaults from design §9.1; `resume/1` additionally
+  requires the approval decision for the paused call. Every key is checked
+  against the documented set here rather than forwarded: `llm_call` would reject
+  an unknown key as a provider `:validation` error, which reads as the wrong
+  thing.
+  """
+
+  alias AgentCall.Error
+
+  @run_options [
+    :max_steps,
+    :stream,
+    :tool_opts,
+    :max_result_bytes,
+    :format_result,
+    :on_event,
+    :context,
+    :codec,
+    :headers
+  ]
+
+  @resume_options [:approval | @run_options]
+
+  defstruct max_steps: 8,
+            stream: false,
+            tool_opts: [],
+            max_result_bytes: 8_192,
+            format_result: &AgentCall.default_format/1,
+            on_event: nil,
+            context: nil,
+            codec: nil,
+            headers: [],
+            approval: nil
+
+  @type approval :: :granted | :denied
+
+  @type t :: %__MODULE__{
+          max_steps: pos_integer(),
+          stream: boolean(),
+          tool_opts: keyword(),
+          max_result_bytes: non_neg_integer(),
+          format_result: (term() -> String.t()),
+          on_event: (AgentCall.Event.t() -> any()) | nil,
+          context:
+            ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
+            | nil,
+          codec: atom() | nil,
+          headers: [{String.t(), String.t()}],
+          approval: approval() | nil
+        }
+
+  @doc """
+  Validates the options of a run.
+  """
+  @spec run(keyword()) :: {:ok, t()} | {:error, Error.t()}
+  def run(opts) do
+    with :ok <- validate(opts, @run_options) do
+      {:ok, struct(__MODULE__, opts)}
+    end
+  end
+
+  @doc """
+  Validates the options of a resumed run.
+
+  `approval:` is required: a resumed run continues the paused call with the
+  caller's decision, so there is no meaningful default.
+  """
+  @spec resume(keyword()) :: {:ok, t()} | {:error, Error.t()}
+  def resume(opts) do
+    with :ok <- validate(opts, @resume_options),
+         :ok <- validate_approval(opts) do
+      {:ok, struct(__MODULE__, opts)}
+    end
+  end
+
+  defp validate(opts, allowed) do
+    with :ok <- validate_keyword(opts),
+         :ok <- validate_keys(opts, allowed) do
+      validate_values(opts)
+    end
+  end
+
+  defp validate_keyword(opts) do
+    if Keyword.keyword?(opts) do
+      :ok
+    else
+      {:error, configuration("options must be a keyword list, got: #{inspect(opts)}")}
+    end
+  end
+
+  defp validate_keys(opts, allowed) do
+    case Enum.reject(Keyword.keys(opts), &(&1 in allowed)) do
+      [] -> :ok
+      [key | _] -> {:error, configuration("unknown option: #{inspect(key)}")}
+    end
+  end
+
+  defp validate_values(opts) do
+    Enum.reduce_while(opts, :ok, fn {key, value}, :ok ->
+      case validate_value(key, value) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp validate_value(:max_steps, value) when is_integer(value) and value > 0, do: :ok
+
+  defp validate_value(:max_steps, value) do
+    {:error, configuration("max_steps: must be a positive integer, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:max_result_bytes, value) when is_integer(value) and value >= 0, do: :ok
+
+  defp validate_value(:max_result_bytes, value) do
+    {:error,
+     configuration("max_result_bytes: must be a non-negative integer, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:stream, value) when is_boolean(value), do: :ok
+
+  defp validate_value(:stream, value) do
+    {:error, configuration("stream: must be a boolean, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:tool_opts, value) do
+    if Keyword.keyword?(value) do
+      :ok
+    else
+      {:error, configuration("tool_opts: must be a keyword list, got: #{inspect(value)}")}
+    end
+  end
+
+  defp validate_value(:format_result, value) when is_function(value, 1), do: :ok
+
+  defp validate_value(:format_result, value) do
+    {:error, configuration("format_result: must be a 1-arity function, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:on_event, value) when is_nil(value) or is_function(value, 1), do: :ok
+
+  defp validate_value(:on_event, value) do
+    {:error, configuration("on_event: must be a 1-arity function or nil, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:context, value) when is_nil(value) or is_function(value, 2), do: :ok
+
+  defp validate_value(:context, value) do
+    {:error, configuration("context: must be a 2-arity function or nil, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:approval, value) when value in [:granted, :denied], do: :ok
+
+  defp validate_value(:approval, value) do
+    {:error, configuration("approval: must be :granted or :denied, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(key, _value) when key in [:codec, :headers], do: :ok
+
+  defp validate_approval(opts) do
+    if Keyword.has_key?(opts, :approval) do
+      :ok
+    else
+      {:error, configuration("approval: is required, :granted or :denied")}
+    end
+  end
+
+  defp configuration(message), do: %Error{kind: :configuration, message: message}
+end

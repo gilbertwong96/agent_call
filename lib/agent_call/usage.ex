@@ -1,0 +1,52 @@
+defmodule AgentCall.Usage do
+  @moduledoc """
+  Nil-preserving token totals.
+
+  `%LlmCall.Usage{}` uses `nil` per field to mean "not reported", so a total
+  skips `nil` instead of coercing it to `0`: a field that is `nil` on every side
+  stays `nil`, and a run where no step reported usage has `usage: nil`, not a
+  zeroed struct.
+  """
+
+  @fields [
+    :input_tokens,
+    :output_tokens,
+    :total_tokens,
+    :cache_read_tokens,
+    :cache_write_tokens,
+    :reasoning_tokens
+  ]
+
+  @doc """
+  Adds two usage reports field by field, skipping `nil`.
+
+  Returns `nil` only when both sides are `nil`.
+  """
+  @spec add(LlmCall.Usage.t() | nil, LlmCall.Usage.t() | nil) :: LlmCall.Usage.t() | nil
+  def add(nil, nil), do: nil
+  def add(nil, %LlmCall.Usage{} = usage), do: usage
+  def add(%LlmCall.Usage{} = usage, nil), do: usage
+
+  def add(%LlmCall.Usage{} = left, %LlmCall.Usage{} = right) do
+    sums = Map.new(@fields, fn field -> {field, add_field(left, right, field)} end)
+
+    struct(LlmCall.Usage, sums)
+  end
+
+  @doc """
+  Sums any number of usage reports, starting from `nil`.
+  """
+  @spec sum([LlmCall.Usage.t() | nil]) :: LlmCall.Usage.t() | nil
+  def sum(usages) do
+    Enum.reduce(usages, nil, &add/2)
+  end
+
+  defp add_field(left, right, field) do
+    sum_tokens(Map.get(left, field), Map.get(right, field))
+  end
+
+  defp sum_tokens(nil, nil), do: nil
+  defp sum_tokens(nil, right), do: right
+  defp sum_tokens(left, nil), do: left
+  defp sum_tokens(left, right), do: left + right
+end
