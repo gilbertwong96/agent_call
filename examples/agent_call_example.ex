@@ -16,10 +16,19 @@ defmodule AgentCall.Example do
       codecs: [chat: LlmCall.Dialect.OpenAI.Chat]
   end
 
-  defmodule Weather do
-    @moduledoc "The README's tool: `@doc` and `@spec` are the schema."
+  defmodule Approval do
+    @moduledoc "The README's approval policy: every call needs a human."
 
-    use ToolCall
+    @behaviour ToolCall.Approval
+
+    @impl true
+    def check(_tool, _args, _context), do: {:required, :human}
+  end
+
+  defmodule Weather do
+    @moduledoc "The README's tool: `@doc` and `@spec` are the schema, and approval pauses it."
+
+    use ToolCall, approval: AgentCall.Example.Approval
 
     @doc """
     Get the forecast for a city.

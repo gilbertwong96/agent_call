@@ -11,6 +11,10 @@ defmodule AgentCall.Event do
   and `:finished`. Events are not stored: a caller that wants a full history
   records them, because `AgentCall.Result.transcript` is the model-visible
   context a policy may have replaced.
+
+  On the `:error` ending, `tool_calls` counts only the results of completed
+  turns, not the `:tool_result` events already emitted in the failing turn, so a
+  UI that counts those events can see a larger number.
   """
 
   defstruct [:type, :step, :data]

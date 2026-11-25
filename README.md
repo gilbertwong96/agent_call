@@ -22,8 +22,17 @@ Requires Elixir 1.18+. Runtime dependencies are `llm_call` and `tool_call`.
 is the only tool list: the tools the model may call are the tools this loop runs.
 
 ```elixir
+defmodule MyApp.Approval do
+  @moduledoc false
+
+  @behaviour ToolCall.Approval
+
+  @impl true
+  def check(_tool, _args, _context), do: {:required, :human}
+end
+
 defmodule MyApp.Weather do
-  use ToolCall
+  use ToolCall, approval: MyApp.Approval
 
   @doc """
   Get the forecast for a city.
@@ -99,17 +108,20 @@ an abort. `Pending` is serializable, and `resume/3` takes the same options as
 
 `on_event:` observes a run without changing it. The function runs synchronously
 in the loop's process, its return value is ignored, and a raise, throw or exit
-in it is caught. Events cover run, step, tool, approval and delta boundaries;
-`:run_started` is first and `:finished` is last.
+in it is caught. Events cover run, context, step, tool, approval and delta
+boundaries; `:run_started` is first and `:finished` is last.
 
 ```elixir
 AgentCall.run(client, request, on_event: fn event -> IO.inspect(event.type) end)
 ```
 
 With `stream: true`, each turn is read through `LlmCall.stream/3` and assembled
-internally; `:text_delta` and `:thinking_delta` report text as it arrives. The
-outcome keeps its four shapes; `response.id` and `response.model` are `nil`
-because a stream does not carry them.
+internally; `:text_delta` and `:thinking_delta` report text as it arrives. Text
+and thinking keep provider order; tool calls are appended after them in index
+order, so a turn that interleaves calls between those parts has a different part
+order from `complete/3`. The outcome keeps its four shapes; `response.id`,
+`response.model` and `response.raw` are `nil` because a stream does not carry
+them.
 
 ### Context
 

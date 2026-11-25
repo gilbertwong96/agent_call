@@ -30,16 +30,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through, replace it with a compacted one, or stop the run. A stop returns
   `{:exhausted, _}` with `halt_reason: {:context, reason}`; the library owns no
   tokenizer, model window, trimming or summary.
-- `on_event:`: observe-only events for run, step, tool, approval and delta
-  boundaries. `:run_started` is first and `:finished` is last, and an observer
-  that raises cannot change the outcome.
+- `on_event:`: observe-only events for run, context, step, tool, approval and
+  delta boundaries. `:run_started` is first and `:finished` is last, and an
+  observer that raises cannot change the outcome.
 - `stream: true`: each turn is read through `LlmCall.stream/3` and assembled
   internally — text, thinking with the signature that follows its block,
   `Content.Raw` parts and tool calls — with `:text_delta` and
   `:thinking_delta` events. The outcome shape is unchanged, but streamed
-  responses do not fully match `complete/3`: `response.id` and `response.model`
-  stay `nil`, `response.raw` is not captured, and a thinking signature that
-  arrives after another content part is not reattached in 0.1.
+  responses do not fully match `complete/3`: `response.id`, `response.model`
+  and `response.raw` stay `nil`, and tool calls are appended after text and
+  thinking instead of at their provider position.
 - `tool_opts:`, `max_result_bytes:` and `format_result:` for dispatch and result
   rendering, plus `codec:` and `headers:` forwarded to `llm_call`.
 - `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`, `AgentCall.Event`

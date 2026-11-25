@@ -453,7 +453,10 @@ already produced in this turn, the calls still to dispatch — the paused one fi
 accumulated total; `last_usage` is the paused turn's own usage, kept so the
 context policy sees the last prompt size after a resume. `request` is required,
 not optional: `resume/3` receives no request, and needs it to rebuild the
-dispatch map and continue the conversation.
+dispatch map and continue the conversation. `request.messages` is the request as
+the turn began; a context policy may already have compacted the transcript, and
+`resume/3` overrides `request.messages` with `Pending.transcript` when it
+continues, so those original messages are not sent again after a policy has run.
 
 ### 9.4 `Error`
 
@@ -469,8 +472,9 @@ One error type at the boundary:
   tool name, a `Pending` that no longer matches its approval).
 - `:llm` — `llm_call` refused or failed the call; `cause` holds the
   `%LlmCall.Error{}`, so retryability is `cause.retryable?`.
-- `:tool` — the dispatcher itself is broken (invalid `tool_opts:`, a `resolve`
-  that raises, a renderer that returns a non-binary).
+- `:tool` — the dispatcher itself is broken (a `tool_opts:` value
+  `ToolCall.run/4` rejects, a `resolve` that raises, a renderer that raises,
+  throws, exits or returns a non-binary).
 
 ### 9.5 `resume/3`
 
@@ -770,7 +774,8 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | Tool raises or exits | Rescued (or caught on exit), recorded as an `is_error` result naming the exception. A loop that dies on one bad tool is not worth its API. |
 | The model calls a name no declared module provides | `is_error` result naming the name and the names that exist. The model hallucinated a tool; the loop tells it so. |
 | A declared `%LlmCall.ToolSpec{}` has no runner | `is_error` result naming the tool and the missing runner. |
-| `tool_opts` is invalid, a renderer returns a non-binary, or `resolve` itself raises | `{:error, %Error{kind: :tool}}`. The dispatcher is broken, not the tool. |
+| `tool_opts:` is not a keyword list | `{:error, %Error{kind: :configuration}}` at the option layer; it is a caller input, not a tool result. |
+| A `tool_opts:` value `ToolCall.run/4` rejects, a renderer raises, throws or exits, or `resolve` itself raises | `{:error, %Error{kind: :tool}}`. The dispatcher is broken, not the tool. |
 | `resume/3` given a `Pending` whose head call no longer matches its approval | `:configuration` error before any call runs. |
 | `LlmCall.complete/3` returns `{:error, err}` | `{:error, %Error{kind: :llm, cause: err}}`. No retry. |
 | Streaming raises `LlmCall.HTTP.Error` | Rescued and mapped to `{:error, %Error{kind: :llm, cause: err}}`; stream mode and complete mode report the same outcome type. |
@@ -794,16 +799,22 @@ reading modes disagree:
 
 | Part | Folded from |
 | --- | --- |
-| `Content.Text` | `:text_delta`, in order |
-| `Content.Thinking` | `:thinking_delta` text + signature, **paired** — an unsigned thinking block is rejected by Anthropic and OpenAI, so a signature that arrives in a later event is joined to the same block, not dropped |
-| `Content.Raw` | provider blocks carried by their own events |
-| `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order |
+| `Content.Text` | `:text_delta`, in provider order; consecutive deltas form one block and a delta after another part opens a new one |
+| `Content.Thinking` | `:thinking_delta` text + signature, **paired**. A delta joins the block it opened only while that block is open: any other stream event (a content or tool-call boundary, a text delta, a terminal delta) closes it. A later thinking block therefore appends a new `Content.Thinking{}`, and its signature signs that block; a signature with no open block is dropped rather than attached to an earlier block. An unsigned thinking block is rejected by Anthropic and OpenAI. |
+| `Content.Raw` | provider events the codec did not map; `data` is the stream event, not the complete-mode block |
+| `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order, **appended after** every text, thinking and `Raw` part |
 | `usage`, `stop_reason` | the terminal event; never synthesized |
-| `response.id`, `response.model` | **not recoverable** — `nil` in stream mode, documented rather than faked |
+| `response.id`, `response.model`, `response.raw` | **not recoverable** — `nil` in stream mode, documented rather than faked |
 
-Content parts keep the order the provider emitted them in; tool calls keep
-`index` order among themselves, and `finish/1` closes any call still open when
-the stream ends.
+Text and thinking keep the order the provider emitted them in. Tool calls keep
+`index` order among themselves, but a stream does not place them at their
+provider position: in 0.1 they follow the text and thinking parts, so a turn
+that interleaves calls between those parts has a different part order from
+`complete/3`. `finish/1` closes any call still open when the stream ends.
+
+A `Content.Raw` part is the event the codec could not map, so its `data` can
+differ between the two reading modes for the same provider content; it is a
+passthrough, not a parity guarantee.
 
 The assembler is built with the client's resolved JSON module
 (`client.config.json`) as its `json_decoder:`. Without it, every streamed call
@@ -819,9 +830,9 @@ it, and the loop maps that exception rather than inventing a terminal event.
 `finish/1` also closes the step: no `:step_finished` is emitted before it.
 
 The loop returns `{:ok, _}` or `{:exhausted, _}` with the same shape either way;
-only the response fields the stream cannot recover (`id`, `model`) are `nil`. A
-caller can switch `stream:` on without changing anything else it does. With
-`stream: true` the fold reports text and thinking as `:text_delta` /
+only the response fields the stream cannot recover (`id`, `model`, `raw`) are
+`nil`. A caller can switch `stream:` on without changing anything else it does.
+With `stream: true` the fold reports text and thinking as `:text_delta` /
 `:thinking_delta` events (§9.6); with `stream: false` those events do not exist
 and `:step_finished` carries the whole response. There is still no second return
 type.
@@ -992,8 +1003,11 @@ This design is working if:
   truncation.
 - A transcript built by `run/3` replays through all four bundled codecs without
   repair.
-- Streamed and non-streamed runs produce the same transcript from the same
-  provider content.
+- Streamed and non-streamed runs reconstruct the same text, thinking blocks with
+  their signatures, and tool calls from the same provider content. In 0.1,
+  `response.raw` is not captured in stream mode, and a tool call the provider
+  interleaved between text or thinking parts is assembled after them, so the
+  transcript's part order can differ.
 - A product can render a run live — step, token, tool and approval boundaries —
   without the library owning a process or a store.
 - A bug in the observer cannot change the run's outcome.
