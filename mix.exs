@@ -55,6 +55,9 @@ defmodule AgentCall.MixProject do
       {:tool_call, "~> 0.4"},
       {:vibe_kit, "~> 0.1", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
+      # `reach 2.2.0` locks `ex_ast 0.16`, which supports Elixir 1.18 (matching
+      # `llm_call`'s lock); newer reach requires an ex_ast that demands 1.19 and
+      # would break the 1.18.6 CI leg.
       {:reach, "~> 2.2.0", only: [:dev, :test], runtime: false},
       {:ex_dna, "~> 1.0", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
