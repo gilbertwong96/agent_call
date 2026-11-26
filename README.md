@@ -377,6 +377,10 @@ and tools, and takes every `AgentCall.run/3` option plus two helper-only keys:
 - `on_result:` observes the inner terminal `%AgentCall.Result{}` for an `:ok` or
   `:exhausted` inner run. Its failure is ignored and it never changes the result.
 
+The snippet's `{:error, tuple()}` is a narrow `ToolCall`-friendly result type;
+the helper itself returns `{:error, term()}`, and an `on_pending:` error
+decision is passed through as `{:error, reason}` unchanged.
+
 The outer loop only ever sees a tool result: an inner pause is resolved by
 `on_pending:` or becomes an `is_error` result, and an inner `:exhausted` is
 `{:error, {:exhausted, halt_reason, text}}` while an inner error is `{:error,

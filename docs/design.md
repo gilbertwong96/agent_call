@@ -145,7 +145,10 @@ conversation is routed.
 
 ## 4. Non-goals for 0.1
 
-- Memory, RAG, prompt templates, planning, sub-agents, multi-agent orchestration.
+- Memory, RAG, prompt templates, planning, autonomous multi-agent
+  orchestration, or agent-to-agent messaging. The synchronous, caller-owned
+  sub-agent helper in §24 is supported; the library itself orchestrates
+  nothing.
 - Persistence of any kind, including resumable sessions across BEAM restarts.
   `{:pending, _}` carries serializable data, but nothing here stores it.
 - A provider catalog or model routing. Providers remain caller modules.
@@ -1141,10 +1144,14 @@ If any of these appear, the design has drifted:
 - a second `tools:` option that can disagree with `request.tools`
 - a retry loop or a backoff policy
 - an observer callback that can change control flow; the only control callbacks
-  are the explicit `context:`, `prompt:` and `cancel_when:` policies
+  are the explicit `context:`, `prompt:` and `cancel_when:` policies, plus the
+  caller-owned `on_pending:` of the §24 helper, which runs outside the inner
+  loop
 - an input pause that runs the tool; an input is a result, not an execution
 - a JSON Schema validator or a prompt UI in the library
-- a blocking callback that waits for the user inside the loop
+- a blocking callback that waits for the user inside the loop; §24's
+  `on_pending:` may block in the outer tool task, bounded by the outer tool
+  timeout, but it is not an inner-loop callback
 - an implicit or default context policy: the loop never trims on its own
 - in-library token counting, window lookup, trimming or summarization
 - a transcript that drops messages without a context policy
@@ -1856,9 +1863,9 @@ and tools; the caller decides whether it starts from an empty history.
 
 The helper-only keys are not forwarded to `AgentCall.run/3`. `run_id:` is
 forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
-`context:`, `prompt:`, `tool_opts:`, `format_result:`, `max_result_bytes:`, the
-step/stream/parallel options and `codec:`/`headers:` are re-supplied on every
-inner resume.
+`context:`, `prompt:`, `cancel_when:`, `tool_opts:`, `format_result:`,
+`max_result_bytes:`, the step/stream/parallel options and `codec:`/`headers:`
+are re-supplied on every inner resume.
 
 A tool module is ordinary `ToolCall` code:
 
@@ -1872,10 +1879,10 @@ defmodule MyApp.Tools.Research do
   ## Parameters
     * `topic` - the topic
   """
-  @spec research(topic :: String.t()) :: term()
+  @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, term()}
   def research(topic) do
     AgentCall.AgentTool.run(
-      MyApp.LLM,
+      MyApp.client(),
       %LlmCall.Request{
         model: "fast",
         system: "You are a researcher.",

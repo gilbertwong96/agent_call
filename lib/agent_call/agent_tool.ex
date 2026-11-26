@@ -6,22 +6,25 @@ defmodule AgentCall.AgentTool do
   `run/4`. The helper appends `input` to the caller's request, runs
   `AgentCall.run/3`, and maps the inner outcome to a text result or a tagged
   error. It is a synchronous function: it creates no process, stores no state
-  and derives no tool schema.
+  and derives no tool schema. It runs in the outer tool's task, so it may block
+  that task; the outer `tool_opts[:timeout]` bounds it.
 
   `input` is a string, which becomes one user `LlmCall.Message`, or a list of
-  messages appended to `request.messages`. The request is copied; the caller's
-  struct is not changed.
+  messages appended to `request.messages`. Any other input is
+  `{:error, {:input, :invalid}}`. The request is copied; the caller's struct is
+  not changed.
 
   The options are the inner `AgentCall.run/3` options plus `on_pending:` and
   `on_result:`. The helper-only keys are not forwarded to the inner run.
   `on_pending:` is a control callback invoked with an inner
   `%AgentCall.Pending{}`: it returns the decision to resume with or
-  `{:error, reason}` to stop. A callback failure or malformed return becomes
-  `{:error, {:on_pending, reason}}`; without the callback, an inner pause is
-  `{:error, {:pending, kind}}`. `on_result:` observes an inner terminal
-  `%AgentCall.Result{}`; a failure in that observer is ignored. `on_event:` is
-  forwarded to every inner run and resume, and the inner `run_id:` is supplied
-  only to the first run.
+  `{:error, reason}` to stop. It must not call `AgentCall.resume/3` on that
+  pending itself, which would resume the pending twice. A callback failure or
+  malformed return becomes `{:error, {:on_pending, reason}}`; without the
+  callback, an inner pause is `{:error, {:pending, kind}}`. `on_result:`
+  observes an inner terminal `%AgentCall.Result{}`; a failure in that observer
+  is ignored. `on_event:` is forwarded to every inner run and resume, and the
+  inner `run_id:` is supplied only to the first run.
   """
 
   alias AgentCall.{Error, Pending, Result}
