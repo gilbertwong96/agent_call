@@ -331,7 +331,12 @@ defmodule AgentCall.Dispatch do
   end
 
   defp notify(config, type, step, data) do
-    Event.notify(config.on_event, %Event{type: type, step: step, data: data})
+    Event.notify(config.on_event, %Event{
+      type: type,
+      step: step,
+      run_id: config.run_id,
+      data: data
+    })
   end
 
   defp run_one(

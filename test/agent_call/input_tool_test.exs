@@ -265,7 +265,10 @@ defmodule AgentCall.InputToolTest do
     on_event = fn event -> send(self(), {:event, event}) end
 
     assert {:pending, %Pending{} = pending} =
-             AgentCall.run(TestProvider.for_test(), request([TestTools.Ask]), on_event: on_event)
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Ask]),
+               run_id: "run_input_tool",
+               on_event: on_event
+             )
 
     paused_events = events()
 
@@ -281,6 +284,9 @@ defmodule AgentCall.InputToolTest do
     [run_started, _step_started, _step_finished, call_started, input_required, finished] =
       paused_events
 
+    assert run_started.run_id == "run_input_tool"
+    assert Enum.all?(paused_events, &(&1.run_id == "run_input_tool"))
+
     assert run_started.data == %{
              resumed?: false,
              stream?: false,
@@ -288,6 +294,7 @@ defmodule AgentCall.InputToolTest do
              tools: ["ask"],
              context?: false,
              prompt?: false,
+             cancel?: false,
              input_tools: ["ask"]
            }
 

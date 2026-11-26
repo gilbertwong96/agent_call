@@ -36,7 +36,8 @@ defmodule AgentCall.StreamingTest do
     assert {:ok, %Result{} = result} =
              AgentCall.run(TestProvider.for_test(), request,
                on_event: observer(),
-               stream: true
+               stream: true,
+               run_id: "run_stream"
              )
 
     events = events()
@@ -55,6 +56,8 @@ defmodule AgentCall.StreamingTest do
 
     assert run_started.step == nil
     assert run_started.data.stream? == true
+    assert run_started.run_id == "run_stream"
+    assert Enum.all?(events, &(&1.run_id == "run_stream"))
     assert %Event{step: 1, data: %{}} = step_started
     assert %Event{step: 1, data: %{text: "Hel"}} = first_delta
     assert %Event{step: 1, data: %{text: "lo"}} = second_delta
@@ -70,6 +73,7 @@ defmodule AgentCall.StreamingTest do
 
     assert result.response == response
     assert result.stop_reason == :end_turn
+    assert result.run_id == "run_stream"
 
     assert result.transcript == [
              hd(request.messages),

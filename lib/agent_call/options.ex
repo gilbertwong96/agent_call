@@ -2,16 +2,19 @@ defmodule AgentCall.Options do
   @moduledoc """
   The validated options of a run or a resumed run.
 
-  `run/1` fills in the defaults from design §9.1; `resume/1` additionally
-  requires exactly one decision for the pause, `approval:` or `input:`.
-  Every key is checked against the documented set here rather than forwarded:
-  `llm_call` would reject an unknown key as a provider `:validation` error,
-  which reads as the wrong thing.
+  `run/1` fills in the defaults from design §9.1 and §23.1; `resume/1`
+  additionally requires exactly one decision for the pause, `approval:` or
+  `input:`. Every key is checked against the documented set here rather than
+  forwarded: `llm_call` would reject an unknown key as a provider `:validation`
+  error, which reads as the wrong thing.
+
+  `run/1` generates a `run_id:` when none is given; `resume/1` does not accept
+  one, because a resumed run keeps the `Pending`'s id.
   """
 
   alias AgentCall.Error
 
-  @run_options [
+  @base_options [
     :max_steps,
     :stream,
     :tool_opts,
@@ -20,11 +23,14 @@ defmodule AgentCall.Options do
     :on_event,
     :context,
     :prompt,
+    :cancel_when,
     :codec,
     :headers
   ]
 
-  @resume_options [:approval, :input | @run_options]
+  @run_options [:run_id | @base_options]
+
+  @resume_options [:approval, :input | @base_options]
 
   defstruct max_steps: 8,
             stream: false,
@@ -34,6 +40,8 @@ defmodule AgentCall.Options do
             on_event: nil,
             context: nil,
             prompt: nil,
+            cancel_when: nil,
+            run_id: nil,
             codec: nil,
             headers: [],
             approval: nil,
@@ -53,6 +61,8 @@ defmodule AgentCall.Options do
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
             | nil,
           prompt: (AgentCall.Input.info() -> AgentCall.Input.decision()) | nil,
+          cancel_when: (AgentCall.Cancel.info() -> AgentCall.Cancel.decision()) | nil,
+          run_id: String.t() | nil,
           codec: atom() | nil,
           headers: [{String.t(), String.t()}] | nil,
           approval: approval() | nil,
@@ -60,12 +70,16 @@ defmodule AgentCall.Options do
         }
 
   @doc """
-  Validates the options of a run.
+  Validates the options of a run and gives it a run id.
+
+  A supplied `run_id:` is kept; `nil` generates one, so every accepted run has a
+  string id on its result, pending pause and events.
   """
   @spec run(keyword()) :: {:ok, t()} | {:error, Error.t()}
   def run(opts) do
     with :ok <- validate(opts, @run_options) do
-      {:ok, struct(__MODULE__, opts)}
+      config = struct(__MODULE__, opts)
+      {:ok, %{config | run_id: config.run_id || generated_run_id()}}
     end
   end
 
@@ -177,6 +191,19 @@ defmodule AgentCall.Options do
     {:error, configuration("prompt: must be a 1-arity function or nil, got: #{inspect(value)}")}
   end
 
+  defp validate_value(:cancel_when, value) when is_nil(value) or is_function(value, 1), do: :ok
+
+  defp validate_value(:cancel_when, value) do
+    {:error,
+     configuration("cancel_when: must be a 1-arity function or nil, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:run_id, value) when is_nil(value) or is_binary(value), do: :ok
+
+  defp validate_value(:run_id, value) do
+    {:error, configuration("run_id: must be a string or nil, got: #{inspect(value)}")}
+  end
+
   defp validate_value(:approval, value) when value in [:granted, :denied], do: :ok
 
   defp validate_value(:approval, value) do
@@ -260,4 +287,10 @@ defmodule AgentCall.Options do
   end
 
   defp configuration(message), do: %Error{kind: :configuration, message: message}
+
+  defp generated_run_id do
+    "run_" <>
+      Integer.to_string(System.system_time(:nanosecond), 36) <>
+      "-" <> Integer.to_string(:erlang.unique_integer([:positive, :monotonic]), 36)
+  end
 end

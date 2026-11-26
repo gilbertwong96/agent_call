@@ -13,7 +13,8 @@ defmodule AgentCall.Pending do
   `usage` is the accumulated total; `last_usage` is the paused turn's own usage,
   kept so a context policy sees the last prompt size after a resume. `request` is
   required, not optional: `resume/3` receives no request and needs it to continue
-  the conversation.
+  the conversation. `run_id` is the id of the run that paused; `resume/3` keeps
+  it, so the resumed run's result and events carry the same correlation id.
   """
 
   defstruct [
@@ -21,6 +22,7 @@ defmodule AgentCall.Pending do
     :request,
     :approval,
     :input,
+    :run_id,
     transcript: [],
     results: [],
     remaining: [],
@@ -35,6 +37,7 @@ defmodule AgentCall.Pending do
           request: LlmCall.Request.t(),
           approval: ToolCall.Approval.Request.t() | nil,
           input: AgentCall.Input.t() | nil,
+          run_id: String.t(),
           transcript: [LlmCall.Message.t()],
           results: [LlmCall.ToolResult.t()],
           remaining: [LlmCall.ToolCall.t()],

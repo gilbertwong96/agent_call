@@ -56,7 +56,10 @@ defmodule AgentCall.EventsTest do
     on_event = fn event -> send(self(), {:event, event}) end
 
     assert {:ok, %Result{} = result} =
-             AgentCall.run(TestProvider.for_test(), request([Touch]), on_event: on_event)
+             AgentCall.run(TestProvider.for_test(), request([Touch]),
+               run_id: "run_events",
+               on_event: on_event
+             )
 
     messages = mailbox()
 
@@ -97,6 +100,8 @@ defmodule AgentCall.EventsTest do
            ] = events
 
     assert run_started.step == nil
+    assert run_started.run_id == "run_events"
+    assert Enum.all?(events, &(&1.run_id == "run_events"))
 
     assert run_started.data == %{
              resumed?: false,
@@ -105,8 +110,11 @@ defmodule AgentCall.EventsTest do
              tools: ["touch"],
              context?: false,
              prompt?: false,
+             cancel?: false,
              input_tools: []
            }
+
+    assert result.run_id == "run_events"
 
     assert %Event{step: 1, data: %{}} = first_started
 

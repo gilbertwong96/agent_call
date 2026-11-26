@@ -15,6 +15,9 @@ defmodule AgentCall.OptionsTest do
       assert is_nil(options.on_event)
       assert is_nil(options.context)
       assert is_nil(options.prompt)
+      assert is_nil(options.cancel_when)
+      assert is_binary(options.run_id)
+      assert options.run_id != ""
       assert is_nil(options.codec)
       assert options.headers == []
       assert is_nil(options.approval)
@@ -25,6 +28,7 @@ defmodule AgentCall.OptionsTest do
       format = fn value -> inspect(value) end
       context = fn messages, _info -> {:cont, messages} end
       prompt = fn _info -> :cont end
+      cancel_when = fn _info -> :cont end
       on_event = &send(self(), &1)
 
       assert {:ok, options} =
@@ -36,7 +40,9 @@ defmodule AgentCall.OptionsTest do
                  format_result: format,
                  on_event: on_event,
                  context: context,
-                 prompt: prompt
+                 prompt: prompt,
+                 cancel_when: cancel_when,
+                 run_id: "run_option"
                )
 
       assert options.max_steps == 2
@@ -47,6 +53,8 @@ defmodule AgentCall.OptionsTest do
       assert options.on_event == on_event
       assert options.context == context
       assert options.prompt == prompt
+      assert options.cancel_when == cancel_when
+      assert options.run_id == "run_option"
     end
 
     test "rejects every invalid value with a configuration error" do
@@ -62,6 +70,10 @@ defmodule AgentCall.OptionsTest do
             [context: :nope],
             [prompt: :nope],
             [prompt: fn _info, _state -> :cont end],
+            [cancel_when: :nope],
+            [cancel_when: fn _info, _state -> :cont end],
+            [run_id: :nope],
+            [run_id: 1],
             [tool_opts: :nope],
             [codec: "anthropic"],
             [codec: 1],
@@ -111,10 +123,13 @@ defmodule AgentCall.OptionsTest do
     end
 
     test "accepts one approval or input decision and keeps the run defaults" do
+      cancel_when = fn _info -> :cont end
+
       assert {:ok, granted} = Options.resume(approval: :granted)
       assert granted.approval == :granted
       assert is_nil(granted.input)
       assert granted.max_steps == 8
+      assert is_nil(granted.run_id)
 
       assert {:ok, denied} = Options.resume(approval: :denied)
       assert denied.approval == :denied
@@ -125,6 +140,16 @@ defmodule AgentCall.OptionsTest do
 
       assert {:ok, cancel} = Options.resume(input: {:cancel, :closed})
       assert cancel.input == {:cancel, :closed}
+
+      assert {:ok, with_cancel_policy} =
+               Options.resume(approval: :granted, cancel_when: cancel_when)
+
+      assert with_cancel_policy.cancel_when == cancel_when
+    end
+
+    test "does not accept run_id, because a resumed run keeps the Pending's id" do
+      assert {:error, %Error{kind: :configuration}} =
+               Options.resume(approval: :granted, run_id: "run_rejected")
     end
 
     test "rejects an unknown decision value" do

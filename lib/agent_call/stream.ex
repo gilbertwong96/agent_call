@@ -190,7 +190,12 @@ defmodule AgentCall.Stream do
   defp raw_type(_data), do: nil
 
   defp notify(acc, type, text) do
-    Event.notify(acc.config.on_event, %Event{type: type, step: acc.step, data: %{text: text}})
+    Event.notify(acc.config.on_event, %Event{
+      type: type,
+      step: acc.step,
+      run_id: acc.config.run_id,
+      data: %{text: text}
+    })
   end
 
   defp llm_error(%LlmCall.Error{} = error) do

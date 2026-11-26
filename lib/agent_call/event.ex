@@ -8,22 +8,23 @@ defmodule AgentCall.Event do
   backpressure, so a slow observer slows the loop.
 
   `step` is the model turn the event belongs to, and is `nil` on `:run_started`
-  and `:finished`. Events are not stored: a caller that wants a full history
-  records them, because `AgentCall.Result.transcript` is the model-visible
-  context a policy may have replaced.
+  and `:finished`. `run_id` is the id of the run that emitted it; it is the same
+  on every event of a run and across a resume. Events are not stored: a caller
+  that wants a full history records them, because `AgentCall.Result.transcript`
+  is the model-visible context a policy may have replaced.
 
   On the `:error` ending, `tool_calls` counts only the results of completed
   turns, not the `:tool_result` events already emitted in the failing turn, so a
   UI that counts those events can see a larger number.
 
   `:run_started` reports the run's shape: `resumed?:`, `stream?:`, `max_steps:`,
-  `tools:`, `context?:`, `prompt?:` and `input_tools:`, the names of the marked
-  `AgentCall.Input` tools in `request.tools`. Approval and input both end a run
-  with `:pending`; `Pending.kind` says which pause it is, and
+  `tools:`, `context?:`, `prompt?:`, `cancel?:` and `input_tools:`, the names of
+  the marked `AgentCall.Input` tools in `request.tools`. Approval and input both
+  end a run with `:pending`; `Pending.kind` says which pause it is, and
   `:approval_required` / `:input_required` carry the `%AgentCall.Pending{}`.
   """
 
-  defstruct [:type, :step, :data]
+  defstruct [:type, :step, :run_id, :data]
 
   @type type ::
           :run_started
@@ -38,7 +39,7 @@ defmodule AgentCall.Event do
           | :input_required
           | :finished
 
-  @type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
+  @type t :: %__MODULE__{type: type(), step: pos_integer() | nil, run_id: String.t(), data: map()}
 
   @doc false
   @spec notify((t() -> any()) | nil, t()) :: :ok

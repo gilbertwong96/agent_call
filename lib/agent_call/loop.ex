@@ -7,8 +7,14 @@ defmodule AgentCall.Loop do
   form. The loop ends when the model asks for no more tools, pauses on a tool
   call that needs approval, on a marked input tool, or on the caller's prompt
   policy so `AgentCall.resume/3` can finish the turn, stops at `max_steps:`
-  before the next request or before a call at the budget runs, or stops when the
-  caller's context policy refuses the next request.
+  before the next request or before a call at the budget runs, stops when the
+  caller's context policy refuses the next request, or stops when the caller's
+  cancellation policy asks it to at a safe boundary.
+
+  A `cancel_when:` policy is checked before a model turn (after the budget and
+  context policy, before `prompt:` and the request) and after an assistant
+  response before any call of that turn is dispatched. A `:tools` cancel runs no
+  call; a cancel set while calls are already running is seen at the next turn.
 
   A `prompt:` policy runs at two phase boundaries: before a model turn, and
   before each dispatched call, after the input-tool marker check and
@@ -16,7 +22,19 @@ defmodule AgentCall.Loop do
   `ToolCall.run/4`, so it wins over approval.
   """
 
-  alias AgentCall.{Context, Dispatch, Error, Event, Input, Options, Pending, Result, Usage}
+  alias AgentCall.{
+    Cancel,
+    Context,
+    Dispatch,
+    Error,
+    Event,
+    Input,
+    Options,
+    Pending,
+    Result,
+    Usage
+  }
+
   alias LlmCall.{Client, Content, Message, Request, Response}
 
   @doc """
@@ -88,17 +106,14 @@ defmodule AgentCall.Loop do
 
   # The policy runs after the budget check and before the request, on every
   # turn including the first and after a resume. It may replace the transcript
-  # or stop the run; either way the loop never repairs caller code.
+  # or stop the run; either way the loop never repairs caller code. The cancel
+  # policy is checked after it and before the prompt, so a cancelled turn sends
+  # no request.
   defp turn(state) do
     case Context.fit(state.config.context, state.messages, context_info(state)) do
       {:ok, messages} ->
         state = apply_context(state, messages)
-
-        case Input.decide(state.config.prompt, prompt_info(state)) do
-          :cont -> request_turn(state)
-          {:ask, payload} -> turn_pause(state, payload)
-          {:error, %Error{}} = error -> finish(state, error)
-        end
+        cancel_or_prompt(state)
 
       {:stop, reason} ->
         finish(
@@ -110,6 +125,43 @@ defmodule AgentCall.Loop do
       {:error, %Error{}} = error ->
         finish(state, error)
     end
+  end
+
+  defp cancel_or_prompt(state) do
+    case Cancel.decide(state.config.cancel_when, cancel_info(:turn, state, nil)) do
+      :cont ->
+        prompt_turn(state)
+
+      {:cancel, reason} ->
+        finish(
+          state,
+          {:exhausted,
+           halt_result(state, state.last_response, state.messages, {:cancelled, reason})}
+        )
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  defp prompt_turn(state) do
+    case Input.decide(state.config.prompt, prompt_info(state)) do
+      :cont -> request_turn(state)
+      {:ask, payload} -> turn_pause(state, payload)
+      {:error, %Error{}} = error -> finish(state, error)
+    end
+  end
+
+  defp cancel_info(phase, state, calls) do
+    %{
+      phase: phase,
+      step: state.step,
+      max_steps: state.config.max_steps,
+      usage: state.last_usage,
+      request: %{state.request | messages: state.messages},
+      messages: state.messages,
+      calls: calls
+    }
   end
 
   defp context_info(state) do
@@ -200,8 +252,25 @@ defmodule AgentCall.Loop do
   end
 
   # A turn at the budget still answers; the calls it asks for are what the
-  # budget forbids.
+  # budget forbids. The cancel policy is checked first: it is the caller's stop
+  # for exactly this boundary, and neither stopping path runs a call.
   defp dispatch(state, response, calls) do
+    case Cancel.decide(state.config.cancel_when, cancel_info(:tools, state, calls)) do
+      :cont ->
+        dispatch_calls(state, response, calls)
+
+      {:cancel, reason} ->
+        finish(
+          state,
+          {:exhausted, halt_result(state, response, state.messages, {:cancelled, reason})}
+        )
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  defp dispatch_calls(state, response, calls) do
     if state.step == state.config.max_steps do
       finish(state, {:exhausted, halt_result(state, response, state.messages, :budget)})
     else
@@ -391,6 +460,7 @@ defmodule AgentCall.Loop do
         transcript: state.messages,
         results: results,
         remaining: remaining,
+        run_id: state.config.run_id,
         steps: state.steps,
         tool_calls: state.tool_calls + produced_count,
         usage: Usage.sum(state.usages),
@@ -410,6 +480,7 @@ defmodule AgentCall.Loop do
 
   defp result(state, response, transcript) do
     %Result{
+      run_id: state.config.run_id,
       response: response,
       transcript: transcript,
       usage: Usage.sum(state.usages),
@@ -462,7 +533,9 @@ defmodule AgentCall.Loop do
     }
   end
 
-  defp notify(state, %Event{} = event), do: Event.notify(state.config.on_event, event)
+  defp notify(state, %Event{} = event) do
+    Event.notify(state.config.on_event, %Event{event | run_id: state.config.run_id})
+  end
 
   defp stop_reason(%Response{stop_reason: stop_reason}), do: stop_reason
   defp stop_reason(nil), do: nil

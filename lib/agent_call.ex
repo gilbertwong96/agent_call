@@ -26,7 +26,9 @@ defmodule AgentCall do
   Runs one tool loop over `request`.
 
   `request.tools` is the single source of truth: the tools the model may call
-  are the tools this loop can run. Options are those of design §9.1.
+  are the tools this loop can run. Options are those of design §9.1 and §23.1.
+  `cancel_when:` is checked at the two safe boundaries; `run_id:` is the run's
+  correlation id, generated when omitted.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
@@ -89,6 +91,10 @@ defmodule AgentCall do
   not before the re-dispatched head call; a policy stop there has the same nil
   `response` and `stop_reason`, with `halt_reason: {:context, reason}`.
 
+  A resumed run keeps the `Pending`'s `run_id` and accepts the run options of
+  `run/3` except `run_id:`; a re-supplied `cancel_when:` is checked at the same
+  safe boundaries as the original run.
+
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
   """
@@ -97,6 +103,7 @@ defmodule AgentCall do
     with {:ok, config} <- Options.resume(opts),
          :ok <- check_decision(pending, config),
          {:ok, tools} <- Dispatch.map(pending.request.tools) do
+      config = %{config | run_id: pending.run_id}
       notify_started(config, tools, true)
       Loop.resume(client, pending, config, tools)
     end
@@ -125,13 +132,15 @@ defmodule AgentCall do
   end
 
   # Validation has already run, so this is the first event of every accepted
-  # run. `stream?` reports the reading mode the run will use; a context or prompt
-  # policy is configured or not, and `context?`/`prompt?` report which.
-  # `input_tools:` names the marked modules the model may call for input.
+  # run. `stream?` reports the reading mode the run will use; a context, prompt
+  # or cancellation policy is configured or not, and `context?`/`prompt?`/
+  # `cancel?` report which. `input_tools:` names the marked modules the model
+  # may call for input.
   defp notify_started(config, tools, resumed?) do
     Event.notify(config.on_event, %Event{
       type: :run_started,
       step: nil,
+      run_id: config.run_id,
       data: %{
         resumed?: resumed?,
         stream?: config.stream,
@@ -139,6 +148,7 @@ defmodule AgentCall do
         tools: tools |> Map.keys() |> Enum.sort(),
         context?: not is_nil(config.context),
         prompt?: not is_nil(config.prompt),
+        cancel?: not is_nil(config.cancel_when),
         input_tools: Dispatch.input_tools(tools)
       }
     })

@@ -381,14 +381,19 @@ defmodule AgentCall.PendingTest do
              AgentCall.run(
                TestProvider.for_test(),
                request([TestTools.Counting, TestTools.Gated, TestTools.Echo]),
+               run_id: "run_resumed",
                on_event: on_event
              )
 
-    assert {:ok, _result} =
+    assert pending.run_id == "run_resumed"
+
+    assert {:ok, %Result{} = result} =
              AgentCall.resume(TestProvider.for_test(), pending,
                approval: :granted,
                on_event: on_event
              )
+
+    assert result.run_id == "run_resumed"
 
     {paused_events, resumed_events} =
       Enum.split_while(mailbox_events(), fn event ->
@@ -430,6 +435,8 @@ defmodule AgentCall.PendingTest do
              resumed_events
 
     assert run_started.step == nil
+    assert run_started.run_id == "run_resumed"
+    assert Enum.all?(paused_events ++ resumed_events, &(&1.run_id == "run_resumed"))
 
     assert run_started.data == %{
              resumed?: true,
@@ -438,6 +445,7 @@ defmodule AgentCall.PendingTest do
              tools: ["count", "echo", "gated"],
              context?: false,
              prompt?: false,
+             cancel?: false,
              input_tools: []
            }
 

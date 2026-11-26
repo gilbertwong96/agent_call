@@ -3,6 +3,7 @@ defmodule AgentCall.TypesTest do
 
   test "Result defaults describe a run that has not started" do
     assert %AgentCall.Result{} = r = %AgentCall.Result{}
+    assert r.run_id == nil
     assert r.response == nil
     assert r.transcript == []
     assert r.usage == nil
@@ -15,6 +16,7 @@ defmodule AgentCall.TypesTest do
   test "Pending keeps the pause kind and payload, counters and last usage" do
     assert %AgentCall.Pending{} = p = %AgentCall.Pending{}
     assert p.kind == nil
+    assert p.run_id == nil
     assert p.approval == nil
     assert p.input == nil
     assert p.transcript == []
@@ -29,6 +31,8 @@ defmodule AgentCall.TypesTest do
 
   test "Error and Event carry the documented shapes" do
     assert %AgentCall.Error{kind: nil, message: nil, cause: nil} = %AgentCall.Error{}
-    assert %AgentCall.Event{type: nil, step: nil, data: nil} = %AgentCall.Event{}
+
+    assert %AgentCall.Event{type: nil, step: nil, run_id: nil, data: nil} =
+             %AgentCall.Event{}
   end
 end
