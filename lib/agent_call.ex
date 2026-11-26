@@ -5,7 +5,7 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
-  alias AgentCall.{Dispatch, Error, Event, Input, Loop, Options, Pending, Result}
+  alias AgentCall.{Dispatch, Error, Event, Input, Loop, Options, Pending, Result, Telemetry}
 
   @typedoc """
   What a run or a resumed run can return.
@@ -36,8 +36,10 @@ defmodule AgentCall do
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
     with {:ok, config} <- Options.run(opts),
          {:ok, tools} <- Dispatch.map(request.tools) do
-      notify_started(config, tools, false)
-      Loop.run(client, request, config, tools)
+      Telemetry.run(config, fn ->
+        notify_started(config, tools, false)
+        Loop.run(client, request, config, tools)
+      end)
     end
   end
 
@@ -107,8 +109,11 @@ defmodule AgentCall do
          :ok <- check_decision(pending, config),
          {:ok, tools} <- Dispatch.map(pending.request.tools) do
       config = %{config | run_id: pending.run_id}
-      notify_started(config, tools, true)
-      Loop.resume(client, pending, config, tools)
+
+      Telemetry.run(config, fn ->
+        notify_started(config, tools, true)
+        Loop.resume(client, pending, config, tools)
+      end)
     end
   end
 

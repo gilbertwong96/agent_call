@@ -54,7 +54,7 @@ defmodule AgentCall.Dispatch do
   end
 
   alias __MODULE__.Tool
-  alias AgentCall.{Error, Event, Input, Options}
+  alias AgentCall.{Error, Event, Input, Options, Telemetry}
   alias LlmCall.{ToolResult, ToolSpec}
 
   @typedoc """
@@ -333,9 +333,12 @@ defmodule AgentCall.Dispatch do
     do: {:ok, Enum.reverse(results)}
 
   defp collect([call | rest] = remaining, tools, config, step, prompt_context, results, tool_opts) do
-    notify(config, :tool_call_started, step, %{call: call, module: module(tools, call.name)})
+    module = module(tools, call.name)
+    notify(config, :tool_call_started, step, %{call: call, module: module})
 
-    case run_one(call, tools, config, tool_opts, prompt_context) do
+    case Telemetry.tool(config, step, call, module, fn ->
+           run_one(call, tools, config, tool_opts, prompt_context)
+         end) do
       {:ok, result} ->
         notify(config, :tool_result, step, %{call: call, result: result})
         collect(rest, tools, config, step, prompt_context, [result | results], config.tool_opts)
@@ -366,7 +369,7 @@ defmodule AgentCall.Dispatch do
   defp collect_waves(calls, tools, config, step, prompt_context, head_approval, offset, slots) do
     {wave, rest} = Enum.split(calls, config.max_concurrency)
     announce_calls(wave, tools, config, step)
-    outcomes = run_parallel(wave, tools, config, prompt_context, head_approval, offset)
+    outcomes = run_parallel(wave, tools, config, step, prompt_context, head_approval, offset)
     {reversed, pause, error} = collect_outcomes(wave, outcomes, config, step)
     wave_slots = Enum.reverse(reversed)
 
@@ -401,18 +404,20 @@ defmodule AgentCall.Dispatch do
     end)
   end
 
-  defp run_parallel(calls, tools, config, prompt_context, head_approval, offset) do
+  defp run_parallel(calls, tools, config, step, prompt_context, head_approval, offset) do
     calls
     |> Enum.with_index(offset)
     |> Task.async_stream(
       fn {call, index} ->
-        run_one(
-          call,
-          tools,
-          config,
-          call_tool_opts(config, head_approval, index),
-          prompt_context
-        )
+        Telemetry.tool(config, step, call, module(tools, call.name), fn ->
+          run_one(
+            call,
+            tools,
+            config,
+            call_tool_opts(config, head_approval, index),
+            prompt_context
+          )
+        end)
       end,
       ordered: true,
       max_concurrency: config.max_concurrency,

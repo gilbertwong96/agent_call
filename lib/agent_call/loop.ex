@@ -39,6 +39,7 @@ defmodule AgentCall.Loop do
     Options,
     Pending,
     Result,
+    Telemetry,
     Usage
   }
 
@@ -52,7 +53,7 @@ defmodule AgentCall.Loop do
           AgentCall.outcome()
   def run(%Client{} = client, %Request{} = request, %Options{} = config, tools)
       when is_map(tools) do
-    turn(%{
+    loop(%{
       client: client,
       request: request,
       config: config,
@@ -101,11 +102,32 @@ defmodule AgentCall.Loop do
       last_response: nil
     }
 
-    case pending.kind do
-      :approval -> resume_calls(state, pending)
-      :input -> resume_input(state, pending)
-    end
+    continue(resume_pending(state, pending))
   end
+
+  defp resume_pending(state, %Pending{kind: :approval} = pending) do
+    Telemetry.turn(state.config, state.step, fn -> resume_calls(state, pending) end)
+  end
+
+  # A turn-target answer starts the next model turn, which emits its own span;
+  # a tool-target answer finishes the paused turn, so it gets the turn span.
+  defp resume_pending(state, %Pending{kind: :input, input: %Input{target: :turn}} = pending) do
+    resume_input(state, pending)
+  end
+
+  defp resume_pending(state, %Pending{kind: :input} = pending) do
+    Telemetry.turn(state.config, state.step, fn -> resume_input(state, pending) end)
+  end
+
+  # One turn at a time: `turn/1` brackets exactly one model turn, and the loop
+  # starts the next turn outside that span. A turn returns `{:continue, state}`
+  # when it completed and another turn follows, or the run's outcome.
+  defp loop(state) do
+    continue(turn(state))
+  end
+
+  defp continue({:continue, state}), do: loop(state)
+  defp continue(outcome), do: outcome
 
   # The budget is checked before the request and again before dispatch: a turn
   # at `max_steps` still gets its answer, but its tool calls do not run.
@@ -119,6 +141,10 @@ defmodule AgentCall.Loop do
   # policy is checked after it and before the prompt, so a cancelled turn sends
   # no request.
   defp turn(state) do
+    Telemetry.turn(state.config, state.step, fn -> turn_unit(state) end)
+  end
+
+  defp turn_unit(state) do
     case Context.fit(state.config.context, state.messages, context_info(state)) do
       {:ok, messages} ->
         state = apply_context(state, messages)
@@ -421,7 +447,8 @@ defmodule AgentCall.Loop do
   # `produced_count` is what this dispatch added: `state.tool_calls` may already
   # include the results a pause carried in, so counting the merged slots again
   # would double-count them. The final user turn filters the `nil` slots; a
-  # completed turn must have no gaps left.
+  # completed turn must have no gaps left. The next turn starts outside this
+  # turn's telemetry span.
   defp complete_turn(state, slots, produced_count) do
     state = %{
       state
@@ -430,7 +457,7 @@ defmodule AgentCall.Loop do
         tool_calls: state.tool_calls + produced_count
     }
 
-    turn(state)
+    {:continue, state}
   end
 
   defp final_results(slots) do

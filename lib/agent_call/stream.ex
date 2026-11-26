@@ -28,7 +28,7 @@ defmodule AgentCall.Stream do
   `cause`; no response is invented for it.
   """
 
-  alias AgentCall.{Error, Event, Options}
+  alias AgentCall.{Error, Event, Options, Telemetry}
   alias LlmCall.{Client, Content, Request, Response, StreamAssembler, StreamDelta, StreamEvent}
   alias LlmCall.ToolCall
 
@@ -41,6 +41,14 @@ defmodule AgentCall.Stream do
           {:ok, Response.t()} | {:error, Error.t()}
   def run(%Client{} = client, %Request{} = request, %Options{} = config, step)
       when is_integer(step) do
+    Telemetry.stream(config, step, fn -> read(client, request, config, step) end)
+  rescue
+    # An `Enumerable` cannot return a tagged error, so a stream that fails after
+    # `stream/3` returned raises. Both reading modes report the same outcome type.
+    error in LlmCall.HTTP.Error -> {:error, llm_error(LlmCall.HTTP.Error.error(error))}
+  end
+
+  defp read(client, request, config, step) do
     case LlmCall.stream(client, request, Options.call_options(config)) do
       {:ok, %LlmCall.Stream{} = stream} ->
         {:ok, fold(stream, initial(client, config, step))}
@@ -48,10 +56,6 @@ defmodule AgentCall.Stream do
       {:error, %LlmCall.Error{} = error} ->
         {:error, llm_error(error)}
     end
-  rescue
-    # An `Enumerable` cannot return a tagged error, so a stream that fails after
-    # `stream/3` returned raises. Both reading modes report the same outcome type.
-    error in LlmCall.HTTP.Error -> {:error, llm_error(LlmCall.HTTP.Error.error(error))}
   end
 
   # The assembler is the only part of the response that needs client state: the
