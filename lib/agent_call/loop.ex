@@ -9,6 +9,11 @@ defmodule AgentCall.Loop do
   policy so `AgentCall.resume/3` can finish the turn, stops at `max_steps:`
   before the next request or before a call at the budget runs, or stops when the
   caller's context policy refuses the next request.
+
+  A `prompt:` policy runs at two phase boundaries: before a model turn, and
+  before each dispatched call, after the input-tool marker check and
+  `:tool_call_started`. A tool-phase ask pauses the turn before
+  `ToolCall.run/4`, so it wins over approval.
   """
 
   alias AgentCall.{Context, Dispatch, Error, Event, Input, Options, Pending, Result, Usage}
@@ -129,6 +134,16 @@ defmodule AgentCall.Loop do
     }
   end
 
+  defp tool_prompt_context(state) do
+    %{
+      step: state.step,
+      max_steps: state.config.max_steps,
+      usage: state.last_usage,
+      request: %{state.request | messages: state.messages},
+      messages: state.messages
+    }
+  end
+
   defp apply_context(state, messages) do
     if messages != state.messages do
       notify(state, %Event{
@@ -195,7 +210,14 @@ defmodule AgentCall.Loop do
   end
 
   defp run_calls(state, calls) do
-    case Dispatch.run_serial(calls, state.tools, state.config, state.step) do
+    case Dispatch.run_serial(
+           calls,
+           state.tools,
+           state.config,
+           state.step,
+           tool_prompt_context(state),
+           nil
+         ) do
       {:ok, results} ->
         complete_turn(state, results, length(results))
 
@@ -219,6 +241,7 @@ defmodule AgentCall.Loop do
            state.tools,
            state.config,
            state.step,
+           tool_prompt_context(state),
            state.config.approval
          ) do
       {:ok, results} ->

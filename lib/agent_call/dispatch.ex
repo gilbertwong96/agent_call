@@ -13,7 +13,10 @@ defmodule AgentCall.Dispatch do
   `AgentCall.Error`, because no text the model reads can repair it.
 
   A call to a tool whose module uses `AgentCall.Input` never runs: it pauses the
-  turn with an `%AgentCall.Input{}` for the caller to answer.
+  turn with an `%AgentCall.Input{}` for the caller to answer. The `prompt:`
+  policy is consulted for every other call after `:tool_call_started` and before
+  `ToolCall.run/4`; an ask pauses the turn the same way with `source: :policy`.
+  The input marker is checked first, so a marked call never reaches the policy.
   """
 
   defmodule Tool do
@@ -46,6 +49,22 @@ defmodule AgentCall.Dispatch do
   @type tools :: %{String.t() => Tool.t()}
 
   @truncation_marker "\n[truncated]"
+
+  @typedoc """
+  The run fields a tool-phase `prompt:` sees before the call's own fields.
+
+  `AgentCall.Loop` supplies the step, budget, last response's usage, the current
+  request and its messages; `Dispatch` adds `phase`, `module` and `spec` for the
+  call being dispatched. The dispatch-only forms pass `nil`: they have no run
+  context, so they do not consult a `prompt:` policy.
+  """
+  @type prompt_context :: %{
+          step: pos_integer(),
+          max_steps: pos_integer(),
+          usage: LlmCall.Usage.t() | nil,
+          request: LlmCall.Request.t(),
+          messages: [LlmCall.Message.t()]
+        }
 
   @typedoc """
   What `render/3` renders.
@@ -120,7 +139,14 @@ defmodule AgentCall.Dispatch do
 
   A call to a marked input tool returns `{:input, input, results, remaining}`
   after the `arguments_error` check, so a call whose payload did not decode is
-  still the normal `is_error` result and the model can repair it.
+  still the normal `is_error` result and the model can repair it. Every other
+  call is offered to the `prompt:` policy after the marker check and before
+  `ToolCall.run/4`: `:cont` dispatches it, while `{:ask, payload}` returns the
+  same input tuple for a policy-initiated pause. A policy raise, throw, exit or
+  malformed return is a `:configuration` error.
+
+  This form carries no run context, so it never consults the policy;
+  `AgentCall.Loop` uses `run_serial/6` for a run with `prompt:`.
   """
   @spec run_serial(
           [LlmCall.ToolCall.t()],
@@ -133,7 +159,7 @@ defmodule AgentCall.Dispatch do
           | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config, step) when is_integer(step) do
-    run_serial(calls, tools, config, step, nil)
+    run_serial(calls, tools, config, step, nil, nil)
   end
 
   @doc """
@@ -156,7 +182,31 @@ defmodule AgentCall.Dispatch do
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config, step, head_approval)
       when is_integer(step) do
-    collect(calls, tools, config, step, [], tool_opts(config, head_approval))
+    run_serial(calls, tools, config, step, nil, head_approval)
+  end
+
+  @doc """
+  Runs the calls of a turn whose `prompt:` policy may ask before a call.
+
+  `prompt_context` is the run fields the policy sees; `Dispatch` adds the
+  call's `phase`, `module` and `spec`. `head_approval` overrides the first
+  call's approval decision, as in `run_serial/5`.
+  """
+  @spec run_serial(
+          [LlmCall.ToolCall.t()],
+          tools(),
+          Options.t(),
+          pos_integer(),
+          prompt_context() | nil,
+          Options.approval() | nil
+        ) ::
+          {:ok, [ToolResult.t()]}
+          | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:error, Error.t()}
+  def run_serial(calls, tools, %Options{} = config, step, prompt_context, head_approval)
+      when is_integer(step) do
+    collect(calls, tools, config, step, prompt_context, [], tool_opts(config, head_approval))
   end
 
   # The head of a resumed turn runs under the decision it was paused for; every
@@ -252,15 +302,16 @@ defmodule AgentCall.Dispatch do
       {:error, "format_result/1 #{kind} for #{subject}: #{inspect(value)}"}
   end
 
-  defp collect([], _tools, _config, _step, results, _tool_opts), do: {:ok, Enum.reverse(results)}
+  defp collect([], _tools, _config, _step, _prompt_context, results, _tool_opts),
+    do: {:ok, Enum.reverse(results)}
 
-  defp collect([call | rest] = remaining, tools, config, step, results, tool_opts) do
+  defp collect([call | rest] = remaining, tools, config, step, prompt_context, results, tool_opts) do
     notify(config, :tool_call_started, step, %{call: call, module: module(tools, call.name)})
 
-    case run_one(call, tools, config, tool_opts) do
+    case run_one(call, tools, config, tool_opts, prompt_context) do
       {:ok, result} ->
         notify(config, :tool_result, step, %{call: call, result: result})
-        collect(rest, tools, config, step, [result | results], config.tool_opts)
+        collect(rest, tools, config, step, prompt_context, [result | results], config.tool_opts)
 
       {:pending, request} ->
         {:pending, request, Enum.reverse(results), remaining}
@@ -277,36 +328,67 @@ defmodule AgentCall.Dispatch do
     Event.notify(config.on_event, %Event{type: type, step: step, data: data})
   end
 
-  defp run_one(%LlmCall.ToolCall{arguments_error: error} = call, _tools, config, _tool_opts)
+  defp run_one(
+         %LlmCall.ToolCall{arguments_error: error} = call,
+         _tools,
+         config,
+         _tool_opts,
+         _prompt_context
+       )
        when not is_nil(error) do
     render(call, :not_invoked, config)
   end
 
-  defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config, tool_opts) do
+  defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config, tool_opts, prompt_context) do
     case Map.fetch(tools, name) do
-      {:ok, %Tool{module: nil}} ->
-        {:ok, result(call, renderable(missing_runner(name), config.max_result_bytes), true)}
-
+      # The marker is the contract: a marked call never reaches the policy.
       {:ok, %Tool{marked?: true, spec: spec}} ->
-        {:input, input(call, spec)}
+        {:input, input(:model, call, spec, nil)}
 
-      {:ok, %Tool{module: module}} ->
-        invoke(module, call, config, tool_opts)
+      entry ->
+        {module, spec} = entry_parts(entry)
 
-      :error ->
-        {:ok, result(call, renderable(unknown_tool(name, tools), config.max_result_bytes), true)}
+        case prompt(call, module, spec, config, prompt_context) do
+          :cont -> dispatch(entry, call, tools, config, tool_opts)
+          {:ask, payload} -> {:input, input(:policy, call, spec, payload)}
+          {:error, %Error{}} = error -> error
+        end
     end
+  end
+
+  defp entry_parts({:ok, %Tool{module: module, spec: spec}}), do: {module, spec}
+  defp entry_parts(:error), do: {nil, nil}
+
+  defp prompt(_call, _module, _spec, _config, nil), do: :cont
+
+  defp prompt(call, module, spec, config, prompt_context) do
+    Input.decide(
+      config.prompt,
+      Map.merge(prompt_context, %{phase: {:tool, call}, module: module, spec: spec})
+    )
+  end
+
+  defp dispatch({:ok, %Tool{module: nil}}, call, _tools, config, _tool_opts) do
+    {:ok, result(call, renderable(missing_runner(call.name), config.max_result_bytes), true)}
+  end
+
+  defp dispatch({:ok, %Tool{module: module}}, call, _tools, config, tool_opts) do
+    invoke(module, call, config, tool_opts)
+  end
+
+  defp dispatch(:error, call, tools, config, _tool_opts) do
+    {:ok, result(call, renderable(unknown_tool(call.name, tools), config.max_result_bytes), true)}
   end
 
   # The function is never invoked: the marker makes the pause the whole answer,
   # and the spec lets a UI render the question without describing it again.
-  defp input(call, spec) do
+  defp input(source, call, spec, prompt) do
     %Input{
-      source: :model,
+      source: source,
       target: {:tool, call},
       call: call,
       spec: spec,
-      prompt: nil,
+      prompt: prompt,
       inserted_at: DateTime.utc_now()
     }
   end

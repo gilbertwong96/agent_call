@@ -237,13 +237,47 @@ defmodule AgentCall do
   end
 
   # A turn-target pause waits before the request, so it has no call left to
-  # dispatch; a non-empty tail would be silently dropped by the resume.
-  defp check_turn_input(%Pending{remaining: []}), do: :ok
+  # dispatch, no result of this turn, and nothing to name: a non-empty tail or
+  # result, a model source, or a call/spec would be silently dropped or
+  # misreported by the resume.
+  defp check_turn_input(%Pending{} = pending) do
+    with :ok <- check_turn_remaining(pending),
+         :ok <- check_turn_results(pending),
+         :ok <- check_turn_source(pending) do
+      check_turn_call(pending)
+    end
+  end
 
-  defp check_turn_input(%Pending{remaining: remaining}) do
+  defp check_turn_remaining(%Pending{remaining: []}), do: :ok
+
+  defp check_turn_remaining(%Pending{remaining: remaining}) do
     {:error,
      configuration(
        "a turn-target input pause must have no remaining calls, got: #{inspect(remaining)}"
+     )}
+  end
+
+  defp check_turn_results(%Pending{results: []}), do: :ok
+
+  defp check_turn_results(%Pending{results: results}) do
+    {:error,
+     configuration("a turn-target input pause must have no results, got: #{inspect(results)}")}
+  end
+
+  defp check_turn_source(%Pending{input: %Input{source: :policy}}), do: :ok
+
+  defp check_turn_source(%Pending{input: %Input{source: source}}) do
+    {:error,
+     configuration("a turn-target input pause must have source :policy, got: #{inspect(source)}")}
+  end
+
+  defp check_turn_call(%Pending{input: %Input{call: nil, spec: nil}}), do: :ok
+
+  defp check_turn_call(%Pending{input: %Input{call: call, spec: spec}}) do
+    {:error,
+     configuration(
+       "a turn-target input pause must have call: nil and spec: nil, got: " <>
+         "call #{inspect(call)} and spec #{inspect(spec)}"
      )}
   end
 
