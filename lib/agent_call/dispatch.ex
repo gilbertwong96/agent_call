@@ -16,11 +16,11 @@ defmodule AgentCall.Dispatch do
   turn with an `%AgentCall.Input{}` for the caller to answer.
 
   Within a run, `run_serial/6` also consults the `prompt:` policy for every
-  other call, after `:tool_call_started` and before `ToolCall.run/4`; an ask
-  pauses the turn the same way with `source: :policy`. The input marker is
-  checked first, so a marked call never reaches the policy. The dispatch-only
-  `run_serial/4` and `run_serial/5` carry no run context, so they do not consult
-  the policy.
+  other dispatchable call, after `:tool_call_started` and before
+  `ToolCall.run/4`; an ask pauses the turn the same way with `source: :policy`.
+  The input marker is checked first, so a marked call never reaches the policy.
+  The dispatch-only `run_serial/4` and `run_serial/5` carry no run context, so
+  they do not consult the policy.
   """
 
   defmodule Tool do

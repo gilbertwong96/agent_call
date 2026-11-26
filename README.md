@@ -19,7 +19,8 @@ Requires Elixir 1.18+. Runtime dependencies are `llm_call` and `tool_call`.
 ## Usage
 
 `run/3` takes an `LlmCall` client, a canonical request and options. `request.tools`
-is the only tool list: the tools the model may call are the tools this loop runs.
+is the only tool list: the loop dispatches the tools the model may call, and a
+marked input tool pauses instead of running.
 
 ```elixir
 defmodule MyApp.Approval do
@@ -134,7 +135,7 @@ request = %LlmCall.Request{
       content: [%LlmCall.Content.Text{text: "Deploy which environment?"}]
     }
   ],
-  tools: [MyApp.AskUser]
+  tools: [MyApp.Weather, MyApp.AskUser]
 }
 
 {:pending, %AgentCall.Pending{kind: :input} = pending} =

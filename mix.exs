@@ -12,7 +12,7 @@ defmodule AgentCall.MixProject do
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       description:
-        "A stateless tool loop over llm_call: dispatch tools, pause for approval, resume, and stop at a step budget.",
+        "A stateless tool loop over llm_call: dispatch tools, pause for approval or input, resume, and stop at a step budget.",
       package: package(),
       docs: docs(),
       # Test support and the compiled README example are infrastructure, not
