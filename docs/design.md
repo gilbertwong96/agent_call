@@ -385,7 +385,7 @@ wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
 non-negative one, `format_result:` a 1-arity function, `on_event:` a 1-arity
 function or `nil`, and `stream:` a boolean; anything else is a `:configuration`
 error. `context:` must be a 2-arity function or `nil`; `prompt:` must be a
-2-arity function or `nil`. `timeout:` is not a call option — it is
+1-arity function or `nil`. `timeout:` is not a call option — it is
 `%LlmCall.Client{timeout:}` for reads and
 `http_opts: [request_timeout: …]` for the request.
 
@@ -1259,7 +1259,8 @@ library's dispatch.
 
 ### 22.4 Caller and policy initiated prompts
 
-`prompt:` is a 2-arity function or `nil`. It is called at two phases:
+`prompt:` is a 1-arity function or `nil`. It is called with the `info` map as
+its only argument at two phases:
 
 ```elixir
 %{

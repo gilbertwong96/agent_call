@@ -24,7 +24,7 @@ defmodule AgentCall.OptionsTest do
     test "accepts valid values and keeps the given functions" do
       format = fn value -> inspect(value) end
       context = fn messages, _info -> {:cont, messages} end
-      prompt = fn _info, _state -> :cont end
+      prompt = fn _info -> :cont end
       on_event = &send(self(), &1)
 
       assert {:ok, options} =
@@ -61,7 +61,7 @@ defmodule AgentCall.OptionsTest do
             [on_event: :nope],
             [context: :nope],
             [prompt: :nope],
-            [prompt: fn _info -> :cont end],
+            [prompt: fn _info, _state -> :cont end],
             [tool_opts: :nope],
             [codec: "anthropic"],
             [codec: 1],

@@ -52,7 +52,7 @@ defmodule AgentCall.Options do
           context:
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
             | nil,
-          prompt: (AgentCall.Input.info(), term() -> AgentCall.Input.decision()) | nil,
+          prompt: (AgentCall.Input.info() -> AgentCall.Input.decision()) | nil,
           codec: atom() | nil,
           headers: [{String.t(), String.t()}] | nil,
           approval: approval() | nil,
@@ -169,10 +169,10 @@ defmodule AgentCall.Options do
     {:error, configuration("context: must be a 2-arity function or nil, got: #{inspect(value)}")}
   end
 
-  defp validate_value(:prompt, value) when is_nil(value) or is_function(value, 2), do: :ok
+  defp validate_value(:prompt, value) when is_nil(value) or is_function(value, 1), do: :ok
 
   defp validate_value(:prompt, value) do
-    {:error, configuration("prompt: must be a 2-arity function or nil, got: #{inspect(value)}")}
+    {:error, configuration("prompt: must be a 1-arity function or nil, got: #{inspect(value)}")}
   end
 
   defp validate_value(:approval, value) when value in [:granted, :denied], do: :ok

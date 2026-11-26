@@ -52,18 +52,20 @@ defmodule AgentCall.InputTest do
     assert {:error, %Error{kind: :configuration}} = Options.resume(input: {:maybe, :closed})
   end
 
-  test "prompt is a 2-arity function or nil" do
+  test "prompt is a 1-arity function or nil" do
     assert {:ok, %Options{prompt: nil}} = Options.run([])
 
-    assert {:ok, %Options{prompt: prompt}} = Options.run(prompt: fn _info, _state -> :cont end)
-    assert is_function(prompt, 2)
+    assert {:ok, %Options{prompt: prompt}} = Options.run(prompt: fn _info -> :cont end)
+    assert is_function(prompt, 1)
 
     assert {:ok, %Options{prompt: resumed_prompt}} =
-             Options.resume(approval: :granted, prompt: fn _info, _state -> :cont end)
+             Options.resume(approval: :granted, prompt: fn _info -> :cont end)
 
-    assert is_function(resumed_prompt, 2)
+    assert is_function(resumed_prompt, 1)
 
     assert {:error, %Error{kind: :configuration}} = Options.run(prompt: :bad)
-    assert {:error, %Error{kind: :configuration}} = Options.run(prompt: fn _info -> :cont end)
+
+    assert {:error, %Error{kind: :configuration}} =
+             Options.run(prompt: fn _info, _state -> :cont end)
   end
 end
