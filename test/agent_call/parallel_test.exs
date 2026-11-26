@@ -585,6 +585,62 @@ defmodule AgentCall.ParallelTest do
     assert Enum.map(results, & &1.call_id) == ["call_1", "call_2"]
   end
 
+  test "a parallel pause resumed without max_concurrency runs its remaining calls serially" do
+    TestHTTPServer.put_responses([
+      tool_calls([
+        {"count", %{"text" => "one"}, "call_1"},
+        {"gated", %{"text" => "two"}, "call_2"},
+        {"count", %{"text" => "three"}, "call_3"},
+        {"count", %{"text" => "four"}, "call_4"}
+      ]),
+      text("done")
+    ])
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               request([TestTools.Counting, TestTools.Gated]),
+               max_concurrency: 2
+             )
+
+    assert [%ToolResult{call_id: "call_1"}, nil, nil, nil] = pending.results
+    assert Enum.map(pending.remaining, & &1.id) == ["call_2", "call_3", "call_4"]
+
+    parent = self()
+    on_event = fn event -> send(parent, {:event, event}) end
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               approval: :granted,
+               on_event: on_event
+             )
+
+    resumed_events = mailbox_events()
+
+    # The default batch size is 1: each remaining call starts and finishes
+    # before the next starts, unlike a parallel wave that announces every call
+    # before its results.
+    assert Enum.map(resumed_events, & &1.type) == [
+             :run_started,
+             :tool_call_started,
+             :tool_result,
+             :tool_call_started,
+             :tool_result,
+             :tool_call_started,
+             :tool_result,
+             :step_started,
+             :step_finished,
+             :finished
+           ]
+
+    assert hd(resumed_events).data.max_concurrency == 1
+
+    assert [_, _, %Message{role: :user, content: results}, _] = result.transcript
+    assert Enum.map(results, & &1.call_id) == ["call_1", "call_2", "call_3", "call_4"]
+    assert Enum.map(results, & &1.content) == ["one", "two", "three", "four"]
+    assert result.tool_calls == 4
+  end
+
   defp request(tools) do
     %Request{
       model: "test",
