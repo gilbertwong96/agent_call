@@ -103,7 +103,9 @@ defmodule AgentCall.EventsTest do
              stream?: false,
              max_steps: 8,
              tools: ["touch"],
-             context?: false
+             context?: false,
+             prompt?: false,
+             input_tools: []
            }
 
     assert %Event{step: 1, data: %{}} = first_started

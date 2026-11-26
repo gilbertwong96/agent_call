@@ -5,7 +5,7 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
-  alias AgentCall.{Dispatch, Error, Event, Loop, Options, Pending, Result}
+  alias AgentCall.{Dispatch, Error, Event, Input, Loop, Options, Pending, Result}
 
   @typedoc """
   What a run or a resumed run can return.
@@ -49,16 +49,27 @@ defmodule AgentCall do
   Continues a run that paused.
 
   `pending` is the value `run/3` returned as `{:pending, pending}`. It takes
-  exactly one decision for the pause: `approval:` (`:granted` or `:denied`) or
-  `input:` (`{:answer, term}` or `{:cancel, term}`). An approval applies to the
-  head of `pending.remaining`, the call the pause was about. That call is
-  re-dispatched with the decision, the rest of the turn runs under `tool_opts:`
-  unchanged, and the whole turn's results go back to the model in one user turn,
-  in call order. A denial is an `is_error` result the model reads, not an abort.
+  exactly one decision for the pause: `approval:` (`:granted` or `:denied`) for
+  a `kind: :approval` pause, or `input:` (`{:answer, term}` or `{:cancel, term}`)
+  for a `kind: :input` pause. A decision that does not match the pause kind is a
+  `:configuration` error before anything runs.
 
-  Before any call runs, `pending.approval` is checked against the head call's
-  name and parsed arguments; a mismatch is a `:configuration` error, because
-  the approval request stores no call id.
+  An approval applies to the head of `pending.remaining`, the call the pause was
+  about. That call is re-dispatched with the decision, the rest of the turn runs
+  under `tool_opts:` unchanged, and the whole turn's results go back to the
+  model in one user turn, in call order. A denial is an `is_error` result the
+  model reads, not an abort.
+
+  A tool-target input pause never ran its head call: `{:answer, value}` is
+  rendered with `format_result:` and becomes that call's result, and
+  `{:cancel, reason}` becomes an `is_error` result naming the cancellation. The
+  rest of the turn then runs as above. A turn-target input pause is not
+  resumable yet.
+
+  Before any call runs, the pause is checked against the head call:
+  `pending.approval` by the head's name and parsed arguments (the approval
+  request stores no call id), and `pending.input.call` by the head's call id,
+  name and arguments. A mismatch is a `:configuration` error.
 
   The paused turn already passed the step-budget guards, so it finishes even if
   `max_steps:` is now lower. The next model turn checks the budget against the
@@ -76,7 +87,7 @@ defmodule AgentCall do
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
     with {:ok, config} <- Options.resume(opts),
-         :ok <- check_approval(pending),
+         :ok <- check_decision(pending, config),
          {:ok, tools} <- Dispatch.map(pending.request.tools) do
       notify_started(config, tools, true)
       Loop.resume(client, pending, config, tools)
@@ -107,7 +118,9 @@ defmodule AgentCall do
 
   # Validation has already run, so this is the first event of every accepted
   # run. `stream?` reports the reading mode the run will use; a context policy
-  # is configured or not, and `context?:` reports which.
+  # is configured or not, and `context?:` reports which. `prompt?:` stays false
+  # until the prompt policy has a call site; `input_tools:` names the marked
+  # modules the model may call for input.
   defp notify_started(config, tools, resumed?) do
     Event.notify(config.on_event, %Event{
       type: :run_started,
@@ -117,39 +130,91 @@ defmodule AgentCall do
         stream?: config.stream,
         max_steps: config.max_steps,
         tools: tools |> Map.keys() |> Enum.sort(),
-        context?: not is_nil(config.context)
+        context?: not is_nil(config.context),
+        prompt?: false,
+        input_tools: Dispatch.input_tools(tools)
       }
     })
   end
 
-  # The approval request stores no call id, so the head call's name and parsed
-  # arguments are the strongest check the data allows. Each malformed field is
-  # named before the comparison runs, so a bad `Pending` reports its actual
-  # shape instead of a downstream `KeyError` or a misleading approval message.
-  defp check_approval(%Pending{request: request})
+  # The decision must match the pause kind, and the pause must describe the head
+  # call before anything runs. Each malformed field is named before the
+  # comparison runs, so a bad `Pending` reports its actual shape instead of a
+  # downstream `KeyError` or a misleading decision message.
+  defp check_decision(%Pending{kind: :approval}, %Options{approval: nil}) do
+    {:error,
+     configuration(
+       "a pending approval is resumed with approval: (:granted or :denied), not input:"
+     )}
+  end
+
+  defp check_decision(%Pending{kind: :approval} = pending, %Options{}) do
+    with :ok <- check_request(pending),
+         :ok <- check_approval(pending),
+         :ok <- check_remaining(pending) do
+      check_approval_head(pending)
+    end
+  end
+
+  defp check_decision(%Pending{kind: :input}, %Options{input: nil}) do
+    {:error,
+     configuration(
+       "a pending input is resumed with input: ({:answer, term} or {:cancel, term}), " <>
+         "not approval:"
+     )}
+  end
+
+  defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}}, %Options{}) do
+    {:error,
+     configuration(
+       "resume/3 cannot resume a turn-target input pause; only a tool-target input " <>
+         "pause is resumable"
+     )}
+  end
+
+  defp check_decision(%Pending{kind: :input} = pending, %Options{}) do
+    with :ok <- check_request(pending),
+         :ok <- check_remaining(pending) do
+      check_input(pending)
+    end
+  end
+
+  defp check_decision(%Pending{kind: kind}, %Options{}) do
+    {:error, configuration("Pending.kind must be :approval or :input, got: #{inspect(kind)}")}
+  end
+
+  defp check_request(%Pending{request: request})
        when not is_struct(request, LlmCall.Request) do
     {:error, configuration("Pending.request is not a %LlmCall.Request{}")}
   end
 
+  defp check_request(%Pending{}), do: :ok
+
+  defp check_remaining(%Pending{remaining: remaining}) when not is_list(remaining) do
+    {:error, configuration("Pending.remaining is not a list of %LlmCall.ToolCall{}")}
+  end
+
+  defp check_remaining(%Pending{remaining: []}) do
+    {:error, configuration("Pending has no call left to resume")}
+  end
+
+  defp check_remaining(%Pending{remaining: [call | _]})
+       when not is_struct(call, LlmCall.ToolCall) do
+    {:error, configuration("Pending.remaining does not start with a %LlmCall.ToolCall{}")}
+  end
+
+  defp check_remaining(%Pending{}), do: :ok
+
+  # The approval request stores no call id, so the head call's name and parsed
+  # arguments are the strongest check the data allows.
   defp check_approval(%Pending{approval: approval})
        when not is_struct(approval, ToolCall.Approval.Request) do
     {:error, configuration("Pending.approval is not a %ToolCall.Approval.Request{}")}
   end
 
-  defp check_approval(%Pending{remaining: remaining}) when not is_list(remaining) do
-    {:error, configuration("Pending.remaining is not a list of %LlmCall.ToolCall{}")}
-  end
+  defp check_approval(%Pending{}), do: :ok
 
-  defp check_approval(%Pending{remaining: []}) do
-    {:error, configuration("Pending has no call left to resume")}
-  end
-
-  defp check_approval(%Pending{remaining: [call | _]})
-       when not is_struct(call, LlmCall.ToolCall) do
-    {:error, configuration("Pending.remaining does not start with a %LlmCall.ToolCall{}")}
-  end
-
-  defp check_approval(%Pending{
+  defp check_approval_head(%Pending{
          approval: %ToolCall.Approval.Request{tool: tool, args: args},
          remaining: [%LlmCall.ToolCall{name: name, arguments: arguments} | _]
        }) do
@@ -165,6 +230,50 @@ defmodule AgentCall do
              "#{inspect(name)} with #{inspect(arguments)}"
        }}
     end
+  end
+
+  # The input pause stores the call it is about, so the head must be that call by
+  # its three identity fields; the arguments are parsed, not raw.
+  defp check_input(%Pending{input: input}) when not is_struct(input, Input) do
+    {:error, configuration("Pending.input is not an %AgentCall.Input{}")}
+  end
+
+  defp check_input(%Pending{
+         input: %Input{target: {:tool, _call}, call: paused},
+         remaining: [head | _]
+       }) do
+    check_head(paused, head)
+  end
+
+  defp check_input(%Pending{input: %Input{target: target}}) do
+    {:error,
+     configuration(
+       "Pending.input.target must be {:tool, %LlmCall.ToolCall{}} or :turn, " <>
+         "got: #{inspect(target)}"
+     )}
+  end
+
+  defp check_head(%LlmCall.ToolCall{} = paused, %LlmCall.ToolCall{} = head) do
+    if {paused.id, paused.name, paused.arguments} == {head.id, head.name, head.arguments} do
+      :ok
+    else
+      {:error,
+       %Error{
+         kind: :configuration,
+         message:
+           "Pending.input.call does not describe the paused call: input.call is " <>
+             "#{describe_call(paused)}, the head call is #{describe_call(head)}"
+       }}
+    end
+  end
+
+  defp check_head(paused, _head) do
+    {:error,
+     configuration("Pending.input.call is not a %LlmCall.ToolCall{}, got: #{inspect(paused)}")}
+  end
+
+  defp describe_call(%LlmCall.ToolCall{id: id, name: name, arguments: arguments}) do
+    "#{inspect(id)} named #{inspect(name)} with #{inspect(arguments)}"
   end
 
   defp configuration(message), do: %Error{kind: :configuration, message: message}

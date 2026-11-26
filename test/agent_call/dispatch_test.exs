@@ -5,6 +5,7 @@ defmodule AgentCall.DispatchTest do
     Dispatch,
     Error,
     Fixtures,
+    Input,
     Options,
     Pending,
     TestHTTPServer,
@@ -32,7 +33,7 @@ defmodule AgentCall.DispatchTest do
       }
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], %{"count" => TestTools.Counting}, options([]), 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Counting]), options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -49,7 +50,7 @@ defmodule AgentCall.DispatchTest do
       config = options(format_result: fn value -> "<" <> value <> ">" end)
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], %{"count" => TestTools.Counting}, config, 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Counting]), config, 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -68,7 +69,7 @@ defmodule AgentCall.DispatchTest do
       ]
 
       assert {:ok, results} =
-               Dispatch.run_serial(calls, %{"echo" => TestTools.Echo}, options([]), 1)
+               Dispatch.run_serial(calls, tool_map([TestTools.Echo]), options([]), 1)
 
       assert results == [
                %ToolResult{
@@ -89,7 +90,7 @@ defmodule AgentCall.DispatchTest do
     test "output over max_result_bytes is truncated and the content says so" do
       huge_call = %LlmCall.ToolCall{id: "call_1", name: "huge", arguments: %{"text" => "prefix"}}
       utf8_call = %LlmCall.ToolCall{id: "call_2", name: "echo", arguments: %{"text" => "héllo"}}
-      tools = %{"huge" => TestTools.Huge, "echo" => TestTools.Echo}
+      tools = tool_map([TestTools.Huge, TestTools.Echo])
 
       assert {:ok, [huge]} =
                Dispatch.run_serial([huge_call], tools, options(max_result_bytes: 64), 1)
@@ -120,7 +121,7 @@ defmodule AgentCall.DispatchTest do
       call = %LlmCall.ToolCall{id: "call_1", name: "fail", arguments: %{}}
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], %{"fail" => TestTools.Fail}, options([]), 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Fail]), options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -138,7 +139,7 @@ defmodule AgentCall.DispatchTest do
         %LlmCall.ToolCall{id: "call_2", name: "count", arguments: %{"text" => "after"}}
       ]
 
-      tools = %{"boom" => TestTools.Boom, "count" => TestTools.Counting}
+      tools = tool_map([TestTools.Boom, TestTools.Counting])
 
       assert {:ok, [raised, after_raise]} = Dispatch.run_serial(calls, tools, options([]), 1)
 
@@ -161,7 +162,7 @@ defmodule AgentCall.DispatchTest do
 
     test "a name no declaration provides is an error result naming it and the available names" do
       call = %LlmCall.ToolCall{id: "call_1", name: "teleport", arguments: %{}}
-      tools = %{"echo" => TestTools.Echo, "search" => nil}
+      tools = tool_map([TestTools.Echo, %ToolSpec{name: "search"}])
 
       assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]), 1)
 
@@ -176,7 +177,7 @@ defmodule AgentCall.DispatchTest do
 
     test "a declared ToolSpec with no runner is an error result naming the missing runner" do
       call = %LlmCall.ToolCall{id: "call_1", name: "search", arguments: %{"query" => "elixir"}}
-      tools = %{"search" => nil}
+      tools = tool_map([%ToolSpec{name: "search"}])
 
       assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]), 1)
 
@@ -194,7 +195,7 @@ defmodule AgentCall.DispatchTest do
       config = options(tool_opts: [unknown_key: true])
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config, 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "unknown_key"
     end
@@ -204,7 +205,7 @@ defmodule AgentCall.DispatchTest do
       config = options(tool_opts: [approval: TestTools.ThrowingApproval])
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config, 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "approval_policy_threw"
     end
@@ -214,7 +215,7 @@ defmodule AgentCall.DispatchTest do
       config = options(format_result: fn _value -> :not_a_binary end)
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config, 1)
+               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "format_result"
     end
@@ -230,7 +231,7 @@ defmodule AgentCall.DispatchTest do
         config = options(format_result: renderer)
 
         assert {:error, %Error{kind: :tool, message: message}} =
-                 Dispatch.run_serial([call], %{"echo" => TestTools.Echo}, config, 1)
+                 Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
 
         assert message =~ "format_result"
       end
@@ -247,11 +248,7 @@ defmodule AgentCall.DispatchTest do
         %LlmCall.ToolCall{id: "call_4", name: "search", arguments: %{}}
       ]
 
-      tools = %{
-        "long_fail" => TestTools.LongFail,
-        "echo" => TestTools.Echo,
-        "search" => nil
-      }
+      tools = tool_map([TestTools.LongFail, TestTools.Echo, %ToolSpec{name: "search"}])
 
       max = 16
 
@@ -282,7 +279,7 @@ defmodule AgentCall.DispatchTest do
       first = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "one"}}
       gated = %LlmCall.ToolCall{id: "call_2", name: "ask", arguments: %{"text" => "approve?"}}
       last = %LlmCall.ToolCall{id: "call_3", name: "echo", arguments: %{"text" => "three"}}
-      tools = %{"echo" => TestTools.Echo, "ask" => TestTools.Gated}
+      tools = tool_map([TestTools.Echo, TestTools.Gated])
 
       assert {:pending, approval, results, remaining} =
                Dispatch.run_serial([first, gated, last], tools, options([]), 1)
@@ -305,10 +302,44 @@ defmodule AgentCall.DispatchTest do
 
       assert remaining == [gated, last]
     end
+
+    test "a marked input call pauses with the call and its spec instead of running" do
+      call = %LlmCall.ToolCall{
+        id: "call_1",
+        name: "ask",
+        arguments: %{"question" => "which?", "options" => ["a", "b"]}
+      }
+
+      assert {:input,
+              %Input{
+                source: :model,
+                target: {:tool, ^call},
+                call: ^call,
+                spec: %ToolSpec{name: "ask"}
+              }, [], [^call]} =
+               Dispatch.run_serial([call], tool_map([TestTools.Ask]), options([]), 1)
+
+      assert TestTools.Counter.calls() == 0
+    end
+
+    test "a marked input call whose arguments did not parse is the normal error result" do
+      call = %LlmCall.ToolCall{
+        id: "call_1",
+        name: "ask",
+        arguments_error: {:invalid_json, "unexpected token at 1"}
+      }
+
+      assert {:ok, [result]} =
+               Dispatch.run_serial([call], tool_map([TestTools.Ask]), options([]), 1)
+
+      assert result.is_error
+      assert result.content =~ "invalid arguments"
+      assert TestTools.Counter.calls() == 0
+    end
   end
 
   describe "Dispatch.map/1" do
-    test "maps a module's name to the module and a runner-less ToolSpec to nil" do
+    test "records the spec, the runner and the input marker of every tool" do
       assert {:ok, tools} =
                Dispatch.map([
                  TestTools.Echo,
@@ -316,11 +347,44 @@ defmodule AgentCall.DispatchTest do
                  %ToolSpec{name: "search"}
                ])
 
-      assert tools == %{
-               "echo" => TestTools.Echo,
-               "forecast" => TestTools.Weather,
-               "search" => nil
-             }
+      assert %{
+               "echo" => %Dispatch.Tool{module: TestTools.Echo, marked?: false, spec: echo},
+               "forecast" => %Dispatch.Tool{
+                 module: TestTools.Weather,
+                 marked?: false,
+                 spec: forecast
+               },
+               "search" => %Dispatch.Tool{
+                 module: nil,
+                 marked?: false,
+                 spec: %ToolSpec{name: "search"}
+               }
+             } = tools
+
+      assert %ToolSpec{name: "echo", strict: false} = echo
+      assert echo.parameters["properties"]["text"]["type"] == "string"
+      assert %ToolSpec{name: "forecast", strict: true} = forecast
+
+      assert Dispatch.input_tools(tools) == []
+      assert Dispatch.module(tools, "echo") == TestTools.Echo
+      assert Dispatch.module(tools, "search") == nil
+      assert Dispatch.module(tools, "missing") == nil
+    end
+
+    test "a marked module's tools are input tools with the module's spec" do
+      assert {:ok, tools} = Dispatch.map([TestTools.Ask, %ToolSpec{name: "search"}])
+
+      assert %{
+               "ask" => %Dispatch.Tool{
+                 module: TestTools.Ask,
+                 marked?: true,
+                 spec: %ToolSpec{name: "ask", parameters: parameters}
+               }
+             } = tools
+
+      assert parameters["properties"]["question"]["type"] == "string"
+      assert Dispatch.input_tools(tools) == ["ask"]
+      assert Dispatch.input_tools(%{}) == []
     end
 
     test "a duplicate name is a configuration error before the first request" do
@@ -391,6 +455,11 @@ defmodule AgentCall.DispatchTest do
 
     # The pause stops the turn: the model is not asked again until resume/3.
     assert [_request] = TestHTTPServer.requests()
+  end
+
+  defp tool_map(entries) do
+    {:ok, tools} = Dispatch.map(entries)
+    tools
   end
 
   defp options(opts) do

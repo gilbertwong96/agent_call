@@ -5,9 +5,10 @@ defmodule AgentCall.Loop do
   The assistant turn carries the response content verbatim, including its tool
   calls; tool results go back in a user turn, which is `LlmCall`'s canonical
   form. The loop ends when the model asks for no more tools, pauses on a tool
-  call that needs approval so `AgentCall.resume/3` can finish the turn, stops at
-  `max_steps:` before the next request or before a call at the budget runs, or
-  stops when the caller's context policy refuses the next request.
+  call that needs approval or on a marked input tool so `AgentCall.resume/3`
+  can finish the turn, stops at `max_steps:` before the next request or before a
+  call at the budget runs, or stops when the caller's context policy refuses the
+  next request.
   """
 
   alias AgentCall.{Context, Dispatch, Error, Event, Options, Pending, Result, Usage}
@@ -17,7 +18,7 @@ defmodule AgentCall.Loop do
   Runs turns until the model asks for no more tools, a call needs approval, or
   the step budget is spent.
   """
-  @spec run(Client.t(), Request.t(), Options.t(), %{String.t() => module() | nil}) ::
+  @spec run(Client.t(), Request.t(), Options.t(), Dispatch.tools()) ::
           AgentCall.outcome()
   def run(%Client{} = client, %Request{} = request, %Options{} = config, tools)
       when is_map(tools) do
@@ -39,12 +40,13 @@ defmodule AgentCall.Loop do
   @doc """
   Finishes the paused turn of `pending`, then continues the loop.
 
-  The head of `pending.remaining` is announced and re-dispatched with
-  `config.approval`; the rest of the turn runs under `tool_opts:` unchanged.
-  The results of the whole turn go back to the model in one user turn, in call
-  order, and step numbering continues at `pending.steps + 1`.
+  An approval pause re-dispatches the head of `pending.remaining` with
+  `config.approval`; an input pause renders `config.input` as the head call's
+  result without running it. The rest of the turn runs under `tool_opts:`
+  unchanged. The results of the whole turn go back to the model in one user
+  turn, in call order, and step numbering continues at `pending.steps + 1`.
   """
-  @spec resume(Client.t(), Pending.t(), Options.t(), %{String.t() => module() | nil}) ::
+  @spec resume(Client.t(), Pending.t(), Options.t(), Dispatch.tools()) ::
           AgentCall.outcome()
   def resume(%Client{} = client, %Pending{} = pending, %Options{} = config, tools)
       when is_map(tools) do
@@ -62,7 +64,10 @@ defmodule AgentCall.Loop do
       last_response: nil
     }
 
-    resume_calls(state, pending.remaining, pending.results)
+    case pending.kind do
+      :approval -> resume_calls(state, pending.remaining, pending.results)
+      :input -> resume_input(state, pending)
+    end
   end
 
   # The budget is checked before the request and again before dispatch: a turn
@@ -175,6 +180,9 @@ defmodule AgentCall.Loop do
       {:pending, approval, results, remaining} ->
         pause(state, approval, results, length(results), remaining)
 
+      {:input, input, results, remaining} ->
+        input_pause(state, input, results, length(results), remaining)
+
       {:error, %Error{}} = error ->
         finish(state, error)
     end
@@ -197,9 +205,46 @@ defmodule AgentCall.Loop do
       {:pending, approval, results, remaining} ->
         pause(state, approval, results_so_far ++ results, length(results), remaining)
 
+      {:input, input, results, remaining} ->
+        input_pause(state, input, results_so_far ++ results, length(results), remaining)
+
       {:error, %Error{}} = error ->
         finish(state, error)
     end
+  end
+
+  # The answer replaces the paused call: the function never runs. The head is
+  # announced again, as an approval resume announces it, and answered with the
+  # caller's decision; the rest of the turn then runs unchanged. The answer is a
+  # tool result of this turn, so it is counted before the rest is dispatched.
+  defp resume_input(state, %Pending{remaining: [call | rest], results: results}) do
+    notify(state, %Event{
+      type: :tool_call_started,
+      step: state.step,
+      data: %{call: call, module: Dispatch.module(state.tools, call.name)}
+    })
+
+    case input_result(call, state.config) do
+      {:ok, result} ->
+        notify(state, %Event{
+          type: :tool_result,
+          step: state.step,
+          data: %{call: call, result: result}
+        })
+
+        resume_calls(%{state | tool_calls: state.tool_calls + 1}, rest, results ++ [result])
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  defp input_result(%LlmCall.ToolCall{} = call, %Options{input: {:answer, value}} = config) do
+    Dispatch.render(call, {:ok, value}, config)
+  end
+
+  defp input_result(%LlmCall.ToolCall{} = call, %Options{input: {:cancel, reason}} = config) do
+    {:ok, Dispatch.render_cancel(call, reason, config)}
   end
 
   # `produced_count` is what this dispatch added: `state.tool_calls` may already
@@ -217,7 +262,14 @@ defmodule AgentCall.Loop do
   end
 
   defp pause(state, approval, results, produced_count, remaining) do
-    pending = pending(state, approval, results, produced_count, remaining)
+    pending =
+      pending(
+        state,
+        %Pending{kind: :approval, approval: approval},
+        results,
+        produced_count,
+        remaining
+      )
 
     notify(state, %Event{
       type: :approval_required,
@@ -228,22 +280,31 @@ defmodule AgentCall.Loop do
     finish(state, {:pending, pending})
   end
 
+  defp input_pause(state, input, results, produced_count, remaining) do
+    pending =
+      pending(state, %Pending{kind: :input, input: input}, results, produced_count, remaining)
+
+    notify(state, %Event{type: :input_required, step: state.step, data: %{pending: pending}})
+
+    finish(state, {:pending, pending})
+  end
+
   # The pause hands the caller everything `resume/3` needs: the request for its
   # tools, the transcript and results so far, the calls still to dispatch, and
   # the counters so the resumed run reports totals once. `state.messages`
-  # already includes the assistant turn of the paused step.
-  defp pending(state, approval, results, produced_count, remaining) do
-    %Pending{
-      kind: :approval,
-      request: state.request,
-      approval: approval,
-      transcript: state.messages,
-      results: results,
-      remaining: remaining,
-      steps: state.steps,
-      tool_calls: state.tool_calls + produced_count,
-      usage: Usage.sum(state.usages),
-      last_usage: state.last_usage
+  # already includes the assistant turn of the paused step; `pause` names the
+  # kind and its payload through the `%Pending{}` it passes in.
+  defp pending(state, %Pending{} = pause, results, produced_count, remaining) do
+    %{
+      pause
+      | request: state.request,
+        transcript: state.messages,
+        results: results,
+        remaining: remaining,
+        steps: state.steps,
+        tool_calls: state.tool_calls + produced_count,
+        usage: Usage.sum(state.usages),
+        last_usage: state.last_usage
     }
   end
 

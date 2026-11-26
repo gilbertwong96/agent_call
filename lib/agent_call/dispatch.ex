@@ -11,10 +11,39 @@ defmodule AgentCall.Dispatch do
   not abort the loop. Only a broken dispatcher — invalid `tool_opts:`, a
   `resolve/4` raise, a renderer that returns a non-binary — is an
   `AgentCall.Error`, because no text the model reads can repair it.
+
+  A call to a tool whose module uses `AgentCall.Input` never runs: it pauses the
+  turn with an `%AgentCall.Input{}` for the caller to answer.
   """
 
-  alias AgentCall.{Error, Event, Options}
+  defmodule Tool do
+    @moduledoc """
+    One declared tool: the spec the model was offered, the module that runs it,
+    and whether that module is a marked `AgentCall.Input` module.
+
+    `module` is `nil` for a bare `%LlmCall.ToolSpec{}`, which declares a tool
+    with no runner. `marked?` is true only for a module that exports
+    `__agent_call_input__/0`; every tool such a module declares is an input
+    tool.
+    """
+
+    defstruct [:module, :spec, marked?: false]
+
+    @type t :: %__MODULE__{
+            module: module() | nil,
+            spec: LlmCall.ToolSpec.t(),
+            marked?: boolean()
+          }
+  end
+
+  alias __MODULE__.Tool
+  alias AgentCall.{Error, Event, Input, Options}
   alias LlmCall.{ToolResult, ToolSpec}
+
+  @typedoc """
+  The dispatch map: every declared tool name to its `AgentCall.Dispatch.Tool`.
+  """
+  @type tools :: %{String.t() => Tool.t()}
 
   @truncation_marker "\n[truncated]"
 
@@ -28,16 +57,15 @@ defmodule AgentCall.Dispatch do
   @type outcome :: {:ok, term()} | {:error, term()} | :not_invoked
 
   @doc """
-  Maps each declared tool name to its runner module.
+  Maps each declared tool name to a `AgentCall.Dispatch.Tool`.
 
   Accepts the same tool entries as `LlmCall.Request.tools`. A bare
-  `%LlmCall.ToolSpec{}` declares a tool with no runner, so its name maps to
-  `nil`; a name absent from the map is a call no declaration provides. A
-  malformed entry, a spec with no name, a module that is not a `ToolCall` module,
-  a `describe/2` raise and a duplicate name are `:configuration` errors.
+  `%LlmCall.ToolSpec{}` declares a tool with no runner, so its module is `nil`;
+  a name absent from the map is a call no declaration provides. A malformed
+  entry, a spec with no name, a module that is not a `ToolCall` module, a
+  `describe/2` raise and a duplicate name are `:configuration` errors.
   """
-  @spec map([LlmCall.Request.tool_entry()]) ::
-          {:ok, %{String.t() => module() | nil}} | {:error, Error.t()}
+  @spec map([LlmCall.Request.tool_entry()]) :: {:ok, tools()} | {:error, Error.t()}
   def map(tools) when is_list(tools) do
     Enum.reduce_while(tools, {:ok, %{}}, fn entry, {:ok, map} ->
       with {:ok, described} <- describe(entry),
@@ -54,6 +82,31 @@ defmodule AgentCall.Dispatch do
   end
 
   @doc """
+  Returns the sorted names of the marked input tools in `tools`.
+
+  These are the tools whose module uses `AgentCall.Input`, reported in
+  `:run_started` as `input_tools:`.
+  """
+  @spec input_tools(tools()) :: [String.t()]
+  def input_tools(tools) when is_map(tools) do
+    Enum.sort(for {name, %Tool{marked?: true}} <- tools, do: name)
+  end
+
+  @doc """
+  Returns the runner module declared for `name`, or `nil`.
+
+  A name no declaration provides and a bare `%LlmCall.ToolSpec{}` both have no
+  runner.
+  """
+  @spec module(tools(), String.t()) :: module() | nil
+  def module(tools, name) when is_map(tools) do
+    case Map.fetch(tools, name) do
+      {:ok, %Tool{module: module}} -> module
+      :error -> nil
+    end
+  end
+
+  @doc """
   Runs `calls` in order through the modules in `tools`.
 
   A missing runner and a hallucinated name become error results the model can
@@ -64,15 +117,20 @@ defmodule AgentCall.Dispatch do
   Every call is announced with `:tool_call_started` before it is dispatched and
   answered with `:tool_result` after rendering. A paused call and a dispatcher
   error produce no `:tool_result`.
+
+  A call to a marked input tool returns `{:input, input, results, remaining}`
+  after the `arguments_error` check, so a call whose payload did not decode is
+  still the normal `is_error` result and the model can repair it.
   """
   @spec run_serial(
           [LlmCall.ToolCall.t()],
-          %{String.t() => module() | nil},
+          tools(),
           Options.t(),
           pos_integer()
         ) ::
           {:ok, [ToolResult.t()]}
           | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config, step) when is_integer(step) do
     run_serial(calls, tools, config, step, nil)
@@ -87,13 +145,14 @@ defmodule AgentCall.Dispatch do
   """
   @spec run_serial(
           [LlmCall.ToolCall.t()],
-          %{String.t() => module() | nil},
+          tools(),
           Options.t(),
           pos_integer(),
           Options.approval() | nil
         ) ::
           {:ok, [ToolResult.t()]}
           | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
   def run_serial(calls, tools, %Options{} = config, step, head_approval)
       when is_integer(step) do
@@ -140,6 +199,19 @@ defmodule AgentCall.Dispatch do
     {:ok, result(call, renderable(inspect(reason), config.max_result_bytes), true)}
   end
 
+  @doc """
+  Renders the caller's cancellation of an input pause as the model-visible result.
+
+  A cancellation carries no tool return value to format: the content is
+  `inspect({:input_cancelled, reason})`, capped like any other result, and the
+  result is an error so the model reads the refusal. The call never ran.
+  """
+  @spec render_cancel(LlmCall.ToolCall.t(), term(), Options.t()) :: ToolResult.t()
+  def render_cancel(%LlmCall.ToolCall{} = call, reason, %Options{} = config) do
+    content = renderable(inspect({:input_cancelled, reason}), config.max_result_bytes)
+    result(call, content, true)
+  end
+
   defp formatted(format_result, %LlmCall.ToolCall{name: name}, value) do
     case format_result.(value) do
       content when is_binary(content) ->
@@ -160,7 +232,7 @@ defmodule AgentCall.Dispatch do
   defp collect([], _tools, _config, _step, results, _tool_opts), do: {:ok, Enum.reverse(results)}
 
   defp collect([call | rest] = remaining, tools, config, step, results, tool_opts) do
-    notify(config, :tool_call_started, step, %{call: call, module: Map.get(tools, call.name)})
+    notify(config, :tool_call_started, step, %{call: call, module: module(tools, call.name)})
 
     case run_one(call, tools, config, tool_opts) do
       {:ok, result} ->
@@ -169,6 +241,9 @@ defmodule AgentCall.Dispatch do
 
       {:pending, request} ->
         {:pending, request, Enum.reverse(results), remaining}
+
+      {:input, input} ->
+        {:input, input, Enum.reverse(results), remaining}
 
       {:error, %Error{}} = error ->
         error
@@ -186,15 +261,31 @@ defmodule AgentCall.Dispatch do
 
   defp run_one(%LlmCall.ToolCall{name: name} = call, tools, config, tool_opts) do
     case Map.fetch(tools, name) do
-      {:ok, nil} ->
+      {:ok, %Tool{module: nil}} ->
         {:ok, result(call, renderable(missing_runner(name), config.max_result_bytes), true)}
 
-      {:ok, module} ->
+      {:ok, %Tool{marked?: true, spec: spec}} ->
+        {:input, input(call, spec)}
+
+      {:ok, %Tool{module: module}} ->
         invoke(module, call, config, tool_opts)
 
       :error ->
         {:ok, result(call, renderable(unknown_tool(name, tools), config.max_result_bytes), true)}
     end
+  end
+
+  # The function is never invoked: the marker makes the pause the whole answer,
+  # and the spec lets a UI render the question without describing it again.
+  defp input(call, spec) do
+    %Input{
+      source: :model,
+      target: {:tool, call},
+      call: call,
+      spec: spec,
+      prompt: nil,
+      inserted_at: DateTime.utc_now()
+    }
   end
 
   defp invoke(module, call, config, tool_opts) do
@@ -258,7 +349,9 @@ defmodule AgentCall.Dispatch do
     %ToolResult{call_id: call.id, name: call.name, content: content, is_error: is_error}
   end
 
-  defp describe(%ToolSpec{name: name}) when is_binary(name), do: {:ok, [{name, nil}]}
+  defp describe(%ToolSpec{name: name} = spec) when is_binary(name) do
+    {:ok, [{name, %Tool{spec: spec}}]}
+  end
 
   defp describe(%ToolSpec{} = spec) do
     {:error, configuration("a %LlmCall.ToolSpec{} must have a name, got: #{inspect(spec)}")}
@@ -278,10 +371,25 @@ defmodule AgentCall.Dispatch do
   end
 
   defp describe_module(module, opts) do
-    {:ok, Enum.map(ToolCall.describe(module, opts), &{&1.name, module})}
+    {:ok, Enum.map(ToolCall.describe(module, opts), &{&1.name, tool(module, &1, opts)})}
   rescue
     error ->
       {:error, configuration("cannot describe #{inspect(module)}: #{Exception.message(error)}")}
+  end
+
+  # The marker is a presence check, not a call: `__agent_call_input__/0` is never
+  # invoked. A module that does not export it is a normal tool module.
+  defp tool(module, %{name: name, description: description, parameters: parameters}, opts) do
+    %Tool{
+      module: module,
+      spec: %ToolSpec{
+        name: name,
+        description: description,
+        parameters: parameters,
+        strict: Keyword.get(opts, :strict) == true
+      },
+      marked?: function_exported?(module, :__agent_call_input__, 0)
+    }
   end
 
   defp add(map, described) do
@@ -301,8 +409,8 @@ defmodule AgentCall.Dispatch do
     end)
   end
 
-  defp declarer(nil), do: "a bare %LlmCall.ToolSpec{}"
-  defp declarer(module), do: inspect(module)
+  defp declarer(%Tool{module: nil}), do: "a bare %LlmCall.ToolSpec{}"
+  defp declarer(%Tool{module: module}), do: inspect(module)
 
   defp tool_error(name, message) do
     %Error{kind: :tool, message: "ToolCall.run/4 failed for #{inspect(name)}: #{message}"}

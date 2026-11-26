@@ -197,4 +197,29 @@ defmodule AgentCall.TestTools do
       {:ok, text}
     end
   end
+
+  defmodule Ask do
+    @moduledoc """
+    A marked input tool.
+
+    Inside `AgentCall` a call pauses instead of running, so the function records
+    every invocation in `AgentCall.TestTools.Counter`; a test that expects a
+    pause fails loudly if the dispatch ran it anyway.
+    """
+
+    use AgentCall.Input
+
+    @doc """
+    Ask the user to choose.
+
+    ## Parameters
+      * `question` - the question
+      * `options` - the choices
+    """
+    @spec ask(question :: String.t(), options :: [String.t()]) :: {:ok, String.t()}
+    def ask(question, options) do
+      AgentCall.TestTools.Counter.increment()
+      {:ok, question <> " -> " <> Enum.join(options, ", ")}
+    end
+  end
 end

@@ -42,6 +42,41 @@ defmodule AgentCall.Fixtures do
   end
 
   @doc """
+  A canonical OpenAI Chat response carrying one tool call whose arguments do
+  not decode.
+
+  The codec records an `arguments_error` on the call instead of a parsed
+  argument map, so the tool is never invoked. `id` is the call id the result
+  answers.
+  """
+  @spec openai_chat_invalid_arguments(String.t(), String.t()) :: String.t()
+  def openai_chat_invalid_arguments(name, id \\ "call_1") do
+    JSON.encode!(%{
+      "id" => "chatcmpl-test",
+      "object" => "chat.completion",
+      "model" => "test",
+      "choices" => [
+        %{
+          "index" => 0,
+          "message" => %{
+            "role" => "assistant",
+            "content" => nil,
+            "tool_calls" => [
+              %{
+                "id" => id,
+                "type" => "function",
+                "function" => %{"name" => name, "arguments" => "{not json"}
+              }
+            ]
+          },
+          "finish_reason" => "tool_calls"
+        }
+      ],
+      "usage" => usage(10, 2)
+    })
+  end
+
+  @doc """
   A canonical OpenAI Chat response carrying several tool calls in one turn.
 
   Each call is `{name, arguments, id}`; `arguments` is encoded as the

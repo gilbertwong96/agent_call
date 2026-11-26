@@ -75,6 +75,8 @@ defmodule AgentCall.Options do
   Exactly one of `approval:` (`:granted | :denied`) or `input:`
   (`{:answer, term} | {:cancel, term}`) is required: a resumed run continues the
   paused call with the caller's decision, so there is no meaningful default.
+  Which decision is valid depends on `Pending.kind`; `AgentCall.resume/3` matches
+  the two and refuses a decision the pause did not ask for.
   """
   @spec resume(keyword()) :: {:ok, t()} | {:error, Error.t()}
   def resume(opts) do
@@ -222,25 +224,38 @@ defmodule AgentCall.Options do
 
   defp valid_headers?(_other), do: false
 
-  # The option must match `Pending.kind`; the loop checks that, because only it
-  # has the pause. Here the decision is exactly one and shaped like a decision.
+  # The decision must match `Pending.kind`; `AgentCall.resume/3` matches it,
+  # because it has the pause. Here the decision is exactly one, shaped like a
+  # decision, and not repeated, so the kind check sees a real value rather than
+  # a masked one (`Keyword.get/3` would keep the first of a repeated key).
   defp validate_decision(opts) do
-    case {Keyword.has_key?(opts, :approval), Keyword.has_key?(opts, :input)} do
-      {true, false} ->
-        :ok
+    with :ok <- validate_unique_decision(opts) do
+      case {Keyword.has_key?(opts, :approval), Keyword.has_key?(opts, :input)} do
+        {true, false} ->
+          :ok
 
-      {false, true} ->
-        :ok
+        {false, true} ->
+          :ok
 
-      {false, false} ->
-        {:error,
-         configuration(
-           "resume needs one decision: approval: (:granted or :denied) or " <>
-             "input: ({:answer, term} or {:cancel, term})"
-         )}
+        {false, false} ->
+          {:error,
+           configuration(
+             "resume needs one decision: approval: (:granted or :denied) or " <>
+               "input: ({:answer, term} or {:cancel, term})"
+           )}
 
-      {true, true} ->
-        {:error, configuration("resume takes exactly one of approval: or input:, not both")}
+        {true, true} ->
+          {:error, configuration("resume takes exactly one of approval: or input:, not both")}
+      end
+    end
+  end
+
+  defp validate_unique_decision(opts) do
+    case Enum.find([:approval, :input], fn key ->
+           match?([_first, _second | _], Keyword.get_values(opts, key))
+         end) do
+      nil -> :ok
+      key -> {:error, configuration("duplicate option: #{inspect(key)}")}
     end
   end
 

@@ -426,7 +426,9 @@ defmodule AgentCall.PendingTest do
              stream?: false,
              max_steps: 8,
              tools: ["ask", "count", "echo"],
-             context?: false
+             context?: false,
+             prompt?: false,
+             input_tools: []
            }
 
     assert %Event{step: 1, data: %{call: %ToolCall{id: "call_2", name: "ask"}}} = head_started

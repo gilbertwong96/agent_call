@@ -50,6 +50,17 @@ defmodule AgentCall.InputTest do
     assert {:ok, %Options{input: {:cancel, :closed}}} = Options.resume(input: {:cancel, :closed})
     assert {:error, %Error{kind: :configuration}} = Options.resume(input: :bad)
     assert {:error, %Error{kind: :configuration}} = Options.resume(input: {:maybe, :closed})
+
+    # A repeated key would hide one of two contradictory decisions.
+    assert {:error, %Error{kind: :configuration, message: duplicate_approval}} =
+             Options.resume(approval: :granted, approval: :denied)
+
+    assert duplicate_approval =~ "duplicate option: :approval"
+
+    assert {:error, %Error{kind: :configuration, message: duplicate_input}} =
+             Options.resume(input: {:answer, "a"}, input: {:cancel, :closed})
+
+    assert duplicate_input =~ "duplicate option: :input"
   end
 
   test "prompt is a 1-arity function or nil" do
