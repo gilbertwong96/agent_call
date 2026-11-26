@@ -5,6 +5,7 @@ order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
 Current release line: `0.1.0` (prepared; not yet published).
+Next release: `0.1.0` (input and prompt control surface, design §22).
 
 ## 1. Where this stands
 
@@ -14,6 +15,8 @@ Current release line: `0.1.0` (prepared; not yet published).
 - 92 tests. `mix ci` is green on Elixir 1.20.5/OTP 29 and 1.18.6/OTP 27;
   `mix docs --warnings-as-errors` and `mix hex.build` are green.
 - CI is wired; `priv/plts/` is ignored.
+- `0.1.0` input/prompt control surface is specified in design §22 and is not
+  implemented yet.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
@@ -48,9 +51,10 @@ a pre-release if that becomes useful.
 - **Cancellation.** Not in 0.1. The observer cannot halt; a UI stop button needs
   an explicit control option checked at step or tool boundaries, designed
   separately. Trigger: a product needs to stop a run without killing its task.
-- **A public `step/2`.** Not scheduled. Reopen only if a second pause type
-  (deferred execution, an external tool) appears; approval alone does not justify
-  it.
+- **A public `step/2`.** Not scheduled. 0.2's input pause is a second pause
+  type, but it is data + resume, so the condition is met without reopening a
+  step machine. Reopen only if a pause needs to inspect a running computation
+  between steps (deferred execution, an external tool), not just carry a value.
 - **Retry, backoff and rate limiting.** Never in core. `Error.cause` carries
   `retryable?` and `retry_after_ms`; the policy stays with the caller.
 - **Persistence and resumable sessions.** `Pending` is serializable, but storage,
@@ -80,8 +84,10 @@ a pre-release if that becomes useful.
   work around.
 - **`ToolCall.Approval.Request` stops being serializable.** `Pending` is no
   longer data, the A1 escape hatch is gone, and the design reopens.
-- **A second pause type appears.** The data-only escape hatch stops being
-  sufficient and a `step/2` surface returns.
+- **A pause needs to inspect a running computation between steps.** The 0.2
+  input pause is still data + resume; a pause that must run code between the
+  model and a tool (deferred execution, an external tool) would return the
+  `step/2` question.
 - **A caller needs parallel tools before 0.1 ships.** `max_concurrency:` moves
   into 0.1 — after pause semantics are pinned, not before.
 - **Fixture-server replay fails for any dialect.** Stop feature work; the loop's
@@ -122,3 +128,34 @@ Anything that fails the first is a different library, not a feature here.
 - `mix ci` green with `ex_dna` at zero clones.
 - README example compiles, Hex docs build, CHANGELOG records 0.1.0.
 - No anti-goal from design §18 is present.
+
+## 7. Next release: 0.1.0 — input and prompt control surface
+
+Design §22. The release adds a second pause kind without changing the outcome
+union: approval stays binary, and user input becomes data plus one `resume/3`.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Types and options.** `AgentCall.Input` (struct + `use AgentCall.Input`); `Pending.kind`/`input`; `resume input:`; `halt_reason {:input, _}`; `prompt:`; `:input_required`; `:run_started` `prompt?`/`input_tools`. | Unit tests for the struct, option validation, `Pending` round trip, and the event type. |
+| 2 | **Model input tools.** Marker detection in the dispatch map; a marked module's call pauses; `arguments_error` does not pause; the answer/cancel becomes the call's result; the runner never runs. | A real request through the fixture server; the marker's schema reaches `llm_call`; no tool execution; answer and cancel asserted. |
+| 3 | **Turn prompts.** `prompt:` at `:turn`; ask pauses before `:step_started`; answer is a user message and continues the same turn; cancel is `{:exhausted, halt_reason: {:input, reason}}`; policy errors are `:configuration`. | Exact event order; the next request body contains the user answer; cancel sends no request. |
+| 4 | **Tool prompts.** `prompt:` at `{:tool, call}`; ask pauses before approval; answer is the call's result and the tool does not run; cancel is `is_error`; `:cont` still reaches approval; the input-tool check wins. | Ordering tests with a marked input tool, a tool prompt and an approval in one turn. |
+| 5 | **Integration and release.** Multi-pause and re-pause; serialization; counters/`last_usage`; streaming turns that call an input tool; replay of an input result through the four codecs; README/CHANGELOG/docs; version 0.1.0. | `mix ci`, docs and `mix hex.build`; the four-codec replay includes an input result; no new runtime dependency. |
+
+0.1.0 is prepared, not published. Parallel tool execution remains deferred by
+choice; input is the next feature because products need it to ask, not because
+it was implied by the 0.1 approval flow.
+
+## 8. Definition of done for 0.2
+
+- `AgentCall.Input`, `Pending.kind`/`input`, `resume input:` and `halt_reason
+  {:input, _}` implemented per design §22.
+- A marked input tool and a `prompt:` policy each have tests for ask, answer,
+  cancel, malformed return/raise, and a multi-pause turn.
+- The input-tool check wins over the prompt policy; a tool prompt wins over
+  approval; approval still works in the same turn.
+- Turn answers are user messages; tool answers are tool results; a turn cancel
+  is `:exhausted` with `{:input, _}`; a tool cancel is `is_error`.
+- No new process, store, schema dependency, application config or global state.
+- `mix ci` green; docs and Hex build green; the four-codec replay includes an
+  input result.

@@ -39,6 +39,11 @@ Before each request, a caller-supplied `context:` policy may pass the transcript
 through, replace it with a compacted one, or stop the run. The library never
 counts tokens or drops a message on its own.
 
+The loop can also pause for user input: a marked input-tool module or a
+`prompt:` policy can ask a question, and `resume/3` carries the answer as a tool
+result or a user message. Approval and input are two `Pending.kind`s, not two
+APIs.
+
 ## 2. Position
 
 ### 2.1 What problem this solves
@@ -133,6 +138,9 @@ conversation is routed.
 - Context is a caller policy: before each request, a `context:` function may
   pass the transcript through, replace it, or stop the run. The library never
   trims silently and owns no tokenizer.
+- User input is a pause: a marked input-tool module or a `prompt:` policy can
+  ask the user a question; `resume/3` carries the answer as a tool result or a
+  user message, and the four outcomes do not change.
 - No provider-specific branch anywhere in this library.
 
 ## 4. Non-goals for 0.1
@@ -241,10 +249,12 @@ implementation, so the step API cannot rot. Cost: two public APIs to specify and
 defend.
 
 **Chosen: A1.** The escape hatches that actually matter are expressible as data
-rather than as an extra API. Pending approval is the only one, and it needs a
-serializable struct and one `resume/3` — not a step machine. A3 was rejected as
-scope the project did not want; A2 as a library with no reason to exist. A
-second pause type would be the signal to reopen this.
+rather than as an extra API. Pending approval was the first; 0.2 adds user input
+as a second `Pending.kind`, also a serializable struct plus `resume/3`. Both fit
+A1: a pause is data, not a step machine. A3 was rejected as scope the project did
+not want; A2 as a library with no reason to exist. A pause that needs to inspect
+a running computation between steps — not just carry a value — would be the
+signal to reopen a step API; the 0.1 input pause does not.
 
 ### Observation
 
@@ -366,6 +376,7 @@ tools the model may call are the tools this loop can run. There is no second
 | `format_result:` | `&__MODULE__.default_format/1` | `(term() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
 | `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; see §9.7. |
+| `prompt:` | `nil` | `(AgentCall.Input.info() -> :cont \| {:ask, term()})`, caller/policy prompts at the turn or tool boundary; see §22. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
 
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
@@ -373,8 +384,9 @@ reject it as a `:validation` error attributed to the provider, which reads as th
 wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
 non-negative one, `format_result:` a 1-arity function, `on_event:` a 1-arity
 function or `nil`, and `stream:` a boolean; anything else is a `:configuration`
-error. `context:` must be a 2-arity function or `nil`. `timeout:` is not a call
-option — it is `%LlmCall.Client{timeout:}` for reads and
+error. `context:` must be a 2-arity function or `nil`; `prompt:` must be a
+2-arity function or `nil`. `timeout:` is not a call option — it is
+`%LlmCall.Client{timeout:}` for reads and
 `http_opts: [request_timeout: …]` for the request.
 
 `tool_opts:` is forwarded verbatim, so a caller may pass `approval: :granted` to
@@ -399,7 +411,7 @@ defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :h
         steps: non_neg_integer(),
         tool_calls: non_neg_integer(),
         stop_reason: LlmCall.stop_reason() | nil,
-        halt_reason: nil | :budget | {:context, term()}
+        halt_reason: nil | :budget | {:context, term()} | {:input, term()}
       }
 ```
 
@@ -408,14 +420,16 @@ last given, summed `usage`, `steps` taken (model turns), how many tool results
 the loop produced (`tool_calls`), `stop_reason`, which is the final response's own
 `LlmCall.stop_reason()` (`:end_turn | :max_tokens | :content_filter | :error | …`)
 rather than a value of our own, and `halt_reason`, which is `nil` for a normal
-finish, `:budget` when the step budget stopped dispatch, and `{:context, reason}`
-when the context policy stopped the run.
+finish, `:budget` when the step budget stopped dispatch, `{:context, reason}`
+when the context policy stopped the run, and `{:input, reason}` when a turn-phase
+input prompt was cancelled.
 
 `response` and `stop_reason` are `nil` when there is no response to report: a
-context policy stopped before the first request, or a resumed run had no new
-model turn — its next step was already beyond `max_steps:`, or the context policy
-stopped before it. `resume/3` does not receive the paused turn's response in
-`Pending`, so a resumed run reports none rather than an invented one.
+context policy stopped before the first request, a resumed run had no new model
+turn — its next step was already beyond `max_steps:`, or the context policy
+stopped before it — or a turn-phase input prompt was cancelled before the
+request. `resume/3` does not receive the paused turn's response in `Pending`, so
+a resumed run reports none rather than an invented one.
 
 `{:ok, _}` means "the model asked for no more tools"; it does not claim the
 answer was complete. A `:max_tokens` finish therefore stays visible in
@@ -431,11 +445,13 @@ decide whether to raise the budget. `halt_reason` says why the loop stopped.
 ### 9.3 `Pending`
 
 ```elixir
-defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
+defstruct [:kind, :request, :approval, :input, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
 
 @type t :: %__MODULE__{
+        kind: :approval | :input,
         request: LlmCall.Request.t(),
-        approval: ToolCall.Approval.Request.t(),
+        approval: ToolCall.Approval.Request.t() | nil,
+        input: AgentCall.Input.t() | nil,
         transcript: [LlmCall.Message.t()],
         results: [LlmCall.ToolResult.t()],
         remaining: [LlmCall.ToolCall.t()],
@@ -445,6 +461,10 @@ defstruct [:request, :approval, :transcript, :results, :remaining, :steps, :tool
         last_usage: LlmCall.Usage.t() | nil
       }
 ```
+
+`kind` is `:approval` for an approval pause and `:input` for the 0.1 input pause;
+the irrelevant payload is `nil`. The rest of the struct keeps the §9.3 meaning.
+`AgentCall.Input` and the resume rules are in §22.
 
 `Pending` carries the serializable `%ToolCall.Approval.Request{}`, the request
 being run, the transcript up to the pause (assistant turn included), the results
@@ -478,21 +498,28 @@ One error type at the boundary:
 
 ### 9.5 `resume/3`
 
-`resume(client, pending, opts)` takes `approval:` (`:granted | :denied`,
-required) plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
-`max_result_bytes:`, `format_result:`, `on_event:`, `context:`, `codec:` and
-`headers:` the continued run needs.
+`resume(client, pending, opts)` takes exactly one of `approval:`
+(`:granted | :denied`) or `input:` (`{:answer, term} | {:cancel, term}`),
+matching `pending.kind`, plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
+`max_result_bytes:`, `format_result:`, `on_event:`, `context:`, `prompt:`,
+`codec:` and `headers:` the continued run needs. A missing, duplicated or
+wrong-kind decision is a `:configuration` error before anything runs.
 
-`context:` is re-supplied, not stored in `Pending`: a policy is code, and the
-resumed run is a new call. It runs before the next request, not before the
-re-dispatched head call; `pending.transcript` is the context at the pause,
-already compacted if the policy compacted it.
+`context:` and `prompt:` are re-supplied, not stored in `Pending`: both are code,
+and the resumed run is a new call. `context:` runs before the next request, not
+before the re-dispatched head call; `pending.transcript` is the context at the
+pause, already compacted if the policy compacted it.
 
 It re-dispatches the head of `pending.remaining` with the approval decision, then
 runs the rest of `remaining` in order and sends **one** user turn of results in
 call order. A denial becomes a normal `is_error` result — the model asked, was
 refused, and is told. Re-dispatch is safe because the pause happened before
 invocation; the paused call never ran.
+
+For `kind: :input`, §22.5 defines the continuation: a tool-target answer is a
+`ToolResult` in the same user turn; a turn-target answer is a user message and
+the next request; a cancel is an `is_error` result for a tool and
+`{:exhausted, halt_reason: {:input, reason}}` for a turn.
 
 The budget follows the run, not the call. The paused turn already passed both
 budget guards, so `resume/3` finishes it; the next turn's entry checks the budget
@@ -524,6 +551,7 @@ defstruct [:type, :step, :data]
         | :tool_result
         | :step_finished
         | :approval_required
+        | :input_required
         | :finished
 
 @type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
@@ -542,7 +570,7 @@ or a job and lets the observer hand events to the UI process.
 
 | Event | When | Payload |
 | --- | --- | --- |
-| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()], context?: boolean}` |
+| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()], context?: boolean, prompt?: boolean, input_tools: [String.t()]}` |
 | `:context_updated` | when the policy returns a different message list | `%{before: non_neg_integer, after: non_neg_integer}` |
 | `:step_started` | before each model request | `%{}`; the step is on the event |
 | `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
@@ -551,7 +579,8 @@ or a job and lets the observer hand events to the UI process.
 | `:tool_result` | after a call is rendered | `%{call: LlmCall.ToolCall.t(), result: LlmCall.ToolResult.t()}` |
 | `:step_finished` | after the response is complete, before dispatch | `%{response: LlmCall.Response.t()}` |
 | `:approval_required` | when a call pauses | `%{pending: AgentCall.Pending.t()}` |
-| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
+| `:input_required` | when an input pause is built | `%{pending: AgentCall.Pending.t()}` |
+| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()} \| {:input, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
 
 Guarantees:
 
@@ -571,8 +600,12 @@ Guarantees:
   When it returns a different message list, `:context_updated` is emitted first;
   when it returns `{:stop, reason}`, no `:step_started` follows and
   `:finished(:exhausted, halt_reason: {:context, reason})` ends the run.
-  `halt_reason` is `:budget` or `{:context, reason}` on `:exhausted`, and `nil`
-  on the other endings.
+  `halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}` on
+  `:exhausted`, and `nil` on the other endings.
+- Approval and input are both `:pending`; `Pending.kind` and `Input.source`
+  discriminate. `:input_required` precedes `:finished(:pending)`, and a
+  turn-phase cancel ends with `:finished(:exhausted, halt_reason: {:input,
+  reason})`. The input contract is §22.
 - Every dispatched call is announced before it runs. A call that pauses is
   announced, then `:approval_required` follows and no `:tool_result` exists yet;
   `resume/3` announces the same head call again before producing the result. A UI
@@ -738,6 +771,12 @@ exists to prevent: `resume/3` re-dispatches the head of `remaining` with the
 approval decision, continues the rest in order, then sends one user turn of
 results in call order.
 
+The 0.1 input surface adds call sites without changing this turn shape: a
+turn-phase `prompt:` runs after the context policy and before `:step_started`; a
+tool-phase `prompt:` or a marked input tool runs before `ToolCall.run/4`. §22.6
+is the ordering. The pseudocode above is the 0.1 subset; an input answer is a
+user message (turn target) or a tool result (tool target), never a new outcome.
+
 ## 11. Tool dispatch
 
 `request.tools` accepts `module`, `{module, opts}`, and `%LlmCall.ToolSpec{}`
@@ -765,6 +804,9 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | Context policy returns `{:stop, reason}` | `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no request is made. `response` is `nil` if no turn ran. |
 | Context policy raises or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |
 | Context policy returns messages that break tool pairing | The next `llm_call` request returns `:llm`; the loop does not repair it. |
+| A marked input-tool call has `arguments_error` | No pause; `is_error` result naming the invalid arguments. |
+| `prompt:` raises, throws, exits or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |
+| An input `{:cancel, reason}` | Tool target: `is_error` result; turn target: `{:exhausted, halt_reason: {:input, reason}}`. |
 | The provider rejects a request the policy allowed | `{:error, %Error{kind: :llm}}`; no retry; the policy is the prevention. |
 | `call.arguments_error` is set | Do not call the tool. Send a `ToolResult` (`is_error: true`) naming the reason, so the model can repair. |
 | Tool returns `{:ok, value}` | `ToolResult` with `format_result(value)`, capped at `max_result_bytes:`. |
@@ -848,9 +890,10 @@ usage has `usage: nil`, not a zeroed struct.
 ## 15. Module layout
 
 `lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
-`lib/agent_call/result.ex`, `pending.ex`, `error.ex` and `event.ex` hold the four
-public structs; `context.ex` holds the `AgentCall.Context` policy types. The
-loop, the dispatch map, the result renderer and the stream accumulator are
+`lib/agent_call/result.ex`, `pending.ex`, `error.ex`, `event.ex` and `input.ex`
+hold the public structs; `context.ex` holds the `AgentCall.Context` policy types;
+`input.ex` also holds the `use AgentCall.Input` macro and the prompt-policy types.
+The loop, the dispatch map, the result renderer and the stream accumulator are
 internal modules; their names and boundaries are the builder's, and nothing
 outside the package may depend on them.
 
@@ -886,6 +929,12 @@ The suite must not need a live API. A local fixture server per codec, as
   follow §9.7 (usage is nil on the first request), the policy is not called when
   the step budget is already exhausted, and `resume/3` re-supplies `context:`
   before the resumed request.
+- **Input and prompts:** a marked input module pauses with `source: :model` and
+  its answer/cancel; a turn prompt answer is a user message and a cancel is
+  `{:exhausted, halt_reason: {:input, _}}`; a tool prompt answer is a result and
+  a cancel is `is_error`; the input-tool check wins over the prompt policy;
+  ordering with approval; `Pending` serialization for both kinds; no schema
+  validation beyond rendering. §22.10 is the full matrix.
 - **Honesty tests:** `{:exhausted, _}` is never `{:ok, _}`; `{:pending, _}` is
   never `{:ok, _}`; a truncated result says so; a `:max_tokens` finish surfaces in
   `stop_reason` rather than as a plain success; a stream without `finish/1` cannot
@@ -928,6 +977,9 @@ gate failure, by design.
   must handle a policy stop.
 - A context policy is code, not data: it is not stored in `Pending`, so a resumed
   run must supply it again.
+- 0.2 adds `AgentCall.Input`, `Pending.kind`/`input`, `resume input:`, the
+  `prompt:` option, `:input_required`, and `halt_reason {:input, _}`. A `Pending`
+  serialized by 0.1 is not promised to resume under 0.2.
 - The transcript is `llm_call`'s canonical message form. An `llm_call` breaking
   change to that form is a breaking dependency bump here.
 - An unknown option is rejected, so a new option is additive. A new outcome
@@ -949,8 +1001,11 @@ If any of these appear, the design has drifted:
 - provider-specific branches anywhere in this library
 - a second `tools:` option that can disagree with `request.tools`
 - a retry loop or a backoff policy
-- an observer callback that can change control flow; the only control callback
-  is the explicit `context:` policy
+- an observer callback that can change control flow; the only control callbacks
+  are the explicit `context:` and `prompt:` policies
+- an input pause that runs the tool; an input is a result, not an execution
+- a JSON Schema validator or a prompt UI in the library
+- a blocking callback that waits for the user inside the loop
 - an implicit or default context policy: the loop never trims on its own
 - in-library token counting, window lookup, trimming or summarization
 - a transcript that drops messages without a context policy
@@ -962,8 +1017,9 @@ If any of these appear, the design has drifted:
 
 Settled:
 
-1. **A1, one-shot `run/3`.** A step machine is not public; approval is data plus
-   `resume/3`. Reopen only if a second pause type appears.
+1. **A1, one-shot `run/3`.** A step machine is not public; approval and input
+   are data plus `resume/3`. The second pause type did not change that; reopen
+   only if a pause needs to inspect a running computation between steps.
 2. **`Pending` carries the request.** `resume/3` has no request argument, and
    needs the model, params and tools to continue; this is a requirement, not a
    convenience.
@@ -990,6 +1046,13 @@ Settled:
     `:exhausted` with `halt_reason: {:context, reason}`. The transcript is
     model-visible, the event stream is the full history, and the library owns no
     tokenizer, model window, trimming or summary.
+12. **Input is a second pause kind.** `Pending.kind` is `:approval | :input`;
+    `resume/3` takes exactly one of `approval:`/`input:`; the four outcomes stay.
+13. **Two input sources, one payload.** A `use AgentCall.Input` module
+    (model-initiated) or a `prompt:` policy (caller/policy-initiated) produces
+    `AgentCall.Input`; tool targets answer with a tool result, turn targets with
+    a user message; cancels are `is_error` (tool) or `:exhausted` with
+    `{:input, reason}` (turn). 0.1.0.
 
 ## 20. Design success criteria
 
@@ -1015,6 +1078,12 @@ This design is working if:
   library owning a tokenizer or a model window.
 - No message is dropped without a context policy, and a policy stop is never
   `:ok`; `halt_reason` says whether the budget or the policy stopped the run.
+- A model can ask through a marked input module and a caller can ask through
+  `prompt:`; both resume with one `input:` option and keep the four outcomes.
+- A tool input answer is a result and a turn input answer is a user message; a
+  cancel is honest (`is_error` for a tool, `{:input, _}` for a turn).
+- The input surface adds no process, store, schema dependency or application
+  config.
 - A `Pending` can be persisted as a binary and resumed without re-running a
   completed call.
 - Adding a tool module requires no `AgentCall` change, and adding a provider
@@ -1040,4 +1109,308 @@ The rest is the builder's:
   the start/result pairing hold.
 - A reference compaction policy or example (not shipped); the `decision` union
   and the `info` map are pinned.
+- The prompt payload shape, the UI, and a reference input module or prompt
+  policy example (not shipped); the `Input` fields and the prompt `info` keys are
+  pinned.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
+
+## 22. Input and prompt control surface (0.2)
+
+Status: 0.2 extension, approved 2026-11-25. This section extends §9.1, §9.2,
+§9.3, §9.5, §9.6, §10, §12, §15, §16, §17, §18, §19, §20 and §21. Where they
+conflict, this section wins for 0.2.
+
+### 22.1 Why
+
+Approval is a binary decision about a tool the model already asked for, and the
+tool runs with the model's arguments. It cannot express "choose one of these" or
+"supply the missing value". Both are common product requirements, so 0.2 adds an
+input pause with two sources:
+
+- **model-initiated** through a marked input-tool module;
+- **caller/policy-initiated** through a `prompt:` policy at a turn or tool
+  boundary.
+
+Both are still data plus one `resume/3`: the four outcomes do not change, and no
+step machine is introduced.
+
+### 22.2 Types
+
+`AgentCall.Input` is the public pause payload and the `use` macro for input-tool
+modules:
+
+```elixir
+defmodule AgentCall.Input do
+  defstruct [:source, :target, :call, :spec, :prompt, :inserted_at]
+
+  @type source :: :model | :policy
+  @type target :: :turn | {:tool, LlmCall.ToolCall.t()}
+
+  @type t :: %__MODULE__{
+          source: source(),
+          target: target(),
+          call: LlmCall.ToolCall.t() | nil,
+          spec: LlmCall.ToolSpec.t() | nil,
+          prompt: term(),
+          inserted_at: DateTime.t()
+        }
+
+  defmacro __using__(opts) do
+    quote do
+      use ToolCall, unquote(opts)
+      def __agent_call_input__, do: true
+    end
+  end
+end
+```
+
+`Pending` gains two fields:
+
+```elixir
+defstruct [:kind, :request, :approval, :input, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
+
+# kind: :approval | :input
+# approval: ToolCall.Approval.Request.t() | nil
+# input: AgentCall.Input.t() | nil
+```
+
+An approval pause is `kind: :approval`, `input: nil`; an input pause is
+`kind: :input`, `approval: nil`. `request`, `transcript`, `results`, `remaining`,
+the counters and `last_usage` keep their §9.3 meaning. The pause kind is data; a
+consumer that switches on `Pending.kind` sees both.
+
+`resume/3` takes exactly one of:
+
+```elixir
+approval: :granted | :denied
+input: {:answer, term()} | {:cancel, term()}
+```
+
+The option must match `pending.kind`; missing, both, or the wrong kind is a
+`:configuration` error before anything runs. `prompt:`, `context:`, `on_event:`,
+`tool_opts:`, the step/result/stream options and `codec:`/`headers:` are
+re-supplied as in §9.5. There is no `input_tool:` option: the marked module in
+`request.tools` is the identity.
+
+`Result.halt_reason` gains `{:input, term()}`:
+
+```elixir
+@type halt_reason :: nil | :budget | {:context, term()} | {:input, term()}
+```
+
+`{:exhausted, _}` with `halt_reason: {:input, reason}` is a turn-phase prompt the
+user cancelled. It is not an `:ok` run and not an `:llm` error.
+
+### 22.3 Model-initiated input tools
+
+An input tool is a module that uses `AgentCall.Input`:
+
+```elixir
+defmodule MyApp.AskUser do
+  use AgentCall.Input
+
+  @doc """
+  Ask the user to choose.
+
+  ## Parameters
+    * `question` - the question
+    * `options` - the choices
+  """
+  @spec ask(question :: String.t(), options :: [String.t()]) :: term()
+  def ask(_question, _options), do: :ok
+end
+```
+
+`use AgentCall.Input` performs `use ToolCall`, so `request.tools` accepts the
+module as usual and `llm_call` projects the `@doc`/`@spec` schema for the codec.
+The marker `__agent_call_input__/0` makes `Dispatch` treat every tool in that
+module as an input tool: the function is never invoked, and a call to it pauses.
+A dedicated module is expected; every tool it declares is an input tool.
+
+A call to an input tool pauses with:
+
+```elixir
+%Pending{
+  kind: :input,
+  input: %Input{
+    source: :model,
+    target: {:tool, call},
+    call: call,
+    spec: spec,
+    prompt: nil,
+    inserted_at: DateTime.utc_now()
+  },
+  transcript: messages ++ [assistant],
+  results: results_so_far,
+  remaining: [call | rest],
+  ...
+}
+```
+
+The question and options are `call.arguments`; `Input.spec` is the
+`%LlmCall.ToolSpec{}` derived for that tool, so a UI can render both without a
+second description. If the call has `arguments_error`, the loop does **not**
+pause: it sends the normal `is_error` tool result naming the invalid arguments so
+the model can repair it.
+
+A module that uses `AgentCall.Input` but is never called is inert. Using one
+outside `AgentCall` calls its function normally; the marker only changes this
+library's dispatch.
+
+### 22.4 Caller and policy initiated prompts
+
+`prompt:` is a 2-arity function or `nil`. It is called at two phases:
+
+```elixir
+%{
+  phase: :turn | {:tool, LlmCall.ToolCall.t()},
+  step: pos_integer(),
+  max_steps: pos_integer(),
+  usage: LlmCall.Usage.t() | nil,
+  request: LlmCall.Request.t(),
+  messages: [LlmCall.Message.t()],
+  module: module() | nil,
+  spec: LlmCall.ToolSpec.t() | nil
+}
+```
+
+It returns `:cont` or `{:ask, payload}`. `payload` is caller data for the UI
+(question, options, a form description, anything serializable). The policy does
+not deny or stop; approval and `context:` already cover those. A raise, throw,
+exit or malformed return is a `:configuration` error; the loop does not crash.
+
+- `phase: :turn` runs after the budget check and the context policy, before
+  `:step_started`. `{:ask, payload}` pauses with `target: :turn`,
+  `source: :policy`, `call: nil`, `spec: nil`, `prompt: payload`.
+- `phase: {:tool, call}` runs immediately before that call is dispatched, after
+  the input-tool check and before `ToolCall.run/4`/approval. `{:ask, payload}`
+  pauses with `target: {:tool, call}`, `source: :policy`, the call and its spec,
+  and `prompt: payload`.
+
+The policy runs again after a resume (the answer is a user message for `:turn`
+and a result for `{:tool, _}`); it must inspect `info.messages` or the results and
+return `:cont` once it has asked. The library keeps no "already asked" state.
+
+### 22.5 Pending and resume
+
+**Tool target** (`source: :model | :policy`, `target: {:tool, call}`):
+
+- The paused call is the head of `remaining`; the tool never ran. The answer is
+  rendered with `format_result`, capped by `max_result_bytes`, and substituted
+  with `"(no output)"` when empty, exactly like a normal result. It becomes a
+  `%LlmCall.ToolResult{call_id: call.id, name: call.name, is_error: false}`.
+- `{:cancel, reason}` becomes an `is_error` result naming the cancellation; the
+  turn continues. The model sees the refusal.
+- `resume/3` checks the head call against `pending.input.call` by `call_id`, name
+  and arguments before any call runs; a mismatch is `:configuration`.
+- The rest of `remaining` runs serially, then one user turn of
+  `pending.results ++ new_results`; the next model turn is `pending.steps + 1`.
+  A later input or approval can pause again with a new `Pending`.
+
+**Turn target** (`source: :policy`, `target: :turn`):
+
+- The pause happens before the request; `transcript` is the current messages,
+  `results: []`, `remaining: []`, `steps` is the completed turns.
+- `{:answer, value}` is rendered and appended as
+  `%LlmCall.Message{role: :user, content: [%LlmCall.Content.Text{text: rendered}]}`;
+  the loop continues the same model turn (`pending.steps + 1`). The context and
+  prompt policies run again before the request; the prompt policy is responsible
+  for not asking twice.
+- `{:cancel, reason}` returns
+  `{:exhausted, %Result{halt_reason: {:input, reason}, transcript: messages,
+  steps: pending.steps, response: nil, stop_reason: nil}}` and sends no request.
+
+A turn prompt can occur after N turns; its `Pending` does not store the paused
+turn's response, so a cancel reports `response: nil`/`stop_reason: nil` rather
+than an invented one. The transcript still carries the prior turns.
+
+### 22.6 Ordering
+
+```text
+turn: budget -> context -> prompt(:turn) -> :step_started -> request -> :step_finished -> tools
+
+tools, per call in order:
+  marked input module?  -> :input_required (source :model)
+  prompt({:tool, call}) -> {:ask, _} -> :input_required (source :policy)
+  otherwise             -> ToolCall.run/4 (approval) -> run/result
+```
+
+The input-tool check precedes the prompt policy, so one call cannot be both. A
+tool-phase prompt precedes approval; an ask there never reaches approval. Multiple
+pauses in one turn are serial and the first one wins; `resume/3` continues from
+it and may pause again.
+
+### 22.7 Events
+
+- `:input_required` is added to the event type union. It is emitted when an input
+  pause is built, after `:run_started` and before `:finished(:pending)`, with
+  `%{pending: %AgentCall.Pending{}}`.
+- `:run_started` adds `prompt?: boolean` and `input_tools: [String.t()]` (the
+  names of the marked input tools in `request.tools`).
+- `:finished` keeps `status: :pending` for both pause kinds; `halt_reason` can be
+  `{:input, reason}` for a turn-phase cancel.
+- `Pending.kind` and `Input.source` are the UI's discriminator. No event carries
+  a client, header, credential or provider payload.
+
+### 22.8 Rendering, cap and validation
+
+The input answer is rendered with `format_result`, capped by
+`max_result_bytes`, and uses `"(no output)"` for empty/whitespace content. A
+renderer that raises/throws/exits on an input answer is a `:tool` error, matching
+§9.4. The library does **not** validate the answer against a JSON Schema: it has
+no schema validator and does not add one; the caller's prompt UI validates. The
+`Input` struct contains only serializable data; the caller's `prompt` payload and
+answer must be serializable when the caller persists a `Pending` or an answer.
+
+### 22.9 Failure handling
+
+| Situation | Behaviour |
+| --- | --- |
+| A marked input module is not in `request.tools` | It cannot be called; no pause. |
+| A call to a marked input tool has `arguments_error` | No pause; `is_error` result naming the invalid arguments. |
+| `prompt:` raises, throws, exits or returns malformed | `{:error, %Error{kind: :configuration}}`; `:finished(:error)` if `:run_started` was emitted. |
+| `resume/3` gives neither or both of `approval:`/`input:` | `:configuration` before anything runs. |
+| `resume/3` kind does not match `Pending.kind` | `:configuration` before anything runs. |
+| Tool-target head call differs from `Pending.input.call` | `:configuration`; no call runs. |
+| `{:cancel, reason}` on a turn target | `{:exhausted, halt_reason: {:input, reason}}`; no request. |
+| `{:cancel, reason}` on a tool target | `is_error` tool result; the turn continues. |
+| Empty/whitespace input answer | `"(no output)"`. |
+| Oversized input answer | Truncate and mark. |
+| Renderer raises on the answer | `{:error, %Error{kind: :tool}}`. |
+| Answer does not match the caller's UI schema | The library accepts it; the caller's UI validates before `resume/3`. |
+
+### 22.10 Testing
+
+- A marked input module's schema appears through `ToolCall.describe/2`; its function is never called; a call pauses with `source: :model`; the answer becomes its result; cancel is `is_error`; invalid arguments do not pause.
+- A turn `prompt:` asks, the answer is a user message, the request follows; cancel is `:exhausted` with `{:input, _}`; the policy is not asked twice when it inspects the transcript.
+- A tool `prompt:` asks before approval, the answer is the call's result, the tool does not run; a `:cont` decision still reaches approval; the input-tool check wins over the policy.
+- `Pending` serialization with both kinds; resume mismatch; head match; counters/`last_usage`; multiple pauses; budget and context interaction; events and ordering; streaming turns that call an input tool; replay of an input result through all four codecs.
+- No schema validation test beyond "any term is accepted and rendered".
+
+### 22.11 Compatibility
+
+- 0.2 is additive to the 0.1 approval flow. `Pending` gains `kind` and `input`;
+  `approval` becomes nilable. A `Pending` serialized by 0.1 is not promised to
+  resume under 0.2 (already the 0.x policy).
+- `resume/3` gains `input:`; the event union gains `:input_required`;
+  `halt_reason` gains `{:input, term}`; consumers need a catch-all for the event.
+- `AgentCall.Input` and `use AgentCall.Input` are public. A marked module is not
+  a normal runnable tool inside `AgentCall`; the marker is the contract.
+- No new runtime dependency, process, store or application config.
+
+### 22.12 Decisions
+
+1. **Both sources.** Model-initiated through a marked module; caller/policy-initiated through `prompt:`.
+2. **No name string.** `use AgentCall.Input` marks the module; no `input_tool:`, no reserved name.
+3. **One pause kind.** `Pending.kind` is `:approval | :input`; the outcome union stays four values.
+4. **Turn answers are user messages; tool answers are tool results.** The model-visible shape follows what the pause replaced.
+5. **Cancel is honest.** A tool cancel is an `is_error` result; a turn cancel is `:exhausted` with `{:input, reason}`.
+6. **No schema validation in the library.** The caller's UI validates the answer; the library renders and caps it.
+7. **0.1.0.** 0.1.0 is prepared but unpublished; this is a new public control surface.
+
+### 22.13 Builder's latitude
+
+- Internal module names and boundaries for the input dispatch and prompt call sites.
+- The exact `Input.spec` derivation for a marked module (the `%LlmCall.ToolSpec{}` shape from `ToolCall.describe/2`).
+- The exact prompt `info` map beyond the pinned keys, the rendering of cancellation text and the prompt payload shape.
+- A reference input module or prompt policy example (not shipped) and the UI.
