@@ -82,9 +82,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thinking instead of at their provider position.
 - `tool_opts:`, `max_result_bytes:` and `format_result:` for dispatch and result
   rendering, plus `codec:` and `headers:` forwarded to `llm_call`.
+- `AgentCall.AgentTool.run/4`: runs a complete inner agent from an ordinary
+  `ToolCall` module and returns its final text as the outer tool result. `input`
+  is a string or a message list; the helper copies the request and never mutates
+  it. The inner request keeps its model, system prompt and tools, and the outer
+  tool's timeout bounds the whole inner run. `on_pending:` resolves an inner
+  approval/input pause — without it the pause is `{:error, {:pending, kind}}`
+  and never becomes an outer `Pending`; a callback failure or an
+  `{:error, reason}` decision is terminal. `on_result:` observes the inner
+  terminal `Result` and cannot change the result; `on_event:` is forwarded to
+  every inner run and resume. An empty inner answer is `""`, which the outer
+  renderer turns into `"(no output)"`; an inner `:exhausted` is `{:error,
+  {:exhausted, halt_reason, text}}` and an inner error is `{:error, {:inner,
+  kind, message}}`. No process, store, schema or nested-`Pending` propagation.
 - Public data and types: `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`,
-  `AgentCall.Event`, `AgentCall.Context`, `AgentCall.Cancel` and
-  `AgentCall.Input`.
+  `AgentCall.Event`, `AgentCall.Context`, `AgentCall.Cancel`,
+  `AgentCall.Input` and `AgentCall.AgentTool`.
 
 ### Notes
 

@@ -321,6 +321,73 @@ span is its original `:pending` span.
 )
 ```
 
+### Agents as tools
+
+`AgentCall.AgentTool.run/4` runs a complete inner agent and returns its final
+text as one tool result. The caller writes an ordinary `ToolCall` module; the
+outer `request.tools` lists it like any other tool. The helper is a synchronous
+function: no process, no store, no second runtime, and it derives no schema.
+
+```elixir
+defmodule MyApp.Research do
+  use ToolCall
+
+  @doc """
+  Research a topic with a sub-agent.
+
+  ## Parameters
+    * `topic` - the topic to research
+  """
+  @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+  def research(topic) do
+    AgentCall.AgentTool.run(
+      MyApp.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")),
+      %LlmCall.Request{
+        model: "gpt-4o",
+        messages: [],
+        tools: [MyApp.Weather]
+      },
+      "Research: " <> topic,
+      max_steps: 4,
+      on_pending: fn
+        %AgentCall.Pending{kind: :approval} -> {:approval, :granted}
+        %AgentCall.Pending{kind: :input} -> {:input, {:cancel, :not_supported}}
+      end,
+      on_event: fn event -> IO.inspect(event.type) end,
+      on_result: fn result -> IO.inspect(result.run_id) end
+    )
+  end
+end
+```
+
+When the outer model calls `MyApp.Research`, the inner run happens inside the
+outer tool's task and the inner final text becomes the outer tool result; an
+empty inner answer becomes `"(no output)"` like any other blank tool result.
+`input` is a string (one user message) or a list of messages appended to the
+inner request. The helper copies the request, keeps its model, system prompt
+and tools, and takes every `AgentCall.run/3` option plus two helper-only keys:
+
+- `on_pending:` is the nested-pause seam: a 1-arity control callback that gets
+  the inner `%AgentCall.Pending{}` and returns the decision to resume with
+  (`{:approval, :granted | :denied}`, `{:input, {:answer, term} | {:cancel,
+  term}}`) or `{:error, reason}`. Without it, an inner pause is `{:error,
+  {:pending, kind}}`. A callback failure or an `{:error, reason}` decision is
+  terminal. The callback runs synchronously in the outer tool's process and may
+  block; the outer `tool_opts: [timeout: ...]` still bounds the inner run.
+- `on_result:` observes the inner terminal `%AgentCall.Result{}` for an `:ok` or
+  `:exhausted` inner run. Its failure is ignored and it never changes the result.
+
+The outer loop only ever sees a tool result: an inner pause is resolved by
+`on_pending:` or becomes an `is_error` result, and an inner `:exhausted` is
+`{:error, {:exhausted, halt_reason, text}}` while an inner error is `{:error,
+{:inner, kind, message}}`. The inner transcript, usage and `Result` are
+available through `on_event:`, `on_result:` and telemetry, not to the outer
+model. Inner telemetry spans carry the inner `run_id`; the outer `:tool` span
+carries the outer run id, so pass a derived `run_id:` to the helper when you
+want to correlate them. There is no depth or cycle guard: `max_steps:`, the
+outer tool timeout and the inner options bound composition, and a sub-agent tool
+calling another is the caller's decision.
+
 ## Non-goals
 
 Not a framework, an orchestration runtime, a conversation store, a provider layer,

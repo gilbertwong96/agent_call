@@ -18,7 +18,8 @@ Current release line: `0.1.0` (prepared; not yet published).
 - CI is wired; `priv/plts/` is ignored.
 - P0 runtime controls are implemented per design §23 and prepared as part of
   0.1.0; the release checks stop before publishing.
-- The agent-as-tool helper is in progress per design §24; it is part of 0.1.0.
+- The agent-as-tool helper is implemented per design §24; it is part of 0.1.0,
+  including the outer-loop integration and the release docs.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1

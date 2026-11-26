@@ -1847,8 +1847,8 @@ and tools; the caller decides whether it starts from an empty history.
 
 `opts` are the inner `AgentCall.run/3` options (`max_steps:`, `stream:`,
 `tool_opts:`, `max_result_bytes:`, `format_result:`, `context:`, `prompt:`,
-`on_event:`, `input_tool:`, `cancel_when:`, `max_concurrency:`, `codec:`,
-`headers:`, `run_id:`), plus two helper-only keys:
+`on_event:`, `cancel_when:`, `max_concurrency:`, `codec:`, `headers:`,
+`run_id:`), plus two helper-only keys:
 
 - `on_pending:` — a 1-arity control callback or `nil`; see §24.3.
 - `on_result:` — a 1-arity observation callback for the inner terminal
@@ -1856,8 +1856,9 @@ and tools; the caller decides whether it starts from an empty history.
 
 The helper-only keys are not forwarded to `AgentCall.run/3`. `run_id:` is
 forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
-`context:`, `prompt:`, `tool_opts:`, the step/stream/parallel options and
-`codec:`/`headers:` are re-supplied on every inner resume.
+`context:`, `prompt:`, `tool_opts:`, `format_result:`, `max_result_bytes:`, the
+step/stream/parallel options and `codec:`/`headers:` are re-supplied on every
+inner resume.
 
 A tool module is ordinary `ToolCall` code:
 
@@ -1914,6 +1915,8 @@ an inner approval/input pause to the outer loop or outer human. Instead:
 - A callback raise/throw/exit or malformed return is `{:error, {:on_pending,
   reason}}`; a kind mismatch is `{:error, {:on_pending, :kind_mismatch}}`.
   `{:error, reason}` is returned as `{:error, reason}`.
+- A malformed `on_pending:` or `on_result:` **option** — neither a 1-arity
+  function nor `nil` — is an inner `:configuration` error before the inner run.
 - The callback is a **control** callback, unlike `on_event`; it runs
   synchronously in the outer tool's process/task and may block (for example on a
   parent UI process). The caller owns that blocking and the outer `tool_opts:`

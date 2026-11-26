@@ -61,8 +61,9 @@ defmodule AgentCall.AgentTool do
   `on_pending:` becomes `{:error, {:pending, kind}}`; and an
   `%AgentCall.Error{}` becomes `{:error, {:inner, kind, message}}`. Text is
   `LlmCall.Response.text(result.response)`, or `""` when there is no response.
-  An inner pause with `on_pending:` is resumed until it reaches one of those
-  terminal outcomes.
+  An inner pause with `on_pending:` is resumed until the inner run reaches a
+  terminal outcome; the callback's `{:error, reason}` and a callback failure are
+  terminal too.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), input(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
