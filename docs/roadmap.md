@@ -58,8 +58,9 @@ a pre-release if that becomes useful.
   planned.
 - **Provider catalog, model routing and auth lookup.** `llm_call`'s non-goals
   too.
-- **Memory, RAG, planning, sub-agents, multi-agent orchestration.** Framework
-  territory.
+- **Memory, RAG, planning, autonomous multi-agent orchestration, agent-to-agent
+  messaging.** Framework territory. The synchronous, caller-owned agent-as-a-tool
+  helper (§24) is supported; the library orchestrates nothing.
 - **Prompt templates and tool schema authoring.** `llm_call` and `tool_call` own
   them.
 - **Non-text tool results.** Blocked on `llm_call`'s `ToolResult` type; revisit
