@@ -13,6 +13,11 @@ defmodule AgentCall.Input do
   instead: the call and spec on a tool target, neither on a turn target.
   `inserted_at` records when the pause was built.
 
+  A `prompt:` policy is called through `decide/2`: `:cont` continues the turn,
+  and `{:ask, payload}` pauses with the caller's payload. The policy runs again
+  after a resume, so it must inspect `info.messages` and return `:cont` once it
+  has asked; the library keeps no already-asked state.
+
   `use AgentCall.Input` performs `use ToolCall`, so the module's `@doc` and
   `@spec` still describe its tools for the codec, and adds the
   `__agent_call_input__/0` marker: inside `AgentCall` every tool the module
@@ -22,6 +27,8 @@ defmodule AgentCall.Input do
   """
 
   defstruct [:source, :target, :call, :spec, :prompt, :inserted_at]
+
+  alias AgentCall.Error
 
   @typedoc """
   Who initiated the pause: the model's tool call or the caller's prompt policy.
@@ -65,6 +72,37 @@ defmodule AgentCall.Input do
           prompt: term(),
           inserted_at: DateTime.t()
         }
+
+  @doc false
+  @spec decide((info() -> decision()) | nil, info()) ::
+          :cont | {:ask, term()} | {:error, Error.t()}
+  def decide(nil, _info), do: :cont
+
+  def decide(policy, info) when is_function(policy, 1) do
+    policy.(info)
+    |> validate_decision()
+  rescue
+    exception ->
+      {:error, configuration("prompt: policy raised: #{Exception.message(exception)}", exception)}
+  catch
+    kind, value -> {:error, configuration("prompt: policy #{kind}: #{inspect(value)}")}
+  end
+
+  def decide(policy, _info) do
+    {:error, configuration("prompt: must be a 1-arity function or nil, got: #{inspect(policy)}")}
+  end
+
+  defp validate_decision(:cont), do: :cont
+  defp validate_decision({:ask, payload}), do: {:ask, payload}
+
+  defp validate_decision(other) do
+    {:error,
+     configuration("prompt: policy must return :cont or {:ask, payload}, got: #{inspect(other)}")}
+  end
+
+  defp configuration(message, cause \\ nil) do
+    %Error{kind: :configuration, message: message, cause: cause}
+  end
 
   @doc """
   Makes a `ToolCall` module an input-tool module.

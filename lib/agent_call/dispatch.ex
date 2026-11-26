@@ -200,6 +200,26 @@ defmodule AgentCall.Dispatch do
   end
 
   @doc """
+  Renders a caller-supplied value as the model-visible text of a turn answer.
+
+  The value is formatted with `format_result:`, then blank content becomes
+  `"(no output)"` and oversized content is truncated and marked, exactly like a
+  tool result. There is no call to name, so a renderer that returns a
+  non-binary, raises, throws or exits is a `:tool` error naming the input
+  answer.
+  """
+  @spec render_value(term(), Options.t()) :: {:ok, String.t()} | {:error, Error.t()}
+  def render_value(value, %Options{} = config) do
+    case format(config.format_result, value, "the input answer") do
+      {:ok, content} ->
+        {:ok, renderable(content, config.max_result_bytes)}
+
+      {:error, message} ->
+        {:error, %Error{kind: :tool, message: message}}
+    end
+  end
+
+  @doc """
   Renders the caller's cancellation of an input pause as the model-visible result.
 
   A cancellation carries no tool return value to format: the content is
@@ -213,20 +233,23 @@ defmodule AgentCall.Dispatch do
   end
 
   defp formatted(format_result, %LlmCall.ToolCall{name: name}, value) do
+    format(format_result, value, inspect(name))
+  end
+
+  defp format(format_result, value, subject) do
     case format_result.(value) do
       content when is_binary(content) ->
         {:ok, content}
 
       other ->
-        {:error,
-         "format_result/1 must return a binary for #{inspect(name)}, got: #{inspect(other)}"}
+        {:error, "format_result/1 must return a binary for #{subject}, got: #{inspect(other)}"}
     end
   rescue
     exception ->
-      {:error, "format_result/1 raised for #{inspect(name)}: #{Exception.message(exception)}"}
+      {:error, "format_result/1 raised for #{subject}: #{Exception.message(exception)}"}
   catch
     kind, value ->
-      {:error, "format_result/1 #{kind} for #{inspect(name)}: #{inspect(value)}"}
+      {:error, "format_result/1 #{kind} for #{subject}: #{inspect(value)}"}
   end
 
   defp collect([], _tools, _config, _step, results, _tool_opts), do: {:ok, Enum.reverse(results)}

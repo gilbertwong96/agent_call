@@ -63,13 +63,20 @@ defmodule AgentCall do
   A tool-target input pause never ran its head call: `{:answer, value}` is
   rendered with `format_result:` and becomes that call's result, and
   `{:cancel, reason}` becomes an `is_error` result naming the cancellation. The
-  rest of the turn then runs as above. A turn-target input pause is not
-  resumable yet.
+  rest of the turn then runs as above.
 
-  Before any call runs, the pause is checked against the head call:
-  `pending.approval` by the head's name and parsed arguments (the approval
-  request stores no call id), and `pending.input.call` by the head's call id,
-  name and arguments. A mismatch is a `:configuration` error.
+  A turn-target input pause happened before a model request: `{:answer, value}`
+  is rendered with `format_result:` and capped by `max_result_bytes:`, appended
+  as exactly one user message, and the same model turn continues at
+  `pending.steps + 1`, running the context and prompt policies again.
+  `{:cancel, reason}` is `{:exhausted, result}` with
+  `halt_reason: {:input, reason}` and sends no request; `response` and
+  `stop_reason` are `nil`, and the transcript is the one the pause carried.
+
+  For a tool-target pause, before any call runs, the pause is checked against
+  the head call: `pending.approval` by the head's name and parsed arguments (the
+  approval request stores no call id), and `pending.input.call` by the head's
+  call id, name and arguments. A mismatch is a `:configuration` error.
 
   The paused turn already passed the step-budget guards, so it finishes even if
   `max_steps:` is now lower. The next model turn checks the budget against the
@@ -117,10 +124,9 @@ defmodule AgentCall do
   end
 
   # Validation has already run, so this is the first event of every accepted
-  # run. `stream?` reports the reading mode the run will use; a context policy
-  # is configured or not, and `context?:` reports which. `prompt?:` stays false
-  # until the prompt policy has a call site; `input_tools:` names the marked
-  # modules the model may call for input.
+  # run. `stream?` reports the reading mode the run will use; a context or prompt
+  # policy is configured or not, and `context?`/`prompt?` report which.
+  # `input_tools:` names the marked modules the model may call for input.
   defp notify_started(config, tools, resumed?) do
     Event.notify(config.on_event, %Event{
       type: :run_started,
@@ -131,7 +137,7 @@ defmodule AgentCall do
         max_steps: config.max_steps,
         tools: tools |> Map.keys() |> Enum.sort(),
         context?: not is_nil(config.context),
-        prompt?: false,
+        prompt?: not is_nil(config.prompt),
         input_tools: Dispatch.input_tools(tools)
       }
     })
@@ -164,12 +170,10 @@ defmodule AgentCall do
      )}
   end
 
-  defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}}, %Options{}) do
-    {:error,
-     configuration(
-       "resume/3 cannot resume a turn-target input pause; only a tool-target input " <>
-         "pause is resumable"
-     )}
+  defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}} = pending, %Options{}) do
+    with :ok <- check_request(pending) do
+      check_turn_input(pending)
+    end
   end
 
   defp check_decision(%Pending{kind: :input} = pending, %Options{}) do
@@ -230,6 +234,17 @@ defmodule AgentCall do
              "#{inspect(name)} with #{inspect(arguments)}"
        }}
     end
+  end
+
+  # A turn-target pause waits before the request, so it has no call left to
+  # dispatch; a non-empty tail would be silently dropped by the resume.
+  defp check_turn_input(%Pending{remaining: []}), do: :ok
+
+  defp check_turn_input(%Pending{remaining: remaining}) do
+    {:error,
+     configuration(
+       "a turn-target input pause must have no remaining calls, got: #{inspect(remaining)}"
+     )}
   end
 
   # The input pause stores the call it is about, so the head must be that call by

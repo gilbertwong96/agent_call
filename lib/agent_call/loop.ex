@@ -5,14 +5,14 @@ defmodule AgentCall.Loop do
   The assistant turn carries the response content verbatim, including its tool
   calls; tool results go back in a user turn, which is `LlmCall`'s canonical
   form. The loop ends when the model asks for no more tools, pauses on a tool
-  call that needs approval or on a marked input tool so `AgentCall.resume/3`
-  can finish the turn, stops at `max_steps:` before the next request or before a
-  call at the budget runs, or stops when the caller's context policy refuses the
-  next request.
+  call that needs approval, on a marked input tool, or on the caller's prompt
+  policy so `AgentCall.resume/3` can finish the turn, stops at `max_steps:`
+  before the next request or before a call at the budget runs, or stops when the
+  caller's context policy refuses the next request.
   """
 
-  alias AgentCall.{Context, Dispatch, Error, Event, Options, Pending, Result, Usage}
-  alias LlmCall.{Client, Message, Request, Response}
+  alias AgentCall.{Context, Dispatch, Error, Event, Input, Options, Pending, Result, Usage}
+  alias LlmCall.{Client, Content, Message, Request, Response}
 
   @doc """
   Runs turns until the model asks for no more tools, a call needs approval, or
@@ -41,10 +41,15 @@ defmodule AgentCall.Loop do
   Finishes the paused turn of `pending`, then continues the loop.
 
   An approval pause re-dispatches the head of `pending.remaining` with
-  `config.approval`; an input pause renders `config.input` as the head call's
-  result without running it. The rest of the turn runs under `tool_opts:`
-  unchanged. The results of the whole turn go back to the model in one user
-  turn, in call order, and step numbering continues at `pending.steps + 1`.
+  `config.approval`; a tool-target input pause renders `config.input` as the
+  head call's result without running it. The rest of the turn runs under
+  `tool_opts:` unchanged. The results of the whole turn go back to the model in
+  one user turn, in call order, and step numbering continues at
+  `pending.steps + 1`.
+
+  A turn-target input pause happened before the request: its answer becomes one
+  user message and the same model turn continues at `pending.steps + 1`; a
+  cancel ends the run with `{:exhausted, result}` and no request.
   """
   @spec resume(Client.t(), Pending.t(), Options.t(), Dispatch.tools()) ::
           AgentCall.outcome()
@@ -82,9 +87,13 @@ defmodule AgentCall.Loop do
   defp turn(state) do
     case Context.fit(state.config.context, state.messages, context_info(state)) do
       {:ok, messages} ->
-        state
-        |> apply_context(messages)
-        |> request_turn()
+        state = apply_context(state, messages)
+
+        case Input.decide(state.config.prompt, prompt_info(state)) do
+          :cont -> request_turn(state)
+          {:ask, payload} -> turn_pause(state, payload)
+          {:error, %Error{}} = error -> finish(state, error)
+        end
 
       {:stop, reason} ->
         finish(
@@ -104,6 +113,19 @@ defmodule AgentCall.Loop do
       max_steps: state.config.max_steps,
       usage: state.last_usage,
       request: %{state.request | messages: state.messages}
+    }
+  end
+
+  defp prompt_info(state) do
+    %{
+      phase: :turn,
+      step: state.step,
+      max_steps: state.config.max_steps,
+      usage: state.last_usage,
+      request: %{state.request | messages: state.messages},
+      messages: state.messages,
+      module: nil,
+      spec: nil
     }
   end
 
@@ -213,6 +235,19 @@ defmodule AgentCall.Loop do
     end
   end
 
+  defp resume_input(state, %Pending{input: %Input{target: :turn}} = pending) do
+    case state.config.input do
+      {:answer, value} ->
+        resume_turn(state, value)
+
+      {:cancel, reason} ->
+        finish(
+          state,
+          {:exhausted, halt_result(state, nil, pending.transcript, {:input, reason})}
+        )
+    end
+  end
+
   # The answer replaces the paused call: the function never runs. The head is
   # announced again, as an approval resume announces it, and answered with the
   # caller's decision; the rest of the turn then runs unchanged. The answer is a
@@ -245,6 +280,22 @@ defmodule AgentCall.Loop do
 
   defp input_result(%LlmCall.ToolCall{} = call, %Options{input: {:cancel, reason}} = config) do
     {:ok, Dispatch.render_cancel(call, reason, config)}
+  end
+
+  # A turn answer continues the same model turn: one user message is appended
+  # and the next iteration runs the context and prompt policies again before
+  # the request. The answer is rendered like a tool result, but it is not a
+  # result.
+  defp resume_turn(state, value) do
+    case Dispatch.render_value(value, state.config) do
+      {:ok, content} ->
+        answer = %Message{role: :user, content: [%Content.Text{text: content}]}
+
+        turn(%{state | messages: state.messages ++ [answer], step: state.steps + 1})
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
   end
 
   # `produced_count` is what this dispatch added: `state.tool_calls` may already
@@ -287,6 +338,22 @@ defmodule AgentCall.Loop do
     notify(state, %Event{type: :input_required, step: state.step, data: %{pending: pending}})
 
     finish(state, {:pending, pending})
+  end
+
+  # A turn prompt pauses before the request: the transcript is the messages the
+  # request would carry, no call is left to dispatch, and `steps` counts the
+  # completed turns only.
+  defp turn_pause(state, payload) do
+    input = %Input{
+      source: :policy,
+      target: :turn,
+      call: nil,
+      spec: nil,
+      prompt: payload,
+      inserted_at: DateTime.utc_now()
+    }
+
+    input_pause(state, input, [], 0, [])
   end
 
   # The pause hands the caller everything `resume/3` needs: the request for its

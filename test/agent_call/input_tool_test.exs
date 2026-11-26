@@ -452,7 +452,9 @@ defmodule AgentCall.InputToolTest do
     assert [_request] = TestHTTPServer.requests()
   end
 
-  test "a turn-target input pause is a configuration error rather than a crash" do
+  test "a hand-built turn-target input pause resumes as one user message" do
+    TestHTTPServer.put_response(text("done"))
+
     turn_pending = %Pending{
       kind: :input,
       request: request([]),
@@ -465,11 +467,16 @@ defmodule AgentCall.InputToolTest do
       transcript: [%Message{role: :user, content: [%Content.Text{text: "go"}]}]
     }
 
-    assert {:error, %Error{kind: :configuration, message: message}} =
+    assert {:ok, %Result{steps: 1, transcript: transcript}} =
              AgentCall.resume(TestProvider.for_test(), turn_pending, input: {:answer, "x"})
 
-    assert message =~ "turn-target"
-    assert TestHTTPServer.requests() == []
+    assert [
+             %Message{role: :user, content: [%Content.Text{text: "go"}]},
+             %Message{role: :user, content: [%Content.Text{text: "x"}]},
+             %Message{role: :assistant}
+           ] = transcript
+
+    assert [_] = TestHTTPServer.requests()
   end
 
   defp ask_args, do: %{"question" => "which env?", "options" => ["staging", "prod"]}
