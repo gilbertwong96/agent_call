@@ -1,0 +1,148 @@
+defmodule AgentCall.AgentTool do
+  @moduledoc """
+  Runs a complete inner agent and returns its final text as a tool result.
+
+  The caller writes an ordinary `ToolCall` module whose function calls
+  `run/4`. The helper appends `input` to the caller's request, runs
+  `AgentCall.run/3`, and maps the inner outcome to a text result or a tagged
+  error. It is a synchronous function: it creates no process, stores no state
+  and derives no tool schema.
+
+  `input` is a string, which becomes one user `LlmCall.Message`, or a list of
+  messages appended to `request.messages`. The request is copied; the caller's
+  struct is not changed.
+
+  The options are the inner `AgentCall.run/3` options plus `on_pending:` and
+  `on_result:`. The helper-only keys are not forwarded to the inner run.
+  `on_result:` observes an inner terminal `%AgentCall.Result{}`; a failure in
+  that observer is ignored. This release returns an unresolved inner pause as
+  `{:error, {:pending, kind}}`; `on_pending:` is accepted for the nested-pause
+  seam.
+  """
+
+  alias AgentCall.{Error, Pending, Result}
+  alias LlmCall.{Content, Message}
+
+  @helper_options [:on_pending, :on_result]
+
+  @typedoc """
+  The inner agent's input: one user message from a string, or messages to
+  append to the request.
+  """
+  @type input :: String.t() | [LlmCall.Message.t()]
+
+  @typedoc """
+  The decision an `on_pending:` callback will return for an inner pause.
+  """
+  @type pending_decision ::
+          {:approval, :granted | :denied}
+          | {:input, {:answer, term()} | {:cancel, term()}}
+          | {:error, term()}
+
+  @typedoc """
+  The nested-pause control callback or `nil`.
+  """
+  @type on_pending :: (Pending.t() -> pending_decision()) | nil
+
+  @typedoc """
+  The inner-result observation callback or `nil`.
+  """
+  @type on_result :: (Result.t() -> any()) | nil
+
+  @doc """
+  Runs `request` with `input` appended and maps the inner outcome.
+
+  `{:ok, result}` becomes `{:ok, text}`; `{:exhausted, result}` becomes
+  `{:error, {:exhausted, halt_reason, text}}`; an inner pause becomes
+  `{:error, {:pending, kind}}`; and an `%AgentCall.Error{}` becomes
+  `{:error, {:inner, kind, message}}`. Text is
+  `LlmCall.Response.text(result.response)`, or `""` when there is no response.
+  """
+  @spec run(LlmCall.Client.t(), LlmCall.Request.t(), input(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def run(client, request, input, opts) do
+    with {:ok, messages} <- input_messages(input),
+         {:ok, helper_opts, inner_opts} <- split_options(opts),
+         :ok <- validate_on_pending(Keyword.get(helper_opts, :on_pending)),
+         {:ok, request} <- append_input(request, messages) do
+      client
+      |> AgentCall.run(request, inner_opts)
+      |> map_outcome(Keyword.get(helper_opts, :on_result))
+    end
+  end
+
+  defp input_messages(input) when is_binary(input) do
+    {:ok, [%Message{role: :user, content: [%Content.Text{text: input}]}]}
+  end
+
+  defp input_messages(input) when is_list(input) do
+    if messages?(input), do: {:ok, input}, else: {:error, {:input, :invalid}}
+  end
+
+  defp input_messages(_input), do: {:error, {:input, :invalid}}
+
+  defp messages?([]), do: true
+  defp messages?([%Message{} | rest]), do: messages?(rest)
+  defp messages?(_other), do: false
+
+  defp split_options(opts) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      {helper_opts, inner_opts} = Keyword.split(opts, @helper_options)
+      {:ok, helper_opts, inner_opts}
+    else
+      {:error, configuration("options must be a keyword list, got: #{inspect(opts)}")}
+    end
+  end
+
+  defp split_options(opts) do
+    {:error, configuration("options must be a keyword list, got: #{inspect(opts)}")}
+  end
+
+  defp validate_on_pending(nil), do: :ok
+  defp validate_on_pending(on_pending) when is_function(on_pending, 1), do: :ok
+  defp validate_on_pending(_on_pending), do: {:error, {:on_pending, :invalid}}
+
+  defp append_input(%LlmCall.Request{messages: messages} = request, input) do
+    if messages?(messages) do
+      {:ok, %{request | messages: messages ++ input}}
+    else
+      {:error, configuration("request.messages must be a list of %LlmCall.Message{}")}
+    end
+  end
+
+  defp append_input(_request, _input) do
+    {:error, configuration("run/4 expects a %LlmCall.Request{}")}
+  end
+
+  defp map_outcome({:ok, %Result{} = result}, on_result) do
+    observe(on_result, result)
+    {:ok, response_text(result.response)}
+  end
+
+  defp map_outcome({:exhausted, %Result{} = result}, on_result) do
+    observe(on_result, result)
+    {:error, {:exhausted, result.halt_reason, response_text(result.response)}}
+  end
+
+  defp map_outcome({:pending, %Pending{kind: kind}}, _on_result) do
+    {:error, {:pending, kind}}
+  end
+
+  defp map_outcome({:error, %Error{kind: kind, message: message}}, _on_result) do
+    {:error, {:inner, kind, message}}
+  end
+
+  defp response_text(nil), do: ""
+  defp response_text(%LlmCall.Response{} = response), do: LlmCall.Response.text(response)
+
+  defp observe(nil, _result), do: :ok
+
+  defp observe(on_result, result) do
+    on_result.(result)
+    :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp configuration(message), do: {:inner, :configuration, message}
+end
