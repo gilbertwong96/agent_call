@@ -51,6 +51,16 @@ defmodule AgentCall.TestTools do
     def boom, do: raise("boom")
   end
 
+  defmodule Kill do
+    @moduledoc false
+
+    use ToolCall
+
+    @doc "Kill the process that runs the call."
+    @spec kill() :: no_return()
+    def kill, do: Process.exit(self(), :kill)
+  end
+
   defmodule Empty do
     @moduledoc false
 

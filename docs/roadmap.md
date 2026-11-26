@@ -5,18 +5,19 @@ order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
 Current release line: `0.1.0` (prepared; not yet published).
-The 0.1 approval line is the previous slice; both are unpublished.
 
 ## 1. Where this stands
 
-- `0.1.0` is implemented and packaged: `run/3`, `resume/3`, the five public
-  types, live events, the caller-owned context policy, streaming, and the
-  four-codec replay matrix.
-- 152 tests. `mix ci` is green on Elixir 1.20.5/OTP 29 and 1.18.6/OTP 27;
-  `mix docs --warnings-as-errors` and `mix hex.build` are green.
+- `0.1.0` is implemented and packaged: `run/3`, `resume/3`, the six public
+  types, live events, the caller-owned context policy, approval and input
+  pauses, streaming, the four-codec replay matrix, and the P0 runtime controls
+  (cancellation, parallel tools, `run_id`, telemetry).
+- The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
+  --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
+  1.18.6/OTP 27 and 1.20.5/OTP 29.
 - CI is wired; `priv/plts/` is ignored.
-- `0.1.0` input/prompt control surface is implemented per design §22 and
-  prepared for release.
+- P0 runtime controls are implemented per design §23 and prepared as part of
+  0.1.0; the release checks stop before publishing.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
@@ -44,14 +45,7 @@ a pre-release if that becomes useful.
 
 ## 3. Deferred by choice
 
-- **Parallel tool execution (`max_concurrency:`).** 0.2. Serial order is the
-  transcript contract; parallelism changes result ordering and pause semantics, so
-  it comes after those are pinned. Trigger: a caller with several slow,
-  independent tools.
-- **Cancellation.** Not in 0.1. The observer cannot halt; a UI stop button needs
-  an explicit control option checked at step or tool boundaries, designed
-  separately. Trigger: a product needs to stop a run without killing its task.
-- **A public `step/2`.** Not scheduled. 0.2's input pause is a second pause
+- **A public `step/2`.** Not scheduled. The input pause is a second pause
   type, but it is data + resume, so the condition is met without reopening a
   step machine. Reopen only if a pause needs to inspect a running computation
   between steps (deferred execution, an external tool), not just carry a value.
@@ -84,18 +78,18 @@ a pre-release if that becomes useful.
   work around.
 - **`ToolCall.Approval.Request` stops being serializable.** `Pending` is no
   longer data, the A1 escape hatch is gone, and the design reopens.
-- **A pause needs to inspect a running computation between steps.** The 0.2
-  input pause is still data + resume; a pause that must run code between the
+- **A pause needs to inspect a running computation between steps.** The input
+  pause is still data + resume; a pause that must run code between the
   model and a tool (deferred execution, an external tool) would return the
   `step/2` question.
-- **A caller needs parallel tools before 0.1 ships.** `max_concurrency:` moves
-  into 0.1 — after pause semantics are pinned, not before.
+- **A caller needs parallel tools before 0.1 ships.** Delivered in 0.1.0 as
+  `max_concurrency:`; slots and pause semantics are pinned in design §23.2.
 - **Fixture-server replay fails for any dialect.** Stop feature work; the loop's
   transcript is wrong.
 - **Event volume or blocking observers hurt throughput.** A per-run queue or
   process becomes the design; the observer contract does not promise isolation.
-- **A product needs a stop button.** Cancellation gets its own explicit control
-  option; it is never folded into the observer's return value.
+- **A product needs a stop button.** Delivered in 0.1.0 as `cancel_when:` at
+  safe boundaries; it is never folded into the observer's return value.
 - **A context policy needs a retry after the provider rejects a request.** The
   `decision` union gains a retry action with an explicit bound; that is a new
   design, not a context-policy tweak.
@@ -129,9 +123,9 @@ Anything that fails the first is a different library, not a feature here.
 - README example compiles, Hex docs build, CHANGELOG records 0.1.0.
 - No anti-goal from design §18 is present.
 
-## 7. Next release: 0.1.0 — input and prompt control surface
+## 7. 0.1.0 — input and prompt control surface
 
-Design §22. The release adds a second pause kind without changing the outcome
+Design §22. The first release adds a second pause kind without changing the outcome
 union: approval stays binary, and user input becomes data plus one `resume/3`.
 
 | # | Slice | Gate |
@@ -142,11 +136,10 @@ union: approval stays binary, and user input becomes data plus one `resume/3`.
 | 4 | **Tool prompts.** `prompt:` at `{:tool, call}`; ask pauses before approval; answer is the call's result and the tool does not run; cancel is `is_error`; `:cont` still reaches approval; the input-tool check wins. | Ordering tests with a marked input tool, a tool prompt and an approval in one turn. |
 | 5 | **Integration and release.** Multi-pause and re-pause; serialization; counters/`last_usage`; streaming turns that call an input tool; replay of an input result through the four codecs; README/CHANGELOG/docs; version 0.1.0. | `mix ci`, docs and `mix hex.build`; the four-codec replay includes an input result; no new runtime dependency. |
 
-0.1.0 is prepared, not published. Parallel tool execution remains deferred by
-choice; input is the next feature because products need it to ask, not because
-it was implied by the 0.1 approval flow.
+0.1.0 is prepared, not published. The P0 runtime controls are part of the first
+release; see §9.
 
-## 8. Definition of done for 0.2
+## 8. Definition of done for the 0.1.0 input extension
 
 - `AgentCall.Input`, `Pending.kind`/`input`, `resume input:` and `halt_reason
   {:input, _}` implemented per design §22.
@@ -159,3 +152,33 @@ it was implied by the 0.1 approval flow.
 - No new process, store, schema dependency, application config or global state.
 - `mix ci` green; docs and Hex build green; the four-codec replay includes an
   input result.
+
+
+## 9. 0.1.0 P0 runtime controls (internal 0.3 plan)
+
+Design §23. These are part of the first release; the package version stays
+`0.1.0` and no later package version is implied.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Cancellation and `run_id`.** `cancel_when:` at `:turn`/`:tools`; `halt_reason {:cancelled, _}`; `run_id` on `Result`/`Pending`/`Event`; `:run_started` `cancel?`. | No request or tool ran at either boundary; before/after a turn; policy errors are `:configuration`; supplied/generated `run_id` round trips. |
+| 2 | **Parallel tools.** `max_concurrency:`; positional `Pending.results` slots `[ToolResult \| nil]`; ordered tasks; first pause; later completed results; re-pause; one user turn in call order; serial `1` preserved. | Serial and parallel pause/re-pause; counters/`last_usage`; input/approval/tool-prompt combinations; dispatcher error aborts. |
+| 3 | **Telemetry.** `:telemetry` dependency; run/turn/tool/stream spans; `run_id` metadata; no messages/args; handler failures cannot change the outcome. | Attach/detach handlers; start/stop/outcome assertions; durations; the gate stays green. |
+| 4 | **Release.** design §23/roadmap/CHANGELOG/README; `mix ci`, docs, `mix hex.build`; no publish. | All green at `0.1.0`; `mix hex.publish --dry-run` stops at auth. |
+
+All four slices are delivered; the table stays as the delivery record.
+
+## 10. Definition of done for the 0.1.0 P0 extension
+
+- Cancellation is safe-boundary only; a `:turn` cancel sends no request and a
+  `:tools` cancel runs no tool. A cancel wins over an equally due budget stop,
+  and a resumed paused batch is not re-checked.
+- Parallel results are positional; the final user turn filters nils and keeps
+  call order; `max_concurrency:` is a wave size and a pause stops later waves;
+  serial `1` is unchanged. A parallel pause must re-supply the option on resume.
+- `run_id` is on the public data and telemetry; a supplied empty id is rejected
+  and a nil `Pending.run_id` is normalized on resume.
+- Tool spans report an `is_error` result as `:error`; a failed stream emits
+  `:exception` without stop; a tool-target input answer has only its original
+  `:pending` tool span.
+- `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.

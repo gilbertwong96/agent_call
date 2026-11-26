@@ -2,8 +2,9 @@ defmodule AgentCall.Example do
   @moduledoc """
   The README's example, compiled in `:dev` and `:test` so it cannot rot.
 
-  `ask/1` builds the request and calls `AgentCall.run/3` with a `prompt:` policy;
-  `resume/2` finishes a paused run with the caller's approval or input. The
+  `ask/1` builds the request and calls `AgentCall.run/3` with a `prompt:`
+  policy, a wave size and a cancellation policy; `resume/2` finishes a paused
+  run with the caller's approval or input and re-supplies both policies. The
   module is compiled, never invoked, so it makes no call on its own.
   """
 
@@ -78,6 +79,8 @@ defmodule AgentCall.Example do
 
     AgentCall.run(client, request,
       max_steps: 6,
+      max_concurrency: 2,
+      cancel_when: &cancel/1,
       prompt: &prompt/1,
       on_event: &report/1,
       context: &fit/2
@@ -109,12 +112,18 @@ defmodule AgentCall.Example do
     AgentCall.resume(
       client,
       pending,
-      [on_event: &report/1, context: &fit/2] ++ decision
+      [on_event: &report/1, context: &fit/2, max_concurrency: 2, cancel_when: &cancel/1] ++
+        decision
     )
   end
 
   # The observer runs in the loop's process; its return value is ignored.
   defp report(%AgentCall.Event{type: type}), do: IO.inspect(type)
+
+  # The cancel policy runs before a model turn and before a tool batch. This
+  # example never cancels; `{:cancel, reason}` would end with
+  # `halt_reason: {:cancelled, reason}`.
+  defp cancel(_info), do: :cont
 
   # The policy runs before each model turn and each tool call. `:cont`
   # continues; `{:ask, payload}` pauses for input, and the answer is re-supplied

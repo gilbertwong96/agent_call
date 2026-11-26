@@ -105,5 +105,4 @@ defmodule AgentCall.Telemetry do
   defp outcome({:ok, %ToolResult{}}), do: :ok
   defp outcome({:pending, _pause}), do: :pending
   defp outcome({:error, _error}), do: :error
-  defp outcome(_other), do: :error
 end

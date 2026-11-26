@@ -14,7 +14,8 @@ def deps do
 end
 ```
 
-Requires Elixir 1.18+. Runtime dependencies are `llm_call` and `tool_call`.
+Requires Elixir 1.18+. Runtime dependencies are `llm_call`, `tool_call` and
+`:telemetry`.
 
 ## Usage
 
@@ -94,7 +95,7 @@ so it cannot rot; it makes no call on its own.
 | Outcome | Meaning |
 | --- | --- |
 | `{:ok, result}` | The model asked for no more tools. `result.stop_reason` still reports the provider's finish, for example `:max_tokens` or `:content_filter`. |
-| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}`, and `result.transcript` holds what the model asked for. For `{:input, _}`, the cancelled turn was never sent, so the transcript ends at the pause. |
+| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget`, `{:context, reason}`, `{:input, reason}` or `{:cancelled, reason}`, and `result.transcript` holds what the model asked for. For `{:input, _}`, the cancelled turn was never sent, so the transcript ends at the pause. A cancellation is terminal; there is no resume for it. |
 | `{:pending, pending}` | A call needs approval or input. `pending.kind` says which; `pending` is data: store it and resume later. |
 | `{:error, error}` | The run failed. `error.kind` is `:configuration`, `:llm` or `:tool`; an `:llm` error carries the `%LlmCall.Error{}` in `cause`. |
 
@@ -116,7 +117,7 @@ client = MyApp.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
 
 A denial (`approval: :denied`) becomes an `is_error` result the model reads, not
 an abort. `Pending` is serializable, and `resume/3` takes the same options as
-`run/3`.
+`run/3`; `max_concurrency:` and `cancel_when:` are re-supplied rather than stored.
 
 ### Input
 
@@ -199,9 +200,11 @@ in the loop's process, its return value is ignored, and a raise, throw or exit
 in it is caught. The event types are `:run_started`, `:context_updated`,
 `:step_started`, `:text_delta`, `:thinking_delta`, `:tool_call_started`,
 `:tool_result`, `:step_finished`, `:approval_required`, `:input_required` and
-`:finished`. `:run_started` is first and `:finished` is last. Approval and input
+`:finished`. `:run_started` is first and `:finished` is last. Every event has a
+`run_id` field; it is not duplicated in an event's `data`. Approval and input
 both finish as `:pending`, discriminated by `Pending.kind`; `:run_started` also
-reports `prompt?:` and the marked `input_tools:`.
+reports `prompt?:`, `cancel?:`, `max_concurrency:` and the marked
+`input_tools:`.
 
 ```elixir
 AgentCall.run(client, request, on_event: fn event -> IO.inspect(event.type) end)
@@ -235,6 +238,88 @@ AgentCall.run(client, request,
 A stop returns `{:exhausted, result}` with `halt_reason: {:context, reason}` and
 makes no request. `Result.transcript` is the context the model actually saw; the
 event stream is the full history.
+
+### Runtime controls
+
+Three options extend the same loop without a new outcome:
+
+- `cancel_when:` is a one-arity policy checked at two safe boundaries: after the
+  budget/context check and before a turn's request (`phase: :turn`), and after
+  the assistant response and before any of its tools starts (`phase: :tools`).
+  It returns `:cont` or `{:cancel, reason}`. A cancel is
+  `{:exhausted, result}` with `result.halt_reason == {:cancelled, reason}`; no
+  request or tool runs at that boundary. A cancel set while tools are already
+  running is observed at the next turn. A raise, throw, exit or bad return is a
+  `:configuration` error.
+
+  ```elixir
+  cancel_when = fn
+    %{phase: :turn, usage: %{total_tokens: tokens}}
+    when is_integer(tokens) and tokens > 100_000 ->
+      {:cancel, :token_budget}
+
+    %{phase: :tools, calls: calls} ->
+      if Enum.any?(calls, &(&1.name == "deploy")), do: {:cancel, :needs_human}, else: :cont
+
+    _info ->
+      :cont
+  end
+
+  AgentCall.run(client, request, cancel_when: cancel_when, run_id: "deploy-42")
+  ```
+
+  `cancel_when:` is re-supplied on resume. It is checked at new turn entries and
+  before a new tool batch, not before the paused batch `resume/3` re-dispatches:
+  that batch runs under the explicit approval/input decision. A `:tools` cancel
+  wins over an equally due budget stop.
+
+- `max_concurrency:` is a positive integer, default `1`. A turn's calls run in
+  ordered waves of at most that size: a later wave waits for the previous one,
+  and a pause stops all later waves. `Pending.results` is positional either way,
+  one slot per assistant call, with `nil` for a paused or unstarted call; the
+  final user turn filters the nils and keeps call order. With `max_concurrency >
+  1`, a tool can start before an earlier gated call's approval; use `1` when
+  strict pre-approval ordering matters. The tool-phase `prompt:` and
+  `format_result:` run in worker tasks in that mode, so process-local state in
+  them is the caller's responsibility; `on_event:` stays in the loop process.
+  A parallel pause resumed without `max_concurrency:` runs serially.
+
+  ```elixir
+  {:pending, pending} =
+    AgentCall.run(client, request, max_concurrency: 4, max_steps: 6)
+
+  # Persist `pending`, ask the human, then resume with the batch size again:
+  {:ok, result} =
+    AgentCall.resume(client, pending, approval: :granted, max_concurrency: 4)
+  ```
+
+- `run_id:` is a non-empty correlation string, generated when omitted. It is on
+  `Result`, `Pending` and every `Event`, and is the `run_id` in telemetry
+  metadata. `resume/3` keeps the `Pending`'s id; it does not take `run_id:`.
+
+Telemetry is additive and needs no handler. The library emits
+`[:agent_call, :run | :turn | :tool | :stream, :start | :stop | :exception]`
+spans with `run_id`, step and shape metadata; a tool stop adds `outcome: :ok |
+:error | :pending`, where an `is_error` tool result is `:error`. Metadata never
+contains messages, tool arguments, results, headers or credentials, and a
+raising handler cannot change the run. A stream that fails while it is being
+read emits `:exception` and no `:stop`; a tool-target input answer's only tool
+span is its original `:pending` span.
+
+```elixir
+:telemetry.attach_many(
+  "agent-call-logger",
+  [
+    [:agent_call, :run, :stop],
+    [:agent_call, :tool, :stop],
+    [:agent_call, :stream, :exception]
+  ],
+  fn event, measurements, metadata, _config ->
+    Logger.info("#{inspect(event)} #{inspect(metadata)} #{measurements.duration}")
+  end,
+  nil
+)
+```
 
 ## Non-goals
 

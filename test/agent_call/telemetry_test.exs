@@ -13,7 +13,7 @@ defmodule AgentCall.TelemetryTest do
 
   alias AgentCall.{Fixtures, Pending, Result, TestHTTPServer, TestProvider, TestTools}
 
-  alias LlmCall.{Content, Message, Request, Response}
+  alias LlmCall.{Content, Message, Request, Response, ToolCall}
 
   @events [
     [:agent_call, :run, :start],
@@ -629,6 +629,77 @@ defmodule AgentCall.TelemetryTest do
            )
 
     assert_stop_durations(messages)
+  end
+
+  test "a parallel tool task that exits abnormally is a :tool error and leaves its span open" do
+    TestHTTPServer.put_response(
+      response(
+        Fixtures.openai_chat_tool_calls([
+          {"kill", %{}, "call_1"},
+          {"echo", %{"text" => "survived"}, "call_2"}
+        ])
+      )
+    )
+
+    # `Task.async_stream/3` links its tasks to the caller, so trap the kill
+    # signal here; the stream then yields `{:exit, :killed}` for that call.
+    Process.flag(:trap_exit, true)
+
+    parent = self()
+    on_event = fn event -> send(parent, {:event, event}) end
+
+    assert {:error, %AgentCall.Error{kind: :tool, message: message}} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               request([TestTools.Kill, TestTools.Echo]),
+               run_id: "run_task_exit",
+               max_concurrency: 2,
+               on_event: on_event
+             )
+
+    assert message =~ "tool task exited: :killed"
+
+    # The completed call is reported, but the run is still an error: the dead
+    # call has no result and the finished event does not claim success.
+    assert_received {:event,
+                     %AgentCall.Event{
+                       type: :tool_result,
+                       data: %{call: %ToolCall{id: "call_2"}}
+                     }}
+
+    refute_received {:event,
+                     %AgentCall.Event{
+                       type: :tool_result,
+                       data: %{call: %ToolCall{id: "call_1"}}
+                     }}
+
+    assert_received {:event,
+                     %AgentCall.Event{
+                       type: :finished,
+                       data: %{status: :error, error: %AgentCall.Error{kind: :tool}}
+                     }}
+
+    messages = telemetry_messages()
+
+    assert [{_measurements, echo_stop}] = spans(messages, :tool, :stop)
+    assert echo_stop.tool == "echo"
+    assert echo_stop.outcome == :ok
+
+    starts = spans(messages, :tool, :start)
+
+    assert Enum.sort(for {_measurements, metadata} <- starts, do: metadata.tool) == [
+             "echo",
+             "kill"
+           ]
+
+    assert [{_measurements, killed_start}] =
+             Enum.filter(starts, fn {_measurements, metadata} -> metadata.tool == "kill" end)
+
+    assert killed_start.run_id == "run_task_exit"
+
+    refute Enum.any?(spans(messages, :tool, :stop), fn {_measurements, metadata} ->
+             metadata.telemetry_span_context == killed_start.telemetry_span_context
+           end)
   end
 
   @doc false

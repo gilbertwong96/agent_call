@@ -8,47 +8,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `AgentCall.Input`: the input-pause payload (`source`, `target`, `call`,
-  `spec`, `prompt`, `inserted_at`) and the `use AgentCall.Input` marker. Every
-  tool a marked module declares is an input tool: its schema still reaches the
-  model through `ToolCall.describe/2`, but inside `AgentCall` the function is
-  never invoked and a call pauses with the assembled call and its spec.
-- `resume/3` takes exactly one of `approval:` or `input:` (`{:answer, term}` or
-  `{:cancel, term}`), matching `Pending.kind`. A tool-target answer is that
-  call's rendered result and the rest of the turn runs; a cancel is an
-  `is_error` result. A turn-target answer is one user message and the same model
-  turn continues; a cancel returns `{:exhausted, _}` with
-  `halt_reason: {:input, reason}` and sends no request.
-- `Pending.kind` (`:approval | :input`), `Pending.input`, and `approval`
-  nilable. Both pause kinds serialize with `:erlang.term_to_binary/1`, carry
-  the results, remaining calls, counters and `last_usage`, and can pause again
-  after a resume.
-- `prompt:`: a one-arity caller policy at `:turn` and `{:tool, call}`
-  boundaries. It returns `:cont` or `{:ask, payload}`; an ask pauses as an
-  input pause with `source: :policy`. It runs again after a resume and must
-  inspect the transcript or results. A raise, throw, exit or malformed return is
-  a `:configuration` error.
-- `:input_required` in the event union; `:run_started` reports `prompt?:` and
-  `input_tools:`. Approval and input both finish as `:pending`, discriminated by
-  `Pending.kind`.
-- A marked input tool's call is checked before the `prompt:` policy, and the
-  tool-phase policy before approval; an `arguments_error` still becomes an
-  `is_error` result instead of a pause.
-
-### Changed
-
-- `Pending` is not compatible with 0.1: `kind` and `input` are new and
-  `approval` is nilable. The four outcomes and the approval flow are unchanged;
-  a consumer of the event union needs a catch-all for `:input_required`, and a
-  `halt_reason` consumer needs `{:input, term}`.
-- No new runtime dependency, process, store or application config. The library
-  does not validate an input answer against a JSON schema; the caller's UI owns
-  that.
-
-## 0.1.0 - 2026-11-25
-
-### Added
-
 - `AgentCall.run/3`: one call runs the tool loop over `llm_call`.
   `request.tools` is the only tool list, and each call it produces goes through
   `ToolCall.run/4`.
@@ -56,23 +15,63 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `{:pending, Pending.t()}` and `{:error, Error.t()}`. `{:ok, _}` means the model
   asked for no more tools; a `:max_tokens` finish stays visible in
   `Result.stop_reason` instead of being flattened into success.
-- `AgentCall.resume/3`: finishes a turn paused on approval by re-dispatching the
-  paused call with the decision, running the rest of the turn in call order, and
-  sending one user turn of results. A denial is an `is_error` result the model
-  reads.
-- `AgentCall.Pending`: serializable pause data carrying the request, the
-  `ToolCall.Approval.Request`, the transcript, the results so far, the remaining
-  calls and the counters. It survives `:erlang.term_to_binary/1` and resumes
-  with its counters and last usage.
+- `AgentCall.resume/3`: continues a paused turn. It takes exactly one of
+  `approval:` (`:granted | :denied`) or `input:` (`{:answer, term}` or
+  `{:cancel, term}`), matching `Pending.kind`.
+- `AgentCall.Pending`: serializable pause data carrying the request, the pause
+  payload, the transcript, positional `results` slots, the remaining calls and
+  the counters. `kind` is `:approval | :input`; `approval` and `input` are
+  mutually exclusive. `results` has one `%LlmCall.ToolResult{}` or `nil` per
+  assistant tool call, in call order, and `remaining` is the calls with a `nil`
+  slot. It survives `:erlang.term_to_binary/1` and resumes with its counters and
+  last usage.
+- `AgentCall.Input` and `use AgentCall.Input`: the input-pause payload and the
+  marker for model-initiated input tools. Every tool a marked module declares is
+  an input tool: its schema reaches the model through `ToolCall.describe/2`, but
+  inside `AgentCall` the function is never invoked and a call pauses with the
+  assembled call and its spec.
+- `prompt:`: a one-arity caller policy at `:turn` and `{:tool, call}` boundaries.
+  It returns `:cont` or `{:ask, payload}`; an ask pauses as an input pause with
+  `source: :policy`. It runs again after a resume and must inspect the transcript
+  or results. A raise, throw, exit or malformed return is a `:configuration`
+  error.
+- `:input_required` in the event union; `:run_started` reports `prompt?:` and
+  `input_tools:`. Approval and input both finish as `:pending`, discriminated by
+  `Pending.kind`.
+- A marked input tool's call is checked before the `prompt:` policy, and the
+  tool-phase policy before approval; an `arguments_error` still becomes an
+  `is_error` result instead of a pause.
 - `max_steps:`: budget guards at turn entry and before dispatch. A turn at the
   budget still receives its answer; its tools do not run, and `{:exhausted, _}`
   reports `halt_reason: :budget`.
+- `cancel_when:`: a caller policy checked at `:turn` (after the budget/context
+  check, before the request) and `:tools` (after the response, before any call).
+  A cancel is terminal: `{:exhausted, result}` with
+  `halt_reason: {:cancelled, reason}`, no request at `:turn` and no tool at
+  `:tools`. A `:tools` cancel wins over an equally due budget stop. The policy
+  is re-supplied on resume and is not checked before the paused batch a resume
+  re-dispatches.
+- `max_concurrency:`: opt-in parallel tool execution in ordered waves of at most
+  that many calls. Results keep their call-order slots; a pause stops later
+  waves and preserves results completed after an earlier pause; the final user
+  turn filters the `nil` slots and keeps call order. `1` is the default and
+  keeps the serial contract. A parallel pause must re-supply the option on
+  resume.
+- `run_id:`: a non-empty correlation id, generated when omitted, on `Result`,
+  `Pending` and every `Event`. `resume/3` keeps the pending id; an empty supplied
+  id is a `:configuration` error, and a hand-built `Pending` with a nil id is
+  normalized on resume.
+- `:telemetry` spans for runs, turns, tool calls and streamed turns:
+  `[:agent_call, :run | :turn | :tool | :stream, :start | :stop | :exception]`,
+  with `run_id` metadata and no messages, arguments, results, headers or
+  credentials. A tool stop reports `outcome: :ok | :error | :pending`; an
+  `is_error` tool result is `:error`. A raising handler cannot change a run.
 - `context:`: a caller policy before every request that may pass the transcript
   through, replace it with a compacted one, or stop the run. A stop returns
   `{:exhausted, _}` with `halt_reason: {:context, reason}`; the library owns no
   tokenizer, model window, trimming or summary.
-- `on_event:`: observe-only events for run, context, step, tool, approval and
-  delta boundaries. `:run_started` is first and `:finished` is last, and an
+- `on_event:`: observe-only events for run, context, step, tool, approval, input
+  and delta boundaries. `:run_started` is first and `:finished` is last, and an
   observer that raises cannot change the outcome.
 - `stream: true`: each turn is read through `LlmCall.stream/3` and assembled
   internally — text, thinking with the signature that follows its block,
@@ -83,5 +82,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thinking instead of at their provider position.
 - `tool_opts:`, `max_result_bytes:` and `format_result:` for dispatch and result
   rendering, plus `codec:` and `headers:` forwarded to `llm_call`.
-- `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`, `AgentCall.Event`
-  and `AgentCall.Context` as the public data surface.
+- Public data and types: `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`,
+  `AgentCall.Event`, `AgentCall.Context`, `AgentCall.Cancel` and
+  `AgentCall.Input`.
+
+### Notes
+
+- This is the first release; there is no earlier published `Pending` to remain
+  compatible with.
+- One new runtime dependency: `:telemetry ~> 1.0` (it was already transitive
+  through the transport). No process, store or application config. The library
+  does not validate an input answer against a JSON schema; the caller's UI owns
+  that.
+- The package version is `0.1.0`; the P0 runtime controls are part of this first
+  release. No later package version package is published or implied.

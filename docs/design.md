@@ -154,14 +154,13 @@ conversation is routed.
   caller, as in `llm_call`.
 - Control through the observer. `on_event:` is read-only: it cannot halt, skip
   or alter a call, and a callback error cannot change the run. Stopping a run
-  early is the `context:` policy's decision, not an observer return value.
+  early is the `context:` or `cancel_when:` policy's decision, not an observer
+  return value.
 - Built-in context management: token counting, model-window lookup, trimming,
   summarization, or a default compaction policy. The `context:` seam is the
   library's whole contribution; the caller implements the policy.
 - A durable event log or trace. The library emits events; recording them is the
   caller's job.
-- Parallel tool execution. 0.1 runs calls serially; `max_concurrency:` is the
-  0.2 opt-in.
 - A public step machine. `run/3` is the only execution surface; approval is
   expressed as data, not as an insertion point.
 - Tool schema authoring. `tool_call` derives schemas from `@spec`/`@doc`;
@@ -249,12 +248,12 @@ implementation, so the step API cannot rot. Cost: two public APIs to specify and
 defend.
 
 **Chosen: A1.** The escape hatches that actually matter are expressible as data
-rather than as an extra API. Pending approval was the first; 0.2 adds user input
+rather than as an extra API. Pending approval was the first; the first release also includes user input
 as a second `Pending.kind`, also a serializable struct plus `resume/3`. Both fit
 A1: a pause is data, not a step machine. A3 was rejected as scope the project did
 not want; A2 as a library with no reason to exist. A pause that needs to inspect
 a running computation between steps — not just carry a value — would be the
-signal to reopen a step API; the 0.1 input pause does not.
+signal to reopen a step API; the input pause does not.
 
 ### Observation
 
@@ -330,13 +329,14 @@ reason plus provider-specific error detection.
 1. **Loop** — sends a turn, reads tool calls, enforces the budget, builds the
    transcript, counts usage.
 2. **Dispatch** — derives `name -> %AgentCall.Dispatch.Tool{}` (runner, spec,
-   input marker) from `request.tools`, runs calls serially through
-   `ToolCall.run/4`, renders results.
+   input marker) from `request.tools`, runs calls in ordered waves (serially by
+   default) through `ToolCall.run/4`, renders results.
 3. **Stream fold** — when enabled, folds events into the same response content
    the non-streaming path decodes.
 4. **Observer** — emits `%AgentCall.Event{}` at step, token, tool and approval
    boundaries; the caller's function runs in the same process and its return is
-   ignored.
+   ignored. A separate `:telemetry` span layer reports shape and correlation to
+   process-global handlers, never payloads.
 5. **Context policy** — a caller function called before every request; it may
    replace the messages or stop the run, and the transcript follows what it
    returns.
@@ -371,6 +371,9 @@ tools the model may call are the tools this loop can run. There is no second
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `max_steps:` | `8` | Model turns allowed. Must be a positive integer. |
+| `max_concurrency:` | `1` | Maximum number of a turn's tool calls run at once; a positive integer. Calls run in ordered waves of at most this size: a later wave waits for the previous one, and a pause stops later waves. See §23.2. |
+| `cancel_when:` | `nil` | `(AgentCall.Cancel.info() -> :cont \| {:cancel, term()})`, a caller policy checked at the safe boundaries; see §23.1. |
+| `run_id:` | generated | Non-empty string identifying the run on `Result`, `Pending`, `Event` and telemetry; `nil` generates one. `resume/3` keeps the `Pending`'s id. |
 | `stream:` | `false` | Run each turn over `LlmCall.stream/3` and assemble internally. |
 | `tool_opts:` | `[]` | Passed to `ToolCall.run/4`: `timeout:`, `audit:`, `task_supervisor:`, `validate_result:`, `context:`, `approval:`. |
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
@@ -382,11 +385,13 @@ tools the model may call are the tools this loop can run. There is no second
 
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
 reject it as a `:validation` error attributed to the provider, which reads as the
-wrong thing. `max_steps:` must be a positive integer, `max_result_bytes:` a
-non-negative one, `format_result:` a 1-arity function, `on_event:` a 1-arity
-function or `nil`, and `stream:` a boolean; anything else is a `:configuration`
-error. `context:` must be a 2-arity function or `nil`; `prompt:` must be a
-1-arity function or `nil`. `timeout:` is not a call option — it is
+wrong thing. `max_steps:` and `max_concurrency:` must be positive integers,
+`max_result_bytes:` a non-negative one, `format_result:` a 1-arity function,
+`on_event:` a 1-arity function or `nil`, `cancel_when:` a 1-arity function or
+`nil`, `run_id:` a non-empty string or `nil`, and `stream:` a boolean; anything
+else is a `:configuration` error. `context:` must be a 2-arity function or
+`nil`; `prompt:` must be a 1-arity function or `nil`. `timeout:` is not a call
+option — it is
 `%LlmCall.Client{timeout:}` for reads and
 `http_opts: [request_timeout: …]` for the request.
 
@@ -403,27 +408,32 @@ without printable limits — a truncated map is a different bug than a large one
 ### 9.2 `Result`
 
 ```elixir
-defstruct [:response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :halt_reason]
+defstruct [:run_id, :response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :halt_reason]
 
 @type t :: %__MODULE__{
+        run_id: String.t(),
         response: LlmCall.Response.t() | nil,
         transcript: [LlmCall.Message.t()],
         usage: LlmCall.Usage.t() | nil,
         steps: non_neg_integer(),
         tool_calls: non_neg_integer(),
         stop_reason: LlmCall.stop_reason() | nil,
-        halt_reason: nil | :budget | {:context, term()} | {:input, term()}
+        halt_reason:
+          nil | :budget | {:context, term()} | {:input, term()} | {:cancelled, term()}
       }
 ```
 
-`Result` carries the final `%LlmCall.Response{}`, the `transcript` the model was
-last given, summed `usage`, `steps` taken (model turns), how many tool results
-the loop produced (`tool_calls`), `stop_reason`, which is the final response's own
-`LlmCall.stop_reason()` (`:end_turn | :max_tokens | :content_filter | :error | …`)
-rather than a value of our own, and `halt_reason`, which is `nil` for a normal
-finish, `:budget` when the step budget stopped dispatch, `{:context, reason}`
-when the context policy stopped the run, and `{:input, reason}` when a turn-phase
-input prompt was cancelled.
+`Result` carries the run's `run_id`, the final `%LlmCall.Response{}`, the
+`transcript` the model was last given, summed `usage`, `steps` taken (model
+turns), how many tool results the loop produced (`tool_calls`), `stop_reason`,
+which is the final response's own `LlmCall.stop_reason()` (`:end_turn |
+:max_tokens | :content_filter | :error | …`) rather than a value of our own, and
+`halt_reason`, which is `nil` for a normal finish, `:budget` when the step budget
+stopped dispatch, `{:context, reason}` when the context policy stopped the run,
+`{:input, reason}` when a turn-phase input prompt was cancelled, and
+`{:cancelled, reason}` when the `cancel_when:` policy stopped the run. A
+`tool_calls` count includes every non-`nil` result slot, including results a
+parallel batch kept after an earlier call paused.
 
 `response` and `stop_reason` are `nil` when there is no response to report: a
 context policy stopped before the first request, a resumed run had no new model
@@ -446,15 +456,16 @@ decide whether to raise the budget. `halt_reason` says why the loop stopped.
 ### 9.3 `Pending`
 
 ```elixir
-defstruct [:kind, :request, :approval, :input, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
+defstruct [:kind, :request, :approval, :input, :run_id, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
 
 @type t :: %__MODULE__{
         kind: :approval | :input,
         request: LlmCall.Request.t(),
         approval: ToolCall.Approval.Request.t() | nil,
         input: AgentCall.Input.t() | nil,
+        run_id: String.t(),
         transcript: [LlmCall.Message.t()],
-        results: [LlmCall.ToolResult.t()],
+        results: [LlmCall.ToolResult.t() | nil],
         remaining: [LlmCall.ToolCall.t()],
         steps: non_neg_integer(),
         tool_calls: non_neg_integer(),
@@ -463,21 +474,29 @@ defstruct [:kind, :request, :approval, :input, :transcript, :results, :remaining
       }
 ```
 
-`kind` is `:approval` for an approval pause and `:input` for the 0.1 input pause;
-the irrelevant payload is `nil`. The rest of the struct keeps the §9.3 meaning.
-`AgentCall.Input` and the resume rules are in §22.
+`kind` is `:approval` for an approval pause and `:input` for the input pause;
+the irrelevant payload is `nil`. `AgentCall.Input` and the resume rules are in
+§22.
 
-`Pending` carries the serializable `%ToolCall.Approval.Request{}`, the request
-being run, the transcript up to the pause (assistant turn included), the results
-already produced in this turn, the calls still to dispatch — the paused one first
-— and the counters so a resumed run reports totals once. `usage` is the
-accumulated total; `last_usage` is the paused turn's own usage, kept so the
-context policy sees the last prompt size after a resume. `request` is required,
-not optional: `resume/3` receives no request, and needs it to rebuild the
-dispatch map and continue the conversation. `request.messages` is the request as
-the turn began; a context policy may already have compacted the transcript, and
-`resume/3` overrides `request.messages` with `Pending.transcript` when it
-continues, so those original messages are not sent again after a policy has run.
+`results` is positional: one slot per assistant tool call, in call order, holding
+the call's `%LlmCall.ToolResult{}` or `nil` when the call paused or was never
+started. `remaining` is exactly the calls with a `nil` slot, in call order, the
+paused one first; its length equals the `nil` count. A completed call has its
+result at its own index, so a parallel batch keeps results for calls that
+finished after an earlier pause. `tool_calls` counts the non-`nil` slots.
+
+`Pending` also carries the serializable `%ToolCall.Approval.Request{}`, the
+request being run, the transcript up to the pause (assistant turn included), and
+the counters so a resumed run reports totals once. `usage` is the accumulated
+total; `last_usage` is the paused turn's own usage, kept so the context policy
+sees the last prompt size after a resume. `run_id` is the id of the run that
+paused; `resume/3` keeps it, so the resumed result and events correlate with the
+original run. `request` is required, not optional: `resume/3` receives no
+request, and needs it to rebuild the dispatch map and continue the conversation.
+`request.messages` is the request as the turn began; a context policy may
+already have compacted the transcript, and `resume/3` overrides
+`request.messages` with `Pending.transcript` when it continues, so those
+original messages are not sent again after a policy has run.
 
 ### 9.4 `Error`
 
@@ -490,7 +509,8 @@ defstruct [:kind, :message, :cause]
 One error type at the boundary:
 
 - `:configuration` — the caller's inputs cannot be run (unknown option, duplicate
-  tool name, a `Pending` that no longer matches its approval).
+  tool name, a `Pending` whose approval/input no longer matches the head call or
+  whose positional results do not describe the assistant calls and `remaining`).
 - `:llm` — `llm_call` refused or failed the call; `cause` holds the
   `%LlmCall.Error{}`, so retryability is `cause.retryable?`.
 - `:tool` — the dispatcher itself is broken (a `tool_opts:` value
@@ -501,21 +521,38 @@ One error type at the boundary:
 
 `resume(client, pending, opts)` takes exactly one of `approval:`
 (`:granted | :denied`) or `input:` (`{:answer, term} | {:cancel, term}`),
-matching `pending.kind`, plus whichever of `max_steps:`, `stream:`, `tool_opts:`,
-`max_result_bytes:`, `format_result:`, `on_event:`, `context:`, `prompt:`,
-`codec:` and `headers:` the continued run needs. A missing, duplicated or
-wrong-kind decision is a `:configuration` error before anything runs.
+matching `pending.kind`, plus whichever of `max_steps:`, `max_concurrency:`,
+`cancel_when:`, `stream:`, `tool_opts:`, `max_result_bytes:`, `format_result:`,
+`on_event:`, `context:`, `prompt:`, `codec:` and `headers:` the continued run
+needs. A missing, duplicated or wrong-kind decision is a `:configuration` error
+before anything runs.
 
-`context:` and `prompt:` are re-supplied, not stored in `Pending`: both are code,
-and the resumed run is a new call. `context:` runs before the next request, not
-before the re-dispatched head call; `pending.transcript` is the context at the
-pause, already compacted if the policy compacted it.
+`context:`, `prompt:`, `cancel_when:` and `max_concurrency:` are re-supplied, not
+stored in `Pending`: they are code or batch policy, and the resumed run is a new
+call. `context:` runs before the next request, not before the re-dispatched head
+call; `pending.transcript` is the context at the pause, already compacted if the
+policy compacted it.
+
+`max_concurrency:` is a wave size for the re-dispatched batch: calls run in
+ordered waves of at most that many, a later wave waits for the previous one, and
+a pause stops later waves. A parallel pause resumed without it runs serially,
+because the default is `1`. With a value greater than `1`, a tool-phase
+`prompt:` and `format_result:` run in worker tasks, so a policy or renderer that
+relies on process-local state is the caller's responsibility; `on_event:` stays
+in the loop's process.
 
 It re-dispatches the head of `pending.remaining` with the approval decision, then
-runs the rest of `remaining` in order and sends **one** user turn of results in
-call order. A denial becomes a normal `is_error` result — the model asked, was
-refused, and is told. Re-dispatch is safe because the pause happened before
-invocation; the paused call never ran.
+runs the rest of `remaining` in call order (in waves when `max_concurrency:` is
+greater than `1`) and sends **one** user turn of results in call order. A denial
+becomes a normal `is_error` result — the model asked, was refused, and is told.
+Re-dispatch is safe because the pause happened before invocation; the paused call
+never ran.
+
+The re-dispatched paused batch runs under the explicit approval/input decision
+and is **not** checked again by `cancel_when:`. The policy is checked at each new
+turn entry and before a new tool batch; a resumed run that re-pauses checks again
+only when it starts one of those. A `:tools` cancel runs before the budget guard
+for that turn, so it wins when both are due.
 
 For `kind: :input`, §22.5 defines the continuation: a tool-target answer is a
 `ToolResult` in the same user turn; a turn-target answer is a user message and
@@ -532,16 +569,21 @@ before a model turn, not in the middle of a paused tool target.
 A resumed run can pause again on a later call in the same turn: it returns a new
 `Pending` with the updated `results`, `remaining` and counters.
 
-Before any call runs, `resume/3` checks that `pending.approval` still describes
-the head call: `approval.tool` must equal the call's name and `approval.args` must
-equal its parsed arguments. The approval request stores no `call_id`, so that is
-the strongest check the data allows. A mismatch is a `:configuration` error, not
-a best-effort dispatch.
+Before any call runs, `resume/3` checks that the pause still describes the head
+call: for an approval pause, `approval.tool` and `approval.args` must match the
+head's name and parsed arguments (the approval request stores no `call_id`, so
+that is the strongest check the data allows); for a tool-target input pause,
+`input.call`'s id, name and arguments must match. It also
+checks that `pending.results` is a list with one slot per assistant tool call and
+a `nil` count equal to the length of `pending.remaining`, and that
+`pending.run_id` is a non-empty string or `nil`; a nil id is replaced with a
+generated one on resume. Any mismatch is a `:configuration` error, not a
+best-effort dispatch or a `MatchError`.
 
 ### 9.6 Events
 
 ```elixir
-defstruct [:type, :step, :data]
+defstruct [:type, :step, :run_id, :data]
 
 @type type ::
         :run_started
@@ -556,7 +598,12 @@ defstruct [:type, :step, :data]
         | :input_required
         | :finished
 
-@type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
+@type t :: %__MODULE__{
+        type: type(),
+        step: pos_integer() | nil,
+        run_id: String.t(),
+        data: map()
+      }
 ```
 
 `on_event:` is an observe-only 1-arity function. It runs synchronously in the
@@ -572,7 +619,7 @@ or a job and lets the observer hand events to the UI process.
 
 | Event | When | Payload |
 | --- | --- | --- |
-| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, tools: [String.t()], context?: boolean, prompt?: boolean, input_tools: [String.t()]}` |
+| `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, max_concurrency: pos_integer, tools: [String.t()], context?: boolean, prompt?: boolean, cancel?: boolean, input_tools: [String.t()]}` |
 | `:context_updated` | when the policy returns a different message list | `%{before: non_neg_integer, after: non_neg_integer}` |
 | `:step_started` | before each model request | `%{}`; the step is on the event |
 | `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
@@ -582,12 +629,16 @@ or a job and lets the observer hand events to the UI process.
 | `:step_finished` | after the response is complete, before dispatch | `%{response: LlmCall.Response.t()}` |
 | `:approval_required` | when a call pauses | `%{pending: AgentCall.Pending.t()}` |
 | `:input_required` | when an input pause is built | `%{pending: AgentCall.Pending.t()}` |
-| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()} \| {:input, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
+| `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()} \| {:input, term()} \| {:cancelled, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
 
 Guarantees:
 
 - `:run_started` is first and `:finished` is last, exactly once. `status` mirrors
   the outcome union, so a UI renders the same four endings the caller receives.
+- Every event carries `run_id`, the id of the run that emitted it; a resumed run
+  keeps the `Pending`'s id. `run_id` is the `Event` field, not duplicated in any
+  `data` map. `max_concurrency:`, `cancel?:` and the other shape keys of the
+  `:run_started` payload are keys of `data`.
 - Validation happens before `:run_started`: a run rejected for options, a bad
   tool map or a bad `Pending` emits no events.
 - `:step_started` precedes the request for that step; `:step_finished` follows
@@ -602,8 +653,8 @@ Guarantees:
   When it returns a different message list, `:context_updated` is emitted first;
   when it returns `{:stop, reason}`, no `:step_started` follows and
   `:finished(:exhausted, halt_reason: {:context, reason})` ends the run.
-  `halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}` on
-  `:exhausted`, and `nil` on the other endings.
+  `halt_reason` is `:budget`, `{:context, reason}`, `{:input, reason}` or
+  `{:cancelled, reason}` on `:exhausted`, and `nil` on the other endings.
 - Approval and input are both `:pending`; `Pending.kind` and `Input.source`
   discriminate. `:input_required` precedes `:finished(:pending)`, and a
   turn-phase cancel ends with `:finished(:exhausted, halt_reason: {:input,
@@ -613,6 +664,14 @@ Guarantees:
   `resume/3` announces the same head call again before producing the result. A UI
   that keeps both the transcript and the live events dedupes by `call_id`, not by
   event count.
+- A cancellation emits no request at `:turn` and no tool event at `:tools`; it
+  ends with `:finished(:exhausted, halt_reason: {:cancelled, reason})`. A
+  `:tools` cancel is checked before the budget guard, so it wins when both are
+  due. The resume contract is §9.5 and §23.1.
+- A parallel batch announces every call in a wave before its tasks start, emits
+  a result for each completed call in call order, and follows the wave with its
+  first pause. The `tool_calls` count in `:finished` counts completed results,
+  including ones a pause kept in a later slot.
 - Arguments that failed to parse, a name with no runner, a tool error and a
   raised tool all get the same start/result pair; the failure is in
   `result.is_error`, exactly as the model sees it.
@@ -628,7 +687,9 @@ Guarantees:
 
 `resume/3` emits `:run_started` with `resumed?: true` and continues step
 numbering from `pending.steps`; the resumed head call keeps the step it was
-announced under before the pause.
+announced under before the pause. `cancel?` reports the re-supplied
+`cancel_when:` policy, and `max_concurrency:` reports the re-supplied batch size,
+defaulting to `1`.
 
 ### 9.7 Context policy
 
@@ -717,28 +778,53 @@ turn(step, messages, counters, tools, opts, request):
       {:exhausted, result(transcript: messages, halt_reason: {:context, reason})}
 
     {:cont, messages} ->
-      response  = complete(client, %{request | messages: messages}, opts)
-      assistant = %Message{role: :assistant, content: response.content}
-      calls     = LlmCall.Response.tool_calls(response)
+      case cancel(:turn, step, messages, nil) do
+        {:cancel, reason} ->
+          {:exhausted, result(transcript: messages, halt_reason: {:cancelled, reason})}
 
-      []    -> {:ok, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)}
-      calls ->
-          if step == max_steps,
-            do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason, halt_reason: :budget)},
-            else: dispatch(step, messages, assistant, calls, tools, opts, counters, request)
+        :cont ->
+          response  = complete(client, %{request | messages: messages}, opts)
+          assistant = %Message{role: :assistant, content: response.content}
+          calls     = LlmCall.Response.tool_calls(response)
+
+          []    -> {:ok, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason)}
+          calls ->
+              if step == max_steps,
+                do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason, halt_reason: :budget)},
+                else: dispatch(step, messages, assistant, response, calls, tools, opts, counters, request)
+      end
   end
 
-dispatch(step, messages, assistant, calls, tools, opts, counters, request):
-  case run_serial(calls, tools, opts) do
-    {:ok, results} ->
-      turn(step + 1,
-           messages ++ [assistant, %Message{role: :user, content: results}],
-           count(counters, results), tools, opts, request)
+dispatch(step, messages, assistant, response, calls, tools, opts, counters, request):
+  # The cancel check is before the budget guard: a turn that is both at the
+  # budget and cancelled reports the cancellation, and runs no call.
+  case cancel(:tools, step, messages ++ [assistant], calls) do
+    {:cancel, reason} ->
+      {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason, halt_reason: {:cancelled, reason})}
 
-    {:pending, approval, results, remaining} ->
-      {:pending, %Pending{approval: approval,
+    :cont ->
+      if step == max_steps,
+        do: {:exhausted, result(transcript: messages ++ [assistant], stop_reason: response.stop_reason, halt_reason: :budget)},
+        else: dispatch_calls(step, messages, assistant, calls, tools, opts, counters, request)
+  end
+
+dispatch_calls(step, messages, assistant, calls, tools, opts, counters, request):
+  # `dispatch_calls` runs the admitted batch; `run_calls/3` is the dispatch
+  # primitive that runs calls in ordered waves of at most `max_concurrency:`.
+  # Serial `1` stops at the first pause; a larger value keeps the results of
+  # calls completed after an earlier pause and stops later waves at a pause.
+  case run_calls(calls, tools, opts) do
+    {:ok, slots} ->
+      turn(step + 1,
+           messages ++ [assistant, %Message{role: :user, content: final_results(slots)}],
+           count(counters, slots), tools, opts, request)
+
+    {:pending, pause, slots, remaining} ->
+      {:pending, %Pending{kind: kind(pause),
+                          approval: approval(pause),
+                          input: input(pause),
                           transcript: messages ++ [assistant],
-                          results: results,
+                          results: slots,
                           remaining: remaining}}
   end
 ```
@@ -746,7 +832,7 @@ dispatch(step, messages, assistant, calls, tools, opts, counters, request):
 `fit/2` is the caller's `context:` policy, or a pass-through when none is
 configured.
 
-Four rules the pseudocode pins, each of which a naive loop gets wrong:
+Six rules the pseudocode pins, each of which a naive loop gets wrong:
 
 1. **The guard is at entry and before dispatch.** Only checking it on the
    no-calls branch lets a model call tools forever.
@@ -758,22 +844,36 @@ Four rules the pseudocode pins, each of which a naive loop gets wrong:
    `{:cont, messages}` replaces the transcript; `{:stop, reason}` is an
    `:exhausted` run with `halt_reason: {:context, reason}`, never `:ok` and never
    an `:llm` error. Nothing else in the loop drops a message.
+5. **Cancellation is checked at two safe boundaries.** `:turn` is after the
+   budget/context check and before the turn prompt and request; `:tools` is
+   after the response and before any call starts, and before the budget guard.
+   No request or tool runs on a cancel, and the result carries
+   `halt_reason: {:cancelled, reason}`. A resumed paused batch is not checked
+   again; see §9.5.
+6. **Tool results are positional slots.** `run_calls` returns one slot per call,
+   `nil` for a paused or unstarted call. A completed turn filters the nils into
+   the one user turn in call order; a pause returns the slots and the calls still
+   to dispatch.
 
 Two shapes matter and are not interchangeable: the assistant turn carries the
 response's content verbatim (including `ToolCall` parts), and the tool results go
 into a **user** turn. That is `llm_call`'s canonical form; the four bundled codecs
 each translate it into their own wire shape, and they accept it back.
 
-`run_serial/3` runs calls in order and stops at the first `{:pending, _}`. A
-paused call cannot be skipped: the model asked for it and no result exists yet.
-`llm_call`'s pairing check validates result → call and leaves a call with no
-result alone, so a turn sent with three calls and one result encodes cleanly here
-and is rejected by the provider. That is the bug the `results`/`remaining` split
-exists to prevent: `resume/3` re-dispatches the head of `remaining` with the
-approval decision, continues the rest in order, then sends one user turn of
-results in call order.
+`run_calls/3` runs calls in ordered waves of at most `max_concurrency:` and
+stops at the first `{:pending, _}`. With `max_concurrency: 1` that is the serial
+walk: the paused call is the head of `remaining` and every later call has a
+`nil` slot. With a larger value, results completed after an earlier pause keep
+their slots and a pause stops every later wave because those calls never
+started. A paused call cannot be skipped: the model asked for it and no result
+exists yet. `llm_call`'s pairing check validates result → call and leaves a call
+with no result alone, so a turn sent with three calls and one result encodes
+cleanly here and is rejected by the provider. That is the bug the
+`results`/`remaining` split exists to prevent: `resume/3` re-dispatches the
+`nil` slots with the approval/input decisions, continues the rest, then sends
+one user turn of results in call order.
 
-The 0.1 input surface adds call sites without changing this turn shape: a
+The input surface adds call sites without changing this turn shape: a
 turn-phase `prompt:` runs after the context policy and before `:step_started`; a
 tool-phase `prompt:` or a marked input tool runs before `ToolCall.run/4`. §22.6
 is the ordering. The pseudocode above is the 0.1 subset; an input answer is a
@@ -815,15 +915,21 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | Tool returns `{:ok, value}` | `ToolResult` with `format_result(value)`, capped at `max_result_bytes:`. |
 | Rendered result is empty or whitespace-only | Substitute `"(no output)"`. Anthropic rejects a `tool_result` whose text block is empty *or* whitespace-only, so passing an empty string through would fail one codec and pass three. |
 | Tool returns `{:error, reason}` | `ToolResult` with `is_error: true` and `inspect(reason)`; the turn continues. |
-| Tool returns `{:pending, req}` | Stop. Return `{:pending, %Pending{}}` with `results` and `remaining`; `resume/3` continues. |
+| Tool returns `{:pending, req}` | Stop. Return `{:pending, %Pending{}}` with positional `results` slots and `remaining`; a parallel batch keeps results completed after an earlier pause. `resume/3` continues. |
+| `cancel_when:` returns `{:cancel, reason}` at `:turn` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; no request and no tool. `response`/`stop_reason` are nil before the first turn and the last turn's after one. |
+| `cancel_when:` returns `{:cancel, reason}` at `:tools` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; the assistant turn is in the transcript and no call runs. The check is before the budget guard, so a cancel wins over an equally due `:budget` stop. |
+| `cancel_when:` raises, throws, exits or returns a bad shape | `{:error, %Error{kind: :configuration}}`; no crash and no request/tool at that boundary. |
+| A tool-target pause resumes with a `Pending` whose `results` slots, `remaining` or `run_id` are malformed | `:configuration` error before any call runs. A nil `run_id` is normalized to a generated id. |
+| A parallel tool task exits abnormally | The started span may have no stop; the run records the exit as `{:error, %Error{kind: :tool}}` and does not fabricate a result. |
+| A telemetry handler raises | `:telemetry` catches it; the run's outcome and events are unchanged. |
 | Tool raises or exits | Rescued (or caught on exit), recorded as an `is_error` result naming the exception. A loop that dies on one bad tool is not worth its API. |
 | The model calls a name no declared module provides | `is_error` result naming the name and the names that exist. The model hallucinated a tool; the loop tells it so. |
 | A declared `%LlmCall.ToolSpec{}` has no runner | `is_error` result naming the tool and the missing runner. |
 | `tool_opts:` is not a keyword list | `{:error, %Error{kind: :configuration}}` at the option layer; it is a caller input, not a tool result. |
 | A `tool_opts:` value `ToolCall.run/4` rejects, a renderer raises, throws or exits, or `resolve` itself raises | `{:error, %Error{kind: :tool}}`. The dispatcher is broken, not the tool. |
-| `resume/3` given a `Pending` whose head call no longer matches its approval | `:configuration` error before any call runs. |
+| `resume/3` given a `Pending` whose head call no longer matches its approval/input, or whose positional results do not describe the paused turn | `:configuration` error before any call runs. |
 | `LlmCall.complete/3` returns `{:error, err}` | `{:error, %Error{kind: :llm, cause: err}}`. No retry. |
-| Streaming raises `LlmCall.HTTP.Error` | Rescued and mapped to `{:error, %Error{kind: :llm, cause: err}}`; stream mode and complete mode report the same outcome type. |
+| Streaming raises `LlmCall.HTTP.Error` | Rescued and mapped to `{:error, %Error{kind: :llm, cause: err}}`; stream mode and complete mode report the same outcome type. The stream telemetry span emits `:exception` and no `:stop`. |
 | `max_steps` reached with calls pending | `{:exhausted, _}` with `halt_reason: :budget`; the calls do not run. The caller's budget is not a normal finish. |
 | Rendered result exceeds the cap | Truncate and say so in the content — the marker is part of the text the model sees. |
 
@@ -894,8 +1000,9 @@ usage has `usage: nil`, not a zeroed struct.
 
 `lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
 `lib/agent_call/result.ex`, `pending.ex`, `error.ex`, `event.ex` and `input.ex`
-hold the public structs; `context.ex` holds the `AgentCall.Context` policy types;
-`input.ex` also holds the `use AgentCall.Input` macro and the prompt-policy types.
+hold the public structs; `context.ex` and `cancel.ex` hold the
+`AgentCall.Context` and `AgentCall.Cancel` policy types; `input.ex` also holds
+the `use AgentCall.Input` macro and the prompt-policy types.
 The loop, the dispatch map, the result renderer and the stream accumulator are
 internal modules; their names and boundaries are the builder's, and nothing
 outside the package may depend on them.
@@ -949,7 +1056,26 @@ The suite must not need a live API. A local fixture server per codec, as
   here.
 - **A multi-call pause test:** three calls, the second needs approval — the
   resumed run sends one user turn with three results in call order, and the first
-  result is not re-executed.
+  result is not re-executed. The parallel version repeats it with the first pause
+  at index 1 and a later call in a wave.
+- **Cancellation:** a `:turn` cancel sends no request and a `:tools` cancel runs
+  no tool; response/stop_reason are nil only when no turn completed; a policy
+  error at either boundary is `:configuration`; a cancel wins over an equally
+  due budget stop; a resumed run checks `cancel_when:` at new turn entries and
+  before a new tool batch, never before the paused batch it re-dispatches.
+- **Parallel slots:** ordered results, a pause at index 0 and at index > 0,
+  later completed results kept, multiple pauses/re-pause, one user turn in call
+  order, counters/`last_usage`, input/approval/tool-prompt combinations,
+  `max_concurrency: 1` preserving serial behavior, and a dispatcher error
+  aborting without a fabricated result.
+- **`run_id`:** supplied and generated ids on `Result`/`Pending`/`Event`;
+  `resume/3` keeps the pending id and normalizes a nil one; an empty supplied id
+  is a `:configuration` error; `term_to_binary` round trip.
+- **Telemetry:** run/turn/tool/stream start/stop; tool outcomes including an
+  `is_error` result as `:error`; a failed stream's `:exception` with no stop; a
+  resumed approval/tool-input/turn-input span at the right step; durations; no
+  messages/args/results in metadata; a raising handler cannot change the
+  outcome. Handlers attach in `setup` and detach on exit.
 - **A serialization test:** `Pending` survives `:erlang.term_to_binary/1` and
   `binary_to_term/1` and resumes with the same counters.
 - **A streaming parity test:** the same provider content read through
@@ -974,15 +1100,24 @@ gate failure, by design.
   that produced it; cross-version resumption is not promised while 0.x.
 - `AgentCall.Event` is public. A new event type can appear in a minor release, so
   a consumer needs a catch-all clause; removing or renaming an event type is
-  breaking.
+  breaking. The first release adds the `run_id` field; every event carries it.
 - `AgentCall.Context` is a public type. A new `decision` variant is breaking;
   `Result.halt_reason` and the nilable `response` are additive, but a consumer
   must handle a policy stop.
 - A context policy is code, not data: it is not stored in `Pending`, so a resumed
   run must supply it again.
-- 0.2 adds `AgentCall.Input`, `Pending.kind`/`input`, `resume input:`, the
-  `prompt:` option, `:input_required`, and `halt_reason {:input, _}`. A `Pending`
-  serialized by 0.1 is not promised to resume under 0.2.
+- The first release adds `AgentCall.Input`, `Pending.kind`/`input`, `resume input:`, the
+  `prompt:` option, `:input_required`, and `halt_reason {:input, _}`. It also
+  adds cancellation (`cancel_when:`, `halt_reason {:cancelled, _}`), parallel
+  tools (`max_concurrency:`, positional `Pending.results` slots), `run_id` on
+  `Result`/`Pending`/`Event`, and `:telemetry` spans. A `Pending` is not promised
+  to resume across releases while 0.x.
+- The package version stays **0.1.0** for all of the first release. The internal
+  "P0"/"0.3 plan" is a phase name, not a version; no later package version package
+  is published or implied.
+- `:telemetry ~> 1.0` becomes a direct runtime dependency; it was already
+  transitive through the transport. Telemetry is additive and carries no
+  payloads; a handler failure cannot change a run.
 - The transcript is `llm_call`'s canonical message form. An `llm_call` breaking
   change to that form is a breaking dependency bump here.
 - An unknown option is rejected, so a new option is additive. A new outcome
@@ -1005,7 +1140,7 @@ If any of these appear, the design has drifted:
 - a second `tools:` option that can disagree with `request.tools`
 - a retry loop or a backoff policy
 - an observer callback that can change control flow; the only control callbacks
-  are the explicit `context:` and `prompt:` policies
+  are the explicit `context:`, `prompt:` and `cancel_when:` policies
 - an input pause that runs the tool; an input is a result, not an execution
 - a JSON Schema validator or a prompt UI in the library
 - a blocking callback that waits for the user inside the loop
@@ -1013,8 +1148,14 @@ If any of these appear, the design has drifted:
 - in-library token counting, window lookup, trimming or summarization
 - a transcript that drops messages without a context policy
 - events that carry client credentials, headers or provider payloads
+- telemetry metadata that carries messages, arguments, results, headers or
+  credentials, or a telemetry handler that can change a run
+- a mid-tool kill or a fabricated partial tool result
+- a completion-order result list instead of positional slots, or a parallel
+  default that changes the serial contract
 - an event history kept by the library
 - a fifth outcome variant
+- a version bump for a runtime control that is part of the first release
 
 ## 19. Decisions
 
@@ -1026,8 +1167,10 @@ Settled:
 2. **`Pending` carries the request.** `resume/3` has no request argument, and
    needs the model, params and tools to continue; this is a requirement, not a
    convenience.
-3. **Serial tool execution in 0.1.** Order is the transcript contract; parallel
-   execution is an opt-in for later.
+3. **Parallel tools are opt-in.** `max_concurrency:` defaults to `1`, so order
+   stays the transcript contract and the serial approval/input flow is unchanged.
+   A larger value runs ordered waves and accepts that a non-gated call can run
+   before a gated call's approval; strict pre-approval ordering uses `1`.
 4. **Streaming is assembled internally.** The accumulator lives here because
    `StreamAssembler` only owns tool calls; its JSON decoder comes from the
    client's config.
@@ -1056,6 +1199,20 @@ Settled:
     `AgentCall.Input`; tool targets answer with a tool result, turn targets with
     a user message; cancels are `is_error` (tool) or `:exhausted` with
     `{:input, reason}` (turn). 0.1.0.
+14. **Cancellation is safe-boundary only.** `cancel_when:` runs at `:turn` and
+    `:tools`; no mid-tool kill and no partial results. A cancel is terminal
+    (`{:exhausted, halt_reason: {:cancelled, reason}}`), a `:tools` cancel wins
+    over an equally due budget stop, and a resumed paused batch is not checked
+    again. 0.1.0.
+15. **Sparse result slots.** `Pending.results` is positional, one slot per
+    assistant call; the final user turn filters nils and keeps call order. This
+    is the only representation, serial and parallel. 0.1.0.
+16. **`run_id` and additive telemetry.** `run_id:` correlates `Result`,
+    `Pending`, `Event` and `:telemetry` metadata; telemetry carries no payloads
+    and a handler failure cannot change the run. `on_event:` remains the UI
+    surface. 0.1.0.
+17. **The first release is 0.1.0.** P0 is a phase name; no later package version
+    package is published or implied, and release stops before publishing.
 
 ## 20. Design success criteria
 
@@ -1076,7 +1233,17 @@ This design is working if:
   transcript's part order can differ.
 - A product can render a run live — step, token, tool and approval boundaries —
   without the library owning a process or a store.
-- A bug in the observer cannot change the run's outcome.
+- A bug in the observer or a telemetry handler cannot change the run's outcome.
+- A cancel at `:turn` sends no request and at `:tools` runs no tool; the
+  cancellation is honest in `halt_reason` and cannot be resumed.
+- Parallel results keep call-order slots, a pause stops later waves, and the final
+  user turn is one message in call order; `max_concurrency: 1` remains the serial
+  contract.
+- A run id is on `Result`, `Pending`, `Event` and telemetry, and a resumed run
+  keeps it; a paused batch resumed without `max_concurrency:` still works
+  serially.
+- Telemetry carries no messages, arguments, results or credentials, and the
+  package stays 0.1.0 for all of P0.
 - A caller can compact, pass through or stop a run before a request without the
   library owning a tokenizer or a model window.
 - No message is dropped without a context policy, and a policy stop is never
@@ -1117,17 +1284,17 @@ The rest is the builder's:
   pinned.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
 
-## 22. Input and prompt control surface (0.2)
+## 22. Input and prompt control surface (0.1.0)
 
-Status: 0.2 extension, approved 2026-11-25. This section extends §9.1, §9.2,
+Status: first-release extension, approved 2026-11-25. This section extends §9.1, §9.2,
 §9.3, §9.5, §9.6, §10, §12, §15, §16, §17, §18, §19, §20 and §21. Where they
-conflict, this section wins for 0.2.
+conflict, this section wins for the first release.
 
 ### 22.1 Why
 
 Approval is a binary decision about a tool the model already asked for, and the
 tool runs with the model's arguments. It cannot express "choose one of these" or
-"supply the missing value". Both are common product requirements, so 0.2 adds an
+"supply the missing value". Both are common product requirements, so the first release adds an
 input pause with two sources:
 
 - **model-initiated** through a marked input-tool module;
@@ -1167,20 +1334,31 @@ defmodule AgentCall.Input do
 end
 ```
 
-`Pending` gains two fields:
+`Pending` has the canonical §9.3 shape, discriminated by `kind`:
 
 ```elixir
-defstruct [:kind, :request, :approval, :input, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
+defstruct [:kind, :request, :approval, :input, :run_id, :transcript, :results, :remaining, :steps, :tool_calls, :usage, :last_usage]
 
-# kind: :approval | :input
-# approval: ToolCall.Approval.Request.t() | nil
-# input: AgentCall.Input.t() | nil
+@type t :: %__MODULE__{
+        kind: :approval | :input,
+        request: LlmCall.Request.t(),
+        approval: ToolCall.Approval.Request.t() | nil,
+        input: AgentCall.Input.t() | nil,
+        run_id: String.t(),
+        transcript: [LlmCall.Message.t()],
+        results: [LlmCall.ToolResult.t() | nil],
+        remaining: [LlmCall.ToolCall.t()],
+        steps: non_neg_integer(),
+        tool_calls: non_neg_integer(),
+        usage: LlmCall.Usage.t() | nil,
+        last_usage: LlmCall.Usage.t() | nil
+      }
 ```
 
 An approval pause is `kind: :approval`, `input: nil`; an input pause is
-`kind: :input`, `approval: nil`. `request`, `transcript`, `results`, `remaining`,
-the counters and `last_usage` keep their §9.3 meaning. The pause kind is data; a
-consumer that switches on `Pending.kind` sees both.
+`kind: :input`, `approval: nil`. `request`, `transcript`, positional `results`,
+`remaining`, `run_id`, the counters and `last_usage` keep their §9.3 meaning. The
+pause kind is data; a consumer that switches on `Pending.kind` sees both.
 
 `resume/3` takes exactly one of:
 
@@ -1307,9 +1485,10 @@ return `:cont` once it has asked. The library keeps no "already asked" state.
   turn continues. The model sees the refusal.
 - `resume/3` checks the head call against `pending.input.call` by `call_id`, name
   and arguments before any call runs; a mismatch is `:configuration`.
-- The rest of `remaining` runs serially, then one user turn of
-  `pending.results ++ new_results`; the next model turn is `pending.steps + 1`.
-  A later input or approval can pause again with a new `Pending`.
+- The rest of `remaining` runs in call order (in ordered waves when
+  `max_concurrency:` is greater than `1`), then one user turn of the filled
+  `pending.results` slots; the next model turn is `pending.steps + 1`. A later
+  input or approval can pause again with a new `Pending`.
 
 **Turn target** (`source: :policy`, `target: :turn`):
 
@@ -1340,11 +1519,12 @@ tools, per call in order:
 ```
 
 The input-tool check precedes the prompt policy, so one call cannot be both. A
-tool-phase prompt precedes approval; an ask there never reaches approval. Multiple
-pauses in one turn are serial and the first one wins; `resume/3` continues from
-it and may pause again. An approval-resumed head is re-dispatched, so the
-tool-phase prompt policy runs for it again; an input answer consumes its head
-without dispatching it, so that call is not re-offered to the policy.
+tool-phase prompt precedes approval; an ask there never reaches approval. In a
+parallel wave, several calls can pause; the first pause in call order wins and
+the later paused calls stay in `remaining`. `resume/3` continues from the first
+and may pause again. An approval-resumed head is re-dispatched, so the tool-phase
+prompt policy runs for it again; an input answer consumes its head without
+dispatching it, so that call is not re-offered to the policy.
 
 ### 22.7 Events
 
@@ -1352,7 +1532,9 @@ without dispatching it, so that call is not re-offered to the policy.
   pause is built, after `:run_started` and before `:finished(:pending)`, with
   `%{pending: %AgentCall.Pending{}}`.
 - `:run_started` adds `prompt?: boolean` and `input_tools: [String.t()]` (the
-  names of the marked input tools in `request.tools`).
+  names of the marked input tools in `request.tools`). The P0 controls also add
+  `cancel?: boolean` and `max_concurrency: pos_integer`; `run_id` is the event
+  field, not a data key (§9.6, §23.3).
 - `:finished` keeps `status: :pending` for both pause kinds; `halt_reason` can be
   `{:input, reason}` for a turn-phase cancel.
 - `Pending.kind` and `Input.source` are the UI's discriminator. No event carries
@@ -1395,14 +1577,14 @@ answer must be serializable when the caller persists a `Pending` or an answer.
 
 ### 22.11 Compatibility
 
-- 0.2 is additive to the 0.1 approval flow. `Pending` gains `kind` and `input`;
+- The input surface is additive to the approval flow in the first release. `Pending` gains `kind` and `input`;
   `approval` becomes nilable. A `Pending` serialized by 0.1 is not promised to
-  resume under 0.2 (already the 0.x policy).
+  resume across releases while 0.x.
 - `resume/3` gains `input:`; the event union gains `:input_required`;
   `halt_reason` gains `{:input, term}`; consumers need a catch-all for the event.
 - `AgentCall.Input` and `use AgentCall.Input` are public. A marked module is not
   a normal runnable tool inside `AgentCall`; the marker is the contract.
-- No new runtime dependency, process, store or application config.
+- The input surface adds no new runtime dependency, process, store or application config.
 
 ### 22.12 Decisions
 
@@ -1412,7 +1594,7 @@ answer must be serializable when the caller persists a `Pending` or an answer.
 4. **Turn answers are user messages; tool answers are tool results.** The model-visible shape follows what the pause replaced.
 5. **Cancel is honest.** A tool cancel is an `is_error` result; a turn cancel is `:exhausted` with `{:input, reason}`.
 6. **No schema validation in the library.** The caller's UI validates the answer; the library renders and caps it.
-7. **0.1.0.** 0.1.0 is prepared but unpublished; this is a new public control surface.
+7. **0.1.0.** This is the first release; the input surface is part of it.
 
 ### 22.13 Builder's latitude
 
@@ -1420,3 +1602,208 @@ answer must be serializable when the caller persists a `Pending` or an answer.
 - The exact `Input.spec` derivation for a marked module (the `%LlmCall.ToolSpec{}` shape from `ToolCall.describe/2`).
 - The exact prompt `info` map beyond the pinned keys, the rendering of cancellation text and the prompt payload shape.
 - A reference input module or prompt policy example (not shipped) and the UI.
+
+## 23. P0 runtime controls (0.1.0; internal 0.3 plan)
+
+Status: first-release extension, approved 2026-11-25. The package version stays
+0.1.0; "P0" / "0.3 plan" is an internal phase name, not a version. This section
+extends §9.1, §9.2, §9.3, §9.5, §9.6, §10, §12, §15, §16, §17, §18, §19, §20
+and §21. Where they conflict, this section wins for the first release.
+
+### 23.1 Cancellation
+
+`cancel_when:` is a 1-arity function or `nil`:
+
+```elixir
+@type info :: %{
+        phase: :turn | :tools,
+        step: pos_integer(),
+        max_steps: pos_integer(),
+        usage: LlmCall.Usage.t() | nil,
+        request: LlmCall.Request.t(),
+        messages: [LlmCall.Message.t()],
+        calls: [LlmCall.ToolCall.t()] | nil
+      }
+
+@type decision :: :cont | {:cancel, term()}
+```
+
+It is checked at **safe boundaries only**:
+
+- `phase: :turn` after the budget and context policy, before the turn prompt and
+the model request; `calls` is `nil`.
+- `phase: :tools` after the assistant response and before any tool in that turn
+starts; `calls` is the whole batch.
+
+A cancel set while tools are running is observed at the next turn entry; the
+library does not kill tasks, and long tools are bounded by `tool_call`'s own
+timeouts. This keeps the turn free of partial tool results: when the loop stops
+at `:tools`, no call has run.
+
+`{:cancel, reason}` returns
+`{:exhausted, %Result{halt_reason: {:cancelled, reason}}}` and sends no request
+and runs no tool. At `:turn` before the first request, `response`/`stop_reason`
+are `nil`; after a completed turn they are that turn's response/reason. At
+`:tools`, the assistant turn is in the transcript and no tool result is. The
+cancel is terminal; there is no `resume/3` for it. A raise/throw/exit/malformed
+return is a `:configuration` error.
+
+The `:tools` check runs before the budget guard, so a turn that is both at
+`max_steps:` and cancelled reports `{:cancelled, reason}`, not `:budget`; no call
+runs either way. This precedence is pinned by a test.
+
+`cancel_when:` is re-supplied on resume. It is checked at each new turn entry and
+before a new tool batch, not before the paused batch `resume/3` re-dispatches:
+that batch was already admitted by the original run and runs under the explicit
+approval/input decision. A resumed run that re-pauses checks the policy again
+only when it starts a new turn or a new batch.
+
+`Result.halt_reason` gains `{:cancelled, term()}`. The run emits
+`:finished(:exhausted)`; no new event is needed. `:run_started` adds
+`cancel?: boolean`.
+
+### 23.2 Parallel tool execution
+
+`max_concurrency:` is a positive integer, default `1`. The turn's calls run in
+call order through `Task.async_stream(..., ordered: true, max_concurrency: n)`
+when it is greater than 1; each task calls one `ToolCall.run/4`. The tasks are
+ephemeral; the library still owns no long-lived process, store or pool.
+
+`max_concurrency:` is a **wave size**, not a sliding window. A turn's calls are
+split into ordered waves of at most that many; a later wave waits for every call
+in the previous wave, and a pause stops all later waves. Calls in later waves
+were never started, so they keep `nil` slots and stay in `remaining`. The
+default `1` is the serial walk. A parallel pause resumed without
+`max_concurrency:` runs serially, because the option is re-supplied and is not
+stored in `Pending`.
+
+With `max_concurrency > 1`, the tool-phase `prompt:` policy and the
+`format_result:` renderer run in the worker task for their call. A policy or
+renderer that relies on process-local state (`Process.put/2`, a process
+dictionary, a caller-owned `Agent` lookup that assumes the loop process) is the
+caller's responsibility. `on_event:` stays in the loop's process and keeps its
+order.
+
+**Pause representation.** `Pending.results` becomes a list of slots in call
+order, `[LlmCall.ToolResult.t() | nil]`, one per assistant tool call. A completed
+call has its result at its index; a call that paused or has not run has `nil`.
+`remaining` is the calls with `nil` slots, in call order; its head is the paused
+call a resume answers. `tool_calls` counts non-`nil` slots.
+
+When a parallel batch contains a pause, every started call finishes before the
+loop returns `{:pending, %Pending{}}`; results for the non-paused calls are kept
+in their slots. The first pause in call order is the `Pending` payload; any later
+paused calls are in `remaining` and are re-dispatched with fresh approval/input
+requests on resume. The final user turn is sent only when no slot is `nil`; it
+filters the nils and keeps call order. A pause can re-pause; counters and
+`last_usage` carry across.
+
+Serial execution is `max_concurrency: 1` with the same slot representation: a
+serial pause has its result slot and the rest `nil`. The behavior of the 0.1
+approval/input flow is otherwise unchanged.
+
+**Tradeoff.** With `max_concurrency > 1`, a non-gated call can run before a
+gated call's approval; the library does not pre-check a policy. A caller that
+needs strict pre-approval ordering uses `1`. A `:tool` dispatcher error (invalid
+`tool_opts`, a renderer raise) aborts the run; results already produced are not
+invented into a success.
+
+`Pending` also gains `run_id`. `:run_started`'s `data` adds
+`max_concurrency:` and `cancel?:`; `run_id` is the `Event` field, not duplicated
+in that payload. The `:tool_call_started` / `:tool_result` events keep their
+order, with a result for every completed call whether the batch is serial or
+parallel.
+
+### 23.3 Telemetry and `run_id`
+
+`run/3` accepts `run_id:` (a non-empty string, or nil to generate one). The id
+is stored on `Result`, `Pending` and `Event`, and is the correlation key for
+external durable/observability layers. `resume/3` uses the `Pending`'s `run_id`;
+a nil id on a hand-built `Pending` is normalized to a generated one, and any
+other malformed id is a `:configuration` error. Every event carries the same id.
+The id is the `Event` field, not a key of `:run_started.data`; `max_concurrency:`
+and `cancel?:` are data keys.
+
+The library emits `:telemetry` spans; it declares `:telemetry ~> 1.0` directly
+(it is already transitive through the transport). The events are:
+
+- `[:agent_call, :run, :start | :stop | :exception]` — `%{run_id, max_steps, stream?, max_concurrency, cancel?}`.
+- `[:agent_call, :turn, ...]` — `%{run_id, step, stream?}`.
+- `[:agent_call, :tool, ...]` — `%{run_id, step, tool, module}`; the stop metadata carries the outcome: `:ok` only for a non-error `%LlmCall.ToolResult{}`, `:error` for an `is_error` result or a dispatcher failure, and `:pending` for an input/approval pause.
+- `[:agent_call, :stream, ...]` — `%{run_id, step}` around a streamed turn's read and fold. A stream that fails while it is being read emits the span's `:exception` and no `:stop`; the run returns the unchanged `{:error, %Error{kind: :llm}}`.
+
+Metadata never contains messages, tool arguments, results, client headers or
+credentials. `:telemetry` handler failures never change the run. `on_event`
+remains the per-run UI surface; telemetry is the process-global ops surface. The
+`run` span brackets the whole run; turn and tool spans bracket their units. A
+resumed `run/3`/`resume/3` invocation emits its own `:run` span with the same
+`run_id`. A tool-target input answer is not a new `run_one`, so its only tool
+span is the `:pending` span from the pause. A parallel tool task that exits
+abnormally can leave a started span without a stop, because the process that
+would emit it is gone; the run records the exit as a `:tool` error. No handlers
+are required.
+
+### 23.4 Version and release
+
+The first release is **0.1.0**, including the input surface (§22) and these P0
+controls. No later package version is published or implied; the internal plan name
+"0.3" is not a package version. `mix.exs` stays `0.1.0`. The CHANGELOG 0.1.0
+entry, README, design and roadmap describe all of it. Publishing is a separate,
+explicit step; the release task stops at `mix hex.build` / `mix hex.publish
+--dry-run`.
+
+### 23.5 Deferred (not part of P0)
+
+- **Durable run.** No durable execution. A later `AgentCall.Journal` /
+  `Checkpoint` seam will let an external layer persist and reload a run; the
+  library will not store. Checkpoints are only at completed-turn boundaries.
+- **Agent-as-tool.** A helper will wrap an `AgentCall.run/3` as a tool; not in
+  P0.
+- **Thread, memory and context.** External to this library; the transcript,
+  events, `context:` policy and `Pending` are the extension points. No store.
+- **Checkpoint/resume + streaming.** No mid-stream resume. A stream failure
+  discards that turn's partial content and the turn is retried; completed tools
+  are not re-run. The safe checkpoint is after a completed turn. This is a
+  later design.
+
+### 23.6 Testing
+
+- Cancellation at `:turn` and `:tools`, before/after a turn, with `response`
+  nil/non-nil; no request or tool ran; policy errors at both boundaries;
+  `:run_started.cancel?` true on a resumed run with a re-supplied policy; a
+  `:tools` cancel wins over an equally due budget stop; a resumed run checks
+  `cancel_when:` at new turn entries and before a new batch, never before the
+  re-dispatched paused batch.
+- Parallel: ordered results, sparse slots, a first pause at index 0 and at
+  index > 0, a pause with later completed calls, multiple pauses, re-pause, one
+  user turn in call order, counters/`last_usage`, input/approval/tool-prompt
+  combinations, `max_concurrency: 1` preserves serial behavior, and a dispatcher
+  error aborts. A wave-sized batch stops later waves; a resume without
+  `max_concurrency:` runs serially.
+- `run_id` on `Result`/`Pending`/`Event`; supplied vs generated; an empty
+  supplied id is a `:configuration` error; resume uses the pending id or
+  normalizes a nil one; `term_to_binary`.
+- Telemetry: attach handlers for run/turn/tool/stream, assert start/stop and
+  outcomes (including an `is_error` result as `:error`), a failed stream's
+  `:exception` with no stop, resumed input/turn steps, durations, no
+  messages/args, and that a handler failure cannot change the outcome. Detach
+  after each test.
+- The full suite and `mix ci`; docs and `mix hex.build` at 0.1.0.
+
+### 23.7 Decisions
+
+1. **Safe-boundary cancellation.** No mid-tool kill, no partial tool results; a
+   cancel after tools start is observed at the next turn.
+2. **Sparse slots.** `Pending.results` is positional; the final user turn filters
+   nils. No completion-order ambiguity, including Gemini calls without ids.
+3. **Parallel is opt-in.** `max_concurrency: 1` is the default and preserves the
+   serial contract; >1 accepts the pre-approval side-effect tradeoff.
+4. **Telemetry is additive.** `:telemetry` plus `run_id`; `on_event` remains the
+   UI observer. No handler dependency.
+5. **The first release is 0.1.0.** P0 is not a version; no later package version.
+
+### 23.8 Builder's latitude
+
+The internal modules for the cancel call site, the parallel batch, and the
+telemetry spans; the exact span names beyond the four prefixes; the generated
+`run_id` format; and the order of the per-call telemetry metadata fields.
