@@ -85,7 +85,12 @@ defmodule AgentCall.PendingTest do
              )
 
     assert pending.steps == 1
-    assert [%ToolResult{call_id: "call_1", name: "count", content: "one"}] = pending.results
+
+    assert [
+             %ToolResult{call_id: "call_1", name: "count", content: "one"},
+             nil,
+             nil
+           ] = pending.results
 
     assert [%ToolCall{id: "call_2", name: "gated"}, %ToolCall{id: "call_3", name: "echo"}] =
              pending.remaining
@@ -311,7 +316,12 @@ defmodule AgentCall.PendingTest do
 
     assert again.transcript == pending.transcript
 
-    assert Enum.map(again.results, & &1.call_id) == ["call_1", "call_2"]
+    assert [
+             %ToolResult{call_id: "call_1"},
+             %ToolResult{call_id: "call_2"},
+             nil
+           ] = again.results
+
     assert [%ToolCall{id: "call_3", name: "gated"}] = again.remaining
     assert again.steps == pending.steps
     assert again.tool_calls == 2
@@ -442,6 +452,7 @@ defmodule AgentCall.PendingTest do
              resumed?: true,
              stream?: false,
              max_steps: 8,
+             max_concurrency: 1,
              tools: ["count", "echo", "gated"],
              context?: false,
              prompt?: false,

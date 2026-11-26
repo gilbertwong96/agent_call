@@ -24,7 +24,7 @@ defmodule AgentCall.DispatchTest do
     :ok
   end
 
-  describe "Dispatch.run_serial/4" do
+  describe "Dispatch.run_calls/4" do
     test "a call with arguments_error is an error result and the tool never runs" do
       call = %LlmCall.ToolCall{
         id: "call_1",
@@ -33,7 +33,7 @@ defmodule AgentCall.DispatchTest do
       }
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], tool_map([TestTools.Counting]), options([]), 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Counting]), options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -50,7 +50,7 @@ defmodule AgentCall.DispatchTest do
       config = options(format_result: fn value -> "<" <> value <> ">" end)
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], tool_map([TestTools.Counting]), config, 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Counting]), config, 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -69,7 +69,7 @@ defmodule AgentCall.DispatchTest do
       ]
 
       assert {:ok, results} =
-               Dispatch.run_serial(calls, tool_map([TestTools.Echo]), options([]), 1)
+               Dispatch.run_calls(calls, tool_map([TestTools.Echo]), options([]), 1)
 
       assert results == [
                %ToolResult{
@@ -93,7 +93,7 @@ defmodule AgentCall.DispatchTest do
       tools = tool_map([TestTools.Huge, TestTools.Echo])
 
       assert {:ok, [huge]} =
-               Dispatch.run_serial([huge_call], tools, options(max_result_bytes: 64), 1)
+               Dispatch.run_calls([huge_call], tools, options(max_result_bytes: 64), 1)
 
       assert huge == %ToolResult{
                call_id: "call_1",
@@ -107,7 +107,7 @@ defmodule AgentCall.DispatchTest do
       # A two-byte cap splits "héllo" inside `é`; the prefix stops before the
       # partial code point so the content stays valid UTF-8 for every codec.
       assert {:ok, [utf8]} =
-               Dispatch.run_serial([utf8_call], tools, options(max_result_bytes: 2), 1)
+               Dispatch.run_calls([utf8_call], tools, options(max_result_bytes: 2), 1)
 
       assert utf8 == %ToolResult{
                call_id: "call_2",
@@ -121,7 +121,7 @@ defmodule AgentCall.DispatchTest do
       call = %LlmCall.ToolCall{id: "call_1", name: "fail", arguments: %{}}
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], tool_map([TestTools.Fail]), options([]), 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Fail]), options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -141,7 +141,7 @@ defmodule AgentCall.DispatchTest do
 
       tools = tool_map([TestTools.Boom, TestTools.Counting])
 
-      assert {:ok, [raised, after_raise]} = Dispatch.run_serial(calls, tools, options([]), 1)
+      assert {:ok, [raised, after_raise]} = Dispatch.run_calls(calls, tools, options([]), 1)
 
       assert raised == %ToolResult{
                call_id: "call_1",
@@ -164,7 +164,7 @@ defmodule AgentCall.DispatchTest do
       call = %LlmCall.ToolCall{id: "call_1", name: "teleport", arguments: %{}}
       tools = tool_map([TestTools.Echo, %ToolSpec{name: "search"}])
 
-      assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]), 1)
+      assert {:ok, [result]} = Dispatch.run_calls([call], tools, options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -179,7 +179,7 @@ defmodule AgentCall.DispatchTest do
       call = %LlmCall.ToolCall{id: "call_1", name: "search", arguments: %{"query" => "elixir"}}
       tools = tool_map([%ToolSpec{name: "search"}])
 
-      assert {:ok, [result]} = Dispatch.run_serial([call], tools, options([]), 1)
+      assert {:ok, [result]} = Dispatch.run_calls([call], tools, options([]), 1)
 
       assert result == %ToolResult{
                call_id: "call_1",
@@ -195,7 +195,7 @@ defmodule AgentCall.DispatchTest do
       config = options(tool_opts: [unknown_key: true])
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "unknown_key"
     end
@@ -205,7 +205,7 @@ defmodule AgentCall.DispatchTest do
       config = options(tool_opts: [approval: TestTools.ThrowingApproval])
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "approval_policy_threw"
     end
@@ -215,7 +215,7 @@ defmodule AgentCall.DispatchTest do
       config = options(format_result: fn _value -> :not_a_binary end)
 
       assert {:error, %Error{kind: :tool, message: message}} =
-               Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Echo]), config, 1)
 
       assert message =~ "format_result"
     end
@@ -231,7 +231,7 @@ defmodule AgentCall.DispatchTest do
         config = options(format_result: renderer)
 
         assert {:error, %Error{kind: :tool, message: message}} =
-                 Dispatch.run_serial([call], tool_map([TestTools.Echo]), config, 1)
+                 Dispatch.run_calls([call], tool_map([TestTools.Echo]), config, 1)
 
         assert message =~ "format_result"
       end
@@ -253,7 +253,7 @@ defmodule AgentCall.DispatchTest do
       max = 16
 
       assert {:ok, [failure, invalid, unknown, missing]} =
-               Dispatch.run_serial(calls, tools, options(max_result_bytes: max), 1)
+               Dispatch.run_calls(calls, tools, options(max_result_bytes: max), 1)
 
       assert failure.content == capped(inspect(reason), max)
       assert invalid.content == capped("invalid arguments: " <> inspect(arguments_error), max)
@@ -282,7 +282,7 @@ defmodule AgentCall.DispatchTest do
       tools = tool_map([TestTools.Echo, TestTools.Gated])
 
       assert {:pending, approval, results, remaining} =
-               Dispatch.run_serial([first, gated, last], tools, options([]), 1)
+               Dispatch.run_calls([first, gated, last], tools, options([]), 1)
 
       assert %ToolCall.Approval.Request{
                module: TestTools.Gated,
@@ -297,7 +297,9 @@ defmodule AgentCall.DispatchTest do
                  name: "echo",
                  content: "one",
                  is_error: false
-               }
+               },
+               nil,
+               nil
              ]
 
       assert remaining == [gated, last]
@@ -310,14 +312,14 @@ defmodule AgentCall.DispatchTest do
         arguments: %{"question" => "which?", "options" => ["a", "b"]}
       }
 
-      assert {:input,
+      assert {:pending,
               %Input{
                 source: :model,
                 target: {:tool, ^call},
                 call: ^call,
                 spec: %ToolSpec{name: "ask"}
-              }, [], [^call]} =
-               Dispatch.run_serial([call], tool_map([TestTools.Ask]), options([]), 1)
+              }, [nil], [^call]} =
+               Dispatch.run_calls([call], tool_map([TestTools.Ask]), options([]), 1)
 
       assert TestTools.Counter.calls() == 0
     end
@@ -330,7 +332,7 @@ defmodule AgentCall.DispatchTest do
       }
 
       assert {:ok, [result]} =
-               Dispatch.run_serial([call], tool_map([TestTools.Ask]), options([]), 1)
+               Dispatch.run_calls([call], tool_map([TestTools.Ask]), options([]), 1)
 
       assert result.is_error
       assert result.content =~ "invalid arguments"
@@ -460,7 +462,9 @@ defmodule AgentCall.DispatchTest do
                name: "echo",
                content: "one",
                is_error: false
-             }
+             },
+             nil,
+             nil
            ]
 
     assert Enum.map(pending.remaining, & &1.name) == ["gated", "echo"]

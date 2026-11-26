@@ -2,7 +2,7 @@ defmodule AgentCall.Options do
   @moduledoc """
   The validated options of a run or a resumed run.
 
-  `run/1` fills in the defaults from design §9.1 and §23.1; `resume/1`
+  `run/1` fills in the defaults from design §9.1, §23.1 and §23.2; `resume/1`
   additionally requires exactly one decision for the pause, `approval:` or
   `input:`. Every key is checked against the documented set here rather than
   forwarded: `llm_call` would reject an unknown key as a provider `:validation`
@@ -16,6 +16,7 @@ defmodule AgentCall.Options do
 
   @base_options [
     :max_steps,
+    :max_concurrency,
     :stream,
     :tool_opts,
     :max_result_bytes,
@@ -33,6 +34,7 @@ defmodule AgentCall.Options do
   @resume_options [:approval, :input | @base_options]
 
   defstruct max_steps: 8,
+            max_concurrency: 1,
             stream: false,
             tool_opts: [],
             max_result_bytes: 8_192,
@@ -52,6 +54,7 @@ defmodule AgentCall.Options do
 
   @type t :: %__MODULE__{
           max_steps: pos_integer(),
+          max_concurrency: pos_integer(),
           stream: boolean(),
           tool_opts: keyword(),
           max_result_bytes: non_neg_integer(),
@@ -144,6 +147,12 @@ defmodule AgentCall.Options do
 
   defp validate_value(:max_steps, value) do
     {:error, configuration("max_steps: must be a positive integer, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:max_concurrency, value) when is_integer(value) and value > 0, do: :ok
+
+  defp validate_value(:max_concurrency, value) do
+    {:error, configuration("max_concurrency: must be a positive integer, got: #{inspect(value)}")}
   end
 
   defp validate_value(:max_result_bytes, value) when is_integer(value) and value >= 0, do: :ok

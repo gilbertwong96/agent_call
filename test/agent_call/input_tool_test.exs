@@ -42,7 +42,7 @@ defmodule AgentCall.InputToolTest do
     assert pending.kind == :input
     assert pending.request == request
     assert pending.approval == nil
-    assert pending.results == []
+    assert pending.results == [nil]
     assert pending.steps == 1
     assert pending.tool_calls == 0
     assert pending.usage.input_tokens == 10
@@ -144,7 +144,7 @@ defmodule AgentCall.InputToolTest do
              )
 
     assert pending.kind == :input
-    assert [%ToolResult{call_id: "call_1", content: "one"}] = pending.results
+    assert [%ToolResult{call_id: "call_1", content: "one"}, nil] = pending.results
     assert [%ToolCall{id: "call_2"}] = pending.remaining
     assert pending.tool_calls == 1
     assert TestTools.Counter.calls() == 1
@@ -291,6 +291,7 @@ defmodule AgentCall.InputToolTest do
              resumed?: false,
              stream?: false,
              max_steps: 8,
+             max_concurrency: 1,
              tools: ["ask"],
              context?: false,
              prompt?: false,
@@ -349,7 +350,7 @@ defmodule AgentCall.InputToolTest do
     assert second.kind == :input
     assert second.steps == first.steps
     assert second.transcript == first.transcript
-    assert Enum.map(second.results, & &1.content) == ["staging"]
+    assert [%ToolResult{content: "staging"}, nil] = second.results
     assert [%ToolCall{id: "call_2"}] = second.remaining
     assert second.tool_calls == 1
 
@@ -534,7 +535,7 @@ defmodule AgentCall.InputToolTest do
            } = second.input
 
     assert %ToolSpec{name: "confirm"} = second.input.spec
-    assert Enum.map(second.results, & &1.content) == ["staging"]
+    assert [%ToolResult{content: "staging"}, nil] = second.results
     assert second.tool_calls == 1
 
     assert {:ok, %Result{transcript: transcript}} =

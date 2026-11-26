@@ -20,6 +20,13 @@ defmodule AgentCall.Loop do
   before each dispatched call, after the input-tool marker check and
   `:tool_call_started`. A tool-phase ask pauses the turn before
   `ToolCall.run/4`, so it wins over approval.
+
+  A turn's calls are dispatched by `max_concurrency:`. `1` walks them in call
+  order and stops at the first pause; a larger value runs waves of up to
+  `max_concurrency` calls through `Task.async_stream/3` and stops after a wave
+  that paused. Both paths carry positional result slots: a paused or unstarted
+  call has a `nil` slot, and the final user turn is sent only when every slot is
+  filled.
   """
 
   alias AgentCall.{
@@ -66,8 +73,10 @@ defmodule AgentCall.Loop do
   An approval pause re-dispatches the head of `pending.remaining` with
   `config.approval`; a tool-target input pause renders `config.input` as the
   head call's result without running it. The rest of the turn runs under
-  `tool_opts:` unchanged. The results of the whole turn go back to the model in
-  one user turn, in call order, and step numbering continues at
+  `tool_opts:` unchanged, and with a parallel `max_concurrency:` it runs as one
+  ordered batch. The results of the whole turn go back to the model in one user
+  turn, in call order; the slots a parallel batch already filled are kept, and
+  the final turn is sent only when no slot is `nil`. Step numbering continues at
   `pending.steps + 1`.
 
   A turn-target input pause happened before the request: its answer becomes one
@@ -93,7 +102,7 @@ defmodule AgentCall.Loop do
     }
 
     case pending.kind do
-      :approval -> resume_calls(state, pending.remaining, pending.results)
+      :approval -> resume_calls(state, pending)
       :input -> resume_input(state, pending)
     end
   end
@@ -279,7 +288,7 @@ defmodule AgentCall.Loop do
   end
 
   defp run_calls(state, calls) do
-    case Dispatch.run_serial(
+    case Dispatch.run_calls(
            calls,
            state.tools,
            state.config,
@@ -287,44 +296,54 @@ defmodule AgentCall.Loop do
            tool_prompt_context(state),
            nil
          ) do
-      {:ok, results} ->
-        complete_turn(state, results, length(results))
+      {:ok, slots} ->
+        complete_turn(state, slots, count_results(slots))
 
-      {:pending, approval, results, remaining} ->
-        pause(state, approval, results, length(results), remaining)
-
-      {:input, input, results, remaining} ->
-        input_pause(state, input, results, length(results), remaining)
+      {:pending, pause, slots, remaining} ->
+        pause_calls(state, pause, slots, remaining, count_results(slots))
 
       {:error, %Error{}} = error ->
         finish(state, error)
     end
   end
 
-  # A resumed turn re-dispatches the paused call with the caller's decision and
-  # then runs the rest of the turn. The results already produced before the
-  # pause are kept in front, so the model receives one user turn in call order.
-  defp resume_calls(state, calls, results_so_far) do
-    case Dispatch.run_serial(
-           calls,
+  # A resumed turn re-dispatches the calls whose slots are still `nil` with the
+  # caller's decision, then fills those slots. Results a parallel batch kept in
+  # other slots are already counted in `pending.tool_calls`, so only the new
+  # dispatch's non-`nil` slots are counted here.
+  defp resume_calls(state, pending) do
+    case Dispatch.run_calls(
+           pending.remaining,
            state.tools,
            state.config,
            state.step,
            tool_prompt_context(state),
            state.config.approval
          ) do
-      {:ok, results} ->
-        complete_turn(state, results_so_far ++ results, length(results))
+      {:ok, new_slots} ->
+        complete_turn(state, merge_slots(pending.results, new_slots), count_results(new_slots))
 
-      {:pending, approval, results, remaining} ->
-        pause(state, approval, results_so_far ++ results, length(results), remaining)
-
-      {:input, input, results, remaining} ->
-        input_pause(state, input, results_so_far ++ results, length(results), remaining)
+      {:pending, pause, new_slots, remaining} ->
+        slots = merge_slots(pending.results, new_slots)
+        pause_calls(state, pause, slots, remaining, count_results(new_slots))
 
       {:error, %Error{}} = error ->
         finish(state, error)
     end
+  end
+
+  defp pause_calls(state, %Input{} = input, slots, remaining, produced_count) do
+    input_pause(state, input, slots, produced_count, remaining)
+  end
+
+  defp pause_calls(
+         state,
+         %ToolCall.Approval.Request{} = approval,
+         slots,
+         remaining,
+         produced_count
+       ) do
+    pause(state, approval, slots, produced_count, remaining)
   end
 
   defp resume_input(state, %Pending{input: %Input{target: :turn}} = pending) do
@@ -344,7 +363,7 @@ defmodule AgentCall.Loop do
   # announced again, as an approval resume announces it, and answered with the
   # caller's decision; the rest of the turn then runs unchanged. The answer is a
   # tool result of this turn, so it is counted before the rest is dispatched.
-  defp resume_input(state, %Pending{remaining: [call | rest], results: results}) do
+  defp resume_input(state, %Pending{remaining: [call | rest], results: slots} = pending) do
     notify(state, %Event{
       type: :tool_call_started,
       step: state.step,
@@ -359,7 +378,16 @@ defmodule AgentCall.Loop do
           data: %{call: call, result: result}
         })
 
-        resume_calls(%{state | tool_calls: state.tool_calls + 1}, rest, results ++ [result])
+        slots = fill_head(slots, result)
+
+        case rest do
+          [] ->
+            complete_turn(state, slots, 1)
+
+          _ ->
+            state = %{state | tool_calls: state.tool_calls + 1}
+            resume_calls(state, %{pending | results: slots, remaining: rest})
+        end
 
       {:error, %Error{}} = error ->
         finish(state, error)
@@ -391,18 +419,46 @@ defmodule AgentCall.Loop do
   end
 
   # `produced_count` is what this dispatch added: `state.tool_calls` may already
-  # include the results a pause carried in, so counting `results` again would
-  # double-count them.
-  defp complete_turn(state, results, produced_count) do
+  # include the results a pause carried in, so counting the merged slots again
+  # would double-count them. The final user turn filters the `nil` slots; a
+  # completed turn must have no gaps left.
+  defp complete_turn(state, slots, produced_count) do
     state = %{
       state
-      | messages: state.messages ++ [%Message{role: :user, content: results}],
+      | messages: state.messages ++ [%Message{role: :user, content: final_results(slots)}],
         step: state.step + 1,
         tool_calls: state.tool_calls + produced_count
     }
 
     turn(state)
   end
+
+  defp final_results(slots) do
+    case Enum.split_with(slots, &is_nil/1) do
+      {[], results} ->
+        results
+
+      {nils, _results} ->
+        raise "a completed tool turn has #{length(nils)} nil result slot(s)"
+    end
+  end
+
+  defp count_results(slots), do: Enum.count(slots, &(not is_nil(&1)))
+
+  # The slots of a resumed dispatch cover only `pending.remaining`; each one
+  # fills the next `nil` slot of the original turn, keeping the call order.
+  defp merge_slots(slots, new_slots) do
+    {merged, []} =
+      Enum.map_reduce(slots, new_slots, fn
+        nil, [result | rest] -> {result, rest}
+        slot, rest -> {slot, rest}
+      end)
+
+    merged
+  end
+
+  defp fill_head([nil | rest], result), do: [result | rest]
+  defp fill_head([slot | rest], result), do: [slot | fill_head(rest, result)]
 
   defp pause(state, approval, results, produced_count, remaining) do
     pending =

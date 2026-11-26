@@ -72,7 +72,11 @@ defmodule AgentCall.InputIntegrationTest do
     assert pending.usage.input_tokens == 10
     assert pending.last_usage == pending.usage
 
-    assert [%ToolResult{call_id: "call_1", name: "count", content: "one"}] = pending.results
+    assert [
+             %ToolResult{call_id: "call_1", name: "count", content: "one"},
+             nil,
+             nil
+           ] = pending.results
 
     assert [%ToolCall{id: "call_2", name: "ask"}, %ToolCall{id: "call_3", name: "count"}] =
              pending.remaining
@@ -179,7 +183,7 @@ defmodule AgentCall.InputIntegrationTest do
     assert input.usage.input_tokens == 10
     assert input.last_usage.input_tokens == 10
     assert input.last_usage == input.usage
-    assert [%ToolResult{call_id: "call_1", content: "gated"}] = input.results
+    assert [%ToolResult{call_id: "call_1", content: "gated"}, nil, nil] = input.results
     assert [%ToolCall{id: "call_2"}, %ToolCall{id: "call_3"}] = input.remaining
 
     assert %Input{
@@ -270,7 +274,7 @@ defmodule AgentCall.InputIntegrationTest do
     assert approval.usage.input_tokens == 10
     assert approval.last_usage.input_tokens == 10
     assert approval.last_usage == approval.usage
-    assert [%ToolResult{call_id: "call_1", content: "staging"}] = approval.results
+    assert [%ToolResult{call_id: "call_1", content: "staging"}, nil, nil] = approval.results
     assert [%ToolCall{id: "call_2"}, %ToolCall{id: "call_3"}] = approval.remaining
     assert approval.approval.tool == "gated"
 

@@ -590,7 +590,7 @@ defmodule AgentCall.PromptTest do
     assert [_request] = TestHTTPServer.requests()
 
     assert [%ToolCall{id: "call_1", name: "count"} = call] = pending.remaining
-    assert pending.results == []
+    assert pending.results == [nil]
     assert pending.approval == nil
     assert pending.steps == 1
     assert pending.tool_calls == 0
@@ -878,7 +878,7 @@ defmodule AgentCall.PromptTest do
              AgentCall.run(TestProvider.for_test(), request, prompt: prompt)
 
     assert [%ToolCall{id: "call_1"}, %ToolCall{id: "call_2"}] = approval_pending.remaining
-    assert approval_pending.results == []
+    assert approval_pending.results == [nil, nil]
 
     assert {:pending, %Pending{kind: :input} = input_pending} =
              AgentCall.resume(TestProvider.for_test(), approval_pending,
@@ -886,7 +886,7 @@ defmodule AgentCall.PromptTest do
                prompt: prompt
              )
 
-    assert [%ToolResult{call_id: "call_1", name: "gated", content: "gated"}] =
+    assert [%ToolResult{call_id: "call_1", name: "gated", content: "gated"}, nil] =
              input_pending.results
 
     assert [%ToolCall{id: "call_2"} = call] = input_pending.remaining
@@ -935,7 +935,7 @@ defmodule AgentCall.PromptTest do
              AgentCall.run(TestProvider.for_test(), request, prompt: prompt)
 
     assert [%ToolCall{id: "call_1"}, %ToolCall{id: "call_2"}] = input_pending.remaining
-    assert input_pending.results == []
+    assert input_pending.results == [nil, nil]
 
     assert {:pending, %Pending{kind: :approval} = approval_pending} =
              AgentCall.resume(TestProvider.for_test(), input_pending,
@@ -943,7 +943,9 @@ defmodule AgentCall.PromptTest do
                prompt: prompt
              )
 
-    assert [%ToolResult{call_id: "call_1", content: "first answer"}] = approval_pending.results
+    assert [%ToolResult{call_id: "call_1", content: "first answer"}, nil] =
+             approval_pending.results
+
     assert [%ToolCall{id: "call_2"}] = approval_pending.remaining
     assert approval_pending.steps == 1
     assert approval_pending.tool_calls == 1

@@ -26,9 +26,11 @@ defmodule AgentCall do
   Runs one tool loop over `request`.
 
   `request.tools` is the single source of truth: the tools the model may call
-  are the tools this loop can run. Options are those of design §9.1 and §23.1.
-  `cancel_when:` is checked at the two safe boundaries; `run_id:` is the run's
-  correlation id, generated when omitted.
+  are the tools this loop can run. Options are those of design §9.1, §23.1 and
+  §23.2.
+  `cancel_when:` is checked at the two safe boundaries; `max_concurrency:`
+  controls how many of a turn's tool calls may run at once (default `1`);
+  `run_id:` is the run's correlation id, generated when omitted.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
@@ -93,7 +95,8 @@ defmodule AgentCall do
 
   A resumed run keeps the `Pending`'s `run_id` and accepts the run options of
   `run/3` except `run_id:`; a re-supplied `cancel_when:` is checked at the same
-  safe boundaries as the original run.
+  safe boundaries as the original run, and a re-supplied `max_concurrency:`
+  controls the resumed batch (default `1`).
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
@@ -145,6 +148,7 @@ defmodule AgentCall do
         resumed?: resumed?,
         stream?: config.stream,
         max_steps: config.max_steps,
+        max_concurrency: config.max_concurrency,
         tools: tools |> Map.keys() |> Enum.sort(),
         context?: not is_nil(config.context),
         prompt?: not is_nil(config.prompt),

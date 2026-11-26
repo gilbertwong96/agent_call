@@ -18,10 +18,11 @@ defmodule AgentCall.Event do
   UI that counts those events can see a larger number.
 
   `:run_started` reports the run's shape: `resumed?:`, `stream?:`, `max_steps:`,
-  `tools:`, `context?:`, `prompt?:`, `cancel?:` and `input_tools:`, the names of
-  the marked `AgentCall.Input` tools in `request.tools`. Approval and input both
-  end a run with `:pending`; `Pending.kind` says which pause it is, and
-  `:approval_required` / `:input_required` carry the `%AgentCall.Pending{}`.
+  `max_concurrency:`, `tools:`, `context?:`, `prompt?:`, `cancel?:` and
+  `input_tools:`, the names of the marked `AgentCall.Input` tools in
+  `request.tools`. Approval and input both end a run with `:pending`;
+  `Pending.kind` says which pause it is, and `:approval_required` /
+  `:input_required` carry the `%AgentCall.Pending{}`.
   """
 
   defstruct [:type, :step, :run_id, :data]

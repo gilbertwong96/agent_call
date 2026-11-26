@@ -1,6 +1,6 @@
 defmodule AgentCall.Dispatch do
   @moduledoc """
-  Builds the dispatch map and runs tool calls in the model's order.
+  Builds the dispatch map and runs tool calls with call-order result slots.
 
   The map comes from the same modules `llm_call` expands into schemas, so it
   cannot drift from what the model was offered. A duplicate name would make the
@@ -15,11 +15,21 @@ defmodule AgentCall.Dispatch do
   A call to a tool whose module uses `AgentCall.Input` never runs: it pauses the
   turn with an `%AgentCall.Input{}` for the caller to answer.
 
-  Within a run, `run_serial/6` also consults the `prompt:` policy for every
+  `run_calls/6` runs the calls of one turn. `max_concurrency: 1` walks them in
+  call order and stops at the first pause; a larger value runs waves of at most
+  `max_concurrency` calls through `Task.async_stream/3` with `ordered: true` and
+  `timeout: :infinity`, and stops after a wave that paused. A wave's started
+  tasks are all collected and none is killed. The returned results are
+  positional: one slot per call, `nil` for a call that paused or was never
+  started. The first pause in call order is returned with the calls whose slots
+  are `nil`, and a parallel wave keeps the results it completed after an
+  earlier pause.
+
+  Within a run, `run_calls/6` also consults the `prompt:` policy for every
   other dispatchable call, after `:tool_call_started` and before
   `ToolCall.run/4`; an ask pauses the turn the same way with `source: :policy`.
   The input marker is checked first, so a marked call never reaches the policy.
-  The dispatch-only `run_serial/4` and `run_serial/5` carry no run context, so
+  The dispatch-only `run_calls/4` and `run_calls/5` carry no run context, so
   they do not consult the policy.
   """
 
@@ -53,6 +63,12 @@ defmodule AgentCall.Dispatch do
   @type tools :: %{String.t() => Tool.t()}
 
   @truncation_marker "\n[truncated]"
+
+  @typedoc """
+  A pause on one call: an approval request or an input request. The first pause
+  in call order becomes the `%AgentCall.Pending{}` payload.
+  """
+  @type pause :: ToolCall.Approval.Request.t() | Input.t()
 
   @typedoc """
   The run fields a tool-phase `prompt:` sees before the call's own fields.
@@ -130,40 +146,42 @@ defmodule AgentCall.Dispatch do
   end
 
   @doc """
-  Runs `calls` in order through the modules in `tools`.
+  Runs `calls` through the modules in `tools` with call-order result slots.
 
   A missing runner and a hallucinated name become error results the model can
-  read rather than an abort. The first `{:pending, request}` stops the walk and
-  returns the results produced so far with the calls still to dispatch, the
-  paused one first; a paused call has not run, so it cannot be skipped.
+  read rather than an abort. A call that pauses has `nil` in its slot; with
+  `max_concurrency: 1` the walk stops there and `remaining` starts with that
+  call, while a larger value runs a wave of up to `max_concurrency` calls and
+  keeps the results completed after a pause in their slots. Calls after that
+  paused wave were not started and also have `nil` slots. The first pause in
+  call order is returned.
 
   Every call is announced with `:tool_call_started` before it is dispatched and
   answered with `:tool_result` after rendering. A paused call and a dispatcher
   error produce no `:tool_result`.
 
-  A call to a marked input tool returns `{:input, input, results, remaining}`
+  A call to a marked input tool returns `{:pending, %AgentCall.Input{}, ...}`
   after the `arguments_error` check, so a call whose payload did not decode is
   still the normal `is_error` result and the model can repair it. Every other
   call is offered to the `prompt:` policy after the marker check and before
   `ToolCall.run/4`: `:cont` dispatches it, while `{:ask, payload}` returns the
-  same input tuple for a policy-initiated pause. A policy raise, throw, exit or
-  malformed return is a `:configuration` error.
+  same input pause for a policy-initiated request. A policy raise, throw, exit
+  or malformed return is a `:configuration` error.
 
   This form carries no run context, so it never consults the policy;
-  `AgentCall.Loop` uses `run_serial/6` for a run with `prompt:`.
+  `AgentCall.Loop` uses `run_calls/6` for a run with `prompt:`.
   """
-  @spec run_serial(
+  @spec run_calls(
           [LlmCall.ToolCall.t()],
           tools(),
           Options.t(),
           pos_integer()
         ) ::
           {:ok, [ToolResult.t()]}
-          | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
-          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:pending, pause(), [ToolResult.t() | nil], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
-  def run_serial(calls, tools, %Options{} = config, step) when is_integer(step) do
-    run_serial(calls, tools, config, step, nil, nil)
+  def run_calls(calls, tools, %Options{} = config, step) when is_integer(step) do
+    run_calls(calls, tools, config, step, nil, nil)
   end
 
   @doc """
@@ -173,9 +191,9 @@ defmodule AgentCall.Dispatch do
   the caller's decision on the call a previous run paused on. The rest of the
   calls keep `tool_opts:` unchanged. This dispatch-only form carries no run
   context, so it does not consult the `prompt:` policy; `AgentCall.Loop` uses
-  `run_serial/6` for a run with `prompt:`.
+  `run_calls/6` for a run with `prompt:`.
   """
-  @spec run_serial(
+  @spec run_calls(
           [LlmCall.ToolCall.t()],
           tools(),
           Options.t(),
@@ -183,12 +201,11 @@ defmodule AgentCall.Dispatch do
           Options.approval() | nil
         ) ::
           {:ok, [ToolResult.t()]}
-          | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
-          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:pending, pause(), [ToolResult.t() | nil], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
-  def run_serial(calls, tools, %Options{} = config, step, head_approval)
+  def run_calls(calls, tools, %Options{} = config, step, head_approval)
       when is_integer(step) do
-    run_serial(calls, tools, config, step, nil, head_approval)
+    run_calls(calls, tools, config, step, nil, head_approval)
   end
 
   @doc """
@@ -196,9 +213,10 @@ defmodule AgentCall.Dispatch do
 
   `prompt_context` is the run fields the policy sees; `Dispatch` adds the
   call's `phase`, `module` and `spec`. `head_approval` overrides the first
-  call's approval decision, as in `run_serial/5`.
+  call's approval decision, as in `run_calls/5`. `max_concurrency: 1` uses the
+  serial walk; a larger value uses the ordered parallel batch.
   """
-  @spec run_serial(
+  @spec run_calls(
           [LlmCall.ToolCall.t()],
           tools(),
           Options.t(),
@@ -207,12 +225,15 @@ defmodule AgentCall.Dispatch do
           Options.approval() | nil
         ) ::
           {:ok, [ToolResult.t()]}
-          | {:pending, ToolCall.Approval.Request.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
-          | {:input, Input.t(), [ToolResult.t()], [LlmCall.ToolCall.t()]}
+          | {:pending, pause(), [ToolResult.t() | nil], [LlmCall.ToolCall.t()]}
           | {:error, Error.t()}
-  def run_serial(calls, tools, %Options{} = config, step, prompt_context, head_approval)
+  def run_calls(calls, tools, %Options{} = config, step, prompt_context, head_approval)
       when is_integer(step) do
-    collect(calls, tools, config, step, prompt_context, [], tool_opts(config, head_approval))
+    if config.max_concurrency > 1 do
+      collect_parallel(calls, tools, config, step, prompt_context, head_approval)
+    else
+      collect(calls, tools, config, step, prompt_context, [], tool_opts(config, head_approval))
+    end
   end
 
   # The head of a resumed turn runs under the decision it was paused for; every
@@ -319,16 +340,120 @@ defmodule AgentCall.Dispatch do
         notify(config, :tool_result, step, %{call: call, result: result})
         collect(rest, tools, config, step, prompt_context, [result | results], config.tool_opts)
 
-      {:pending, request} ->
-        {:pending, request, Enum.reverse(results), remaining}
-
-      {:input, input} ->
-        {:input, input, Enum.reverse(results), remaining}
+      {:pending, pause} ->
+        results = Enum.reverse(results) ++ List.duplicate(nil, length(remaining))
+        {:pending, pause, results, remaining}
 
       {:error, %Error{}} = error ->
         error
     end
   end
+
+  # A wave is at most `max_concurrency` calls, run through
+  # `Task.async_stream/3` with `ordered: true` and `timeout: :infinity`. Every
+  # call in the wave is announced before the tasks start and every outcome is
+  # collected, so a pause never kills a running task. The waves stop at the
+  # first pause: the calls in later waves were never started and stay in
+  # `remaining` with `nil` slots. A dispatcher error aborts the run after the
+  # wave, so no result is fabricated for it.
+  defp collect_parallel(calls, tools, config, step, prompt_context, head_approval) do
+    collect_waves(calls, tools, config, step, prompt_context, head_approval, 0, [])
+  end
+
+  defp collect_waves([], _tools, _config, _step, _prompt_context, _head_approval, _offset, slots),
+    do: {:ok, Enum.reverse(slots)}
+
+  defp collect_waves(calls, tools, config, step, prompt_context, head_approval, offset, slots) do
+    {wave, rest} = Enum.split(calls, config.max_concurrency)
+    announce_calls(wave, tools, config, step)
+    outcomes = run_parallel(wave, tools, config, prompt_context, head_approval, offset)
+    {reversed, pause, error} = collect_outcomes(wave, outcomes, config, step)
+    wave_slots = Enum.reverse(reversed)
+
+    cond do
+      error ->
+        {:error, error}
+
+      pause ->
+        slots = Enum.reverse(slots) ++ wave_slots ++ List.duplicate(nil, length(rest))
+        remaining = remaining_calls(wave, wave_slots) ++ rest
+        {:pending, pause, slots, remaining}
+
+      true ->
+        slots = Enum.reverse(wave_slots) ++ slots
+
+        collect_waves(
+          rest,
+          tools,
+          config,
+          step,
+          prompt_context,
+          head_approval,
+          offset + length(wave),
+          slots
+        )
+    end
+  end
+
+  defp announce_calls(calls, tools, config, step) do
+    Enum.each(calls, fn call ->
+      notify(config, :tool_call_started, step, %{call: call, module: module(tools, call.name)})
+    end)
+  end
+
+  defp run_parallel(calls, tools, config, prompt_context, head_approval, offset) do
+    calls
+    |> Enum.with_index(offset)
+    |> Task.async_stream(
+      fn {call, index} ->
+        run_one(
+          call,
+          tools,
+          config,
+          call_tool_opts(config, head_approval, index),
+          prompt_context
+        )
+      end,
+      ordered: true,
+      max_concurrency: config.max_concurrency,
+      timeout: :infinity
+    )
+  end
+
+  defp collect_outcomes(calls, outcomes, config, step) do
+    Stream.zip(calls, outcomes)
+    |> Enum.reduce({[], nil, nil}, fn pair, acc -> collect_outcome(pair, acc, config, step) end)
+  end
+
+  defp collect_outcome({call, {:ok, {:ok, result}}}, {slots, pause, error}, config, step) do
+    notify(config, :tool_result, step, %{call: call, result: result})
+    {[result | slots], pause, error}
+  end
+
+  defp collect_outcome({_call, {:ok, {:pending, paused}}}, {slots, pause, error}, _config, _step) do
+    {[nil | slots], pause || paused, error}
+  end
+
+  defp collect_outcome(
+         {_call, {:ok, {:error, %Error{} = failure}}},
+         {slots, pause, error},
+         _config,
+         _step
+       ) do
+    {[nil | slots], pause, error || failure}
+  end
+
+  defp collect_outcome({call, {:exit, reason}}, {slots, pause, error}, _config, _step) do
+    failure = tool_error(call.name, "tool task exited: #{inspect(reason)}")
+    {[nil | slots], pause, error || failure}
+  end
+
+  defp remaining_calls(calls, slots) do
+    for {call, nil} <- Enum.zip(calls, slots), do: call
+  end
+
+  defp call_tool_opts(config, head_approval, 0), do: tool_opts(config, head_approval)
+  defp call_tool_opts(config, _head_approval, _index), do: config.tool_opts
 
   defp notify(config, type, step, data) do
     Event.notify(config.on_event, %Event{
@@ -354,14 +479,14 @@ defmodule AgentCall.Dispatch do
     case Map.fetch(tools, name) do
       # The marker is the contract: a marked call never reaches the policy.
       {:ok, %Tool{marked?: true, spec: spec}} ->
-        {:input, input(:model, call, spec, nil)}
+        {:pending, input(:model, call, spec, nil)}
 
       entry ->
         {module, spec} = entry_parts(entry)
 
         case prompt(call, module, spec, config, prompt_context) do
           :cont -> dispatch(entry, call, tools, config, tool_opts)
-          {:ask, payload} -> {:input, input(:policy, call, spec, payload)}
+          {:ask, payload} -> {:pending, input(:policy, call, spec, payload)}
           {:error, %Error{}} = error -> error
         end
     end

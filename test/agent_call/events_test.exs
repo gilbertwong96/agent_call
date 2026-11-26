@@ -107,6 +107,7 @@ defmodule AgentCall.EventsTest do
              resumed?: false,
              stream?: false,
              max_steps: 8,
+             max_concurrency: 1,
              tools: ["touch"],
              context?: false,
              prompt?: false,

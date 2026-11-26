@@ -8,6 +8,7 @@ defmodule AgentCall.OptionsTest do
       assert {:ok, options} = Options.run([])
 
       assert options.max_steps == 8
+      assert options.max_concurrency == 1
       assert options.stream == false
       assert options.tool_opts == []
       assert options.max_result_bytes == 8_192
@@ -34,6 +35,7 @@ defmodule AgentCall.OptionsTest do
       assert {:ok, options} =
                Options.run(
                  max_steps: 2,
+                 max_concurrency: 4,
                  stream: true,
                  tool_opts: [timeout: 50],
                  max_result_bytes: 0,
@@ -46,6 +48,7 @@ defmodule AgentCall.OptionsTest do
                )
 
       assert options.max_steps == 2
+      assert options.max_concurrency == 4
       assert options.stream
       assert options.tool_opts == [timeout: 50]
       assert options.max_result_bytes == 0
@@ -62,6 +65,10 @@ defmodule AgentCall.OptionsTest do
             [max_steps: 0],
             [max_steps: -1],
             [max_steps: 1.5],
+            [max_concurrency: 0],
+            [max_concurrency: -1],
+            [max_concurrency: 1.5],
+            [max_concurrency: nil],
             [stream: :yes],
             [max_result_bytes: -1],
             [max_result_bytes: nil],
@@ -129,6 +136,7 @@ defmodule AgentCall.OptionsTest do
       assert granted.approval == :granted
       assert is_nil(granted.input)
       assert granted.max_steps == 8
+      assert granted.max_concurrency == 1
       assert is_nil(granted.run_id)
 
       assert {:ok, denied} = Options.resume(approval: :denied)
