@@ -14,10 +14,14 @@ defmodule AgentCall.AgentTool do
 
   The options are the inner `AgentCall.run/3` options plus `on_pending:` and
   `on_result:`. The helper-only keys are not forwarded to the inner run.
-  `on_result:` observes an inner terminal `%AgentCall.Result{}`; a failure in
-  that observer is ignored. This release returns an unresolved inner pause as
-  `{:error, {:pending, kind}}`; `on_pending:` is accepted for the nested-pause
-  seam.
+  `on_pending:` is a control callback invoked with an inner
+  `%AgentCall.Pending{}`: it returns the decision to resume with or
+  `{:error, reason}` to stop. A callback failure or malformed return becomes
+  `{:error, {:on_pending, reason}}`; without the callback, an inner pause is
+  `{:error, {:pending, kind}}`. `on_result:` observes an inner terminal
+  `%AgentCall.Result{}`; a failure in that observer is ignored. `on_event:` is
+  forwarded to every inner run and resume, and the inner `run_id:` is supplied
+  only to the first run.
   """
 
   alias AgentCall.{Error, Pending, Result}
@@ -53,21 +57,27 @@ defmodule AgentCall.AgentTool do
   Runs `request` with `input` appended and maps the inner outcome.
 
   `{:ok, result}` becomes `{:ok, text}`; `{:exhausted, result}` becomes
-  `{:error, {:exhausted, halt_reason, text}}`; an inner pause becomes
-  `{:error, {:pending, kind}}`; and an `%AgentCall.Error{}` becomes
-  `{:error, {:inner, kind, message}}`. Text is
+  `{:error, {:exhausted, halt_reason, text}}`; an inner pause without
+  `on_pending:` becomes `{:error, {:pending, kind}}`; and an
+  `%AgentCall.Error{}` becomes `{:error, {:inner, kind, message}}`. Text is
   `LlmCall.Response.text(result.response)`, or `""` when there is no response.
+  An inner pause with `on_pending:` is resumed until it reaches one of those
+  terminal outcomes.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), input(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
   def run(client, request, input, opts) do
     with {:ok, messages} <- input_messages(input),
          {:ok, helper_opts, inner_opts} <- split_options(opts),
-         :ok <- validate_on_pending(Keyword.get(helper_opts, :on_pending)),
+         :ok <- validate_helper_options(helper_opts),
          {:ok, request} <- append_input(request, messages) do
+      on_pending = Keyword.get(helper_opts, :on_pending)
+      on_result = Keyword.get(helper_opts, :on_result)
+      resume_opts = Keyword.delete(inner_opts, :run_id)
+
       client
       |> AgentCall.run(request, inner_opts)
-      |> map_outcome(Keyword.get(helper_opts, :on_result))
+      |> handle_outcome(client, resume_opts, on_pending, on_result)
     end
   end
 
@@ -98,9 +108,18 @@ defmodule AgentCall.AgentTool do
     {:error, configuration("options must be a keyword list, got: #{inspect(opts)}")}
   end
 
-  defp validate_on_pending(nil), do: :ok
-  defp validate_on_pending(on_pending) when is_function(on_pending, 1), do: :ok
-  defp validate_on_pending(_on_pending), do: {:error, {:on_pending, :invalid}}
+  defp validate_helper_options(helper_opts) do
+    with :ok <- validate_callback(:on_pending, Keyword.get(helper_opts, :on_pending)) do
+      validate_callback(:on_result, Keyword.get(helper_opts, :on_result))
+    end
+  end
+
+  defp validate_callback(_key, nil), do: :ok
+  defp validate_callback(_key, callback) when is_function(callback, 1), do: :ok
+
+  defp validate_callback(key, value) do
+    {:error, configuration("#{key}: must be a 1-arity function or nil, got: #{inspect(value)}")}
+  end
 
   defp append_input(%LlmCall.Request{messages: messages} = request, input) do
     if messages?(messages) do
@@ -113,6 +132,68 @@ defmodule AgentCall.AgentTool do
   defp append_input(_request, _input) do
     {:error, configuration("run/4 expects a %LlmCall.Request{}")}
   end
+
+  defp handle_outcome({:pending, %Pending{}} = outcome, _client, _resume_opts, nil, on_result) do
+    map_outcome(outcome, on_result)
+  end
+
+  defp handle_outcome(
+         {:pending, %Pending{} = pending},
+         client,
+         resume_opts,
+         on_pending,
+         on_result
+       ) do
+    with {:ok, decision_opts} <- pending_decision(on_pending, pending) do
+      client
+      |> AgentCall.resume(pending, decision_opts ++ resume_opts)
+      |> handle_outcome(client, resume_opts, on_pending, on_result)
+    end
+  end
+
+  defp handle_outcome(outcome, _client, _resume_opts, _on_pending, on_result) do
+    map_outcome(outcome, on_result)
+  end
+
+  defp pending_decision(callback, %Pending{kind: kind} = pending) do
+    case invoke(callback, pending) do
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:ok, decision} -> decision_options(kind, decision)
+      {:error, reason} -> {:error, {:on_pending, reason}}
+    end
+  end
+
+  defp invoke(callback, pending) do
+    {:ok, callback.(pending)}
+  rescue
+    exception -> {:error, {:raise, exception}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  defp decision_options(pending_kind, decision) do
+    with {:ok, decision_kind, opts} <- normalize_decision(decision) do
+      if decision_kind == pending_kind do
+        {:ok, opts}
+      else
+        {:error, {:on_pending, :kind_mismatch}}
+      end
+    end
+  end
+
+  defp normalize_decision({:approval, approval}) when approval in [:granted, :denied] do
+    {:ok, :approval, [approval: approval]}
+  end
+
+  defp normalize_decision({:input, {:answer, _answer} = input}) do
+    {:ok, :input, [input: input]}
+  end
+
+  defp normalize_decision({:input, {:cancel, _reason} = input}) do
+    {:ok, :input, [input: input]}
+  end
+
+  defp normalize_decision(return), do: {:error, {:on_pending, {:invalid_return, return}}}
 
   defp map_outcome({:ok, %Result{} = result}, on_result) do
     observe(on_result, result)
