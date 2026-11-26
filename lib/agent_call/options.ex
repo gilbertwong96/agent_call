@@ -3,7 +3,7 @@ defmodule AgentCall.Options do
   The validated options of a run or a resumed run.
 
   `run/1` fills in the defaults from design §9.1; `resume/1` additionally
-  requires exactly one decision for the paused call, `approval:` or `input:`.
+  requires exactly one decision for the pause, `approval:` or `input:`.
   Every key is checked against the documented set here rather than forwarded:
   `llm_call` would reject an unknown key as a provider `:validation` error,
   which reads as the wrong thing.
@@ -72,9 +72,9 @@ defmodule AgentCall.Options do
   @doc """
   Validates the options of a resumed run.
 
-  Exactly one of `approval:` (`:granted | :denied`) or `input:`
-  (`{:answer, term} | {:cancel, term}`) is required: a resumed run continues the
-  paused call with the caller's decision, so there is no meaningful default.
+  Exactly one of `approval:` (`:granted` or `:denied`) or `input:`
+  (`{:answer, term}` or `{:cancel, term}`) is required: a resumed run continues
+  the pause with the caller's decision, so there is no meaningful default.
   Which decision is valid depends on `Pending.kind`; `AgentCall.resume/3` matches
   the two and refuses a decision the pause did not ask for.
   """

@@ -5,18 +5,18 @@ order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
 Current release line: `0.1.0` (prepared; not yet published).
-Next release: `0.1.0` (input and prompt control surface, design §22).
+The 0.1 approval line is the previous slice; both are unpublished.
 
 ## 1. Where this stands
 
 - `0.1.0` is implemented and packaged: `run/3`, `resume/3`, the five public
   types, live events, the caller-owned context policy, streaming, and the
   four-codec replay matrix.
-- 92 tests. `mix ci` is green on Elixir 1.20.5/OTP 29 and 1.18.6/OTP 27;
+- 152 tests. `mix ci` is green on Elixir 1.20.5/OTP 29 and 1.18.6/OTP 27;
   `mix docs --warnings-as-errors` and `mix hex.build` are green.
 - CI is wired; `priv/plts/` is ignored.
-- `0.1.0` input/prompt control surface is specified in design §22 and is not
-  implemented yet.
+- `0.1.0` input/prompt control surface is implemented per design §22 and
+  prepared for release.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1

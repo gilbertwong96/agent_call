@@ -43,10 +43,12 @@ defmodule AgentCall.Input do
   @typedoc """
   What `prompt:` knows at a turn or tool boundary.
 
-  `step` is the turn about to start, `max_steps:` the budget, and `usage` the
-  last response's own usage, `nil` before the first request. `messages` is the
-  transcript the request will carry. A tool phase names the `module` and its
-  `spec`; a turn phase has neither.
+  `step` is the turn the phase belongs to: the turn about to start for a turn
+  phase, the turn that produced the call for a tool phase. `max_steps:` is the
+  budget, and `usage` the last response's own usage, `nil` before the first
+  request. `messages` is the transcript the request will carry. A tool phase
+  names the call's `module` and its `spec` when the name is declared; a
+  hallucinated name has neither, and a turn phase has neither.
   """
   @type info :: %{
           phase: :turn | {:tool, LlmCall.ToolCall.t()},

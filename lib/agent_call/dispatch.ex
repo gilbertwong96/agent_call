@@ -13,10 +13,14 @@ defmodule AgentCall.Dispatch do
   `AgentCall.Error`, because no text the model reads can repair it.
 
   A call to a tool whose module uses `AgentCall.Input` never runs: it pauses the
-  turn with an `%AgentCall.Input{}` for the caller to answer. The `prompt:`
-  policy is consulted for every other call after `:tool_call_started` and before
-  `ToolCall.run/4`; an ask pauses the turn the same way with `source: :policy`.
-  The input marker is checked first, so a marked call never reaches the policy.
+  turn with an `%AgentCall.Input{}` for the caller to answer.
+
+  Within a run, `run_serial/6` also consults the `prompt:` policy for every
+  other call, after `:tool_call_started` and before `ToolCall.run/4`; an ask
+  pauses the turn the same way with `source: :policy`. The input marker is
+  checked first, so a marked call never reaches the policy. The dispatch-only
+  `run_serial/4` and `run_serial/5` carry no run context, so they do not consult
+  the policy.
   """
 
   defmodule Tool do
@@ -167,7 +171,9 @@ defmodule AgentCall.Dispatch do
 
   `head_approval` overrides `tool_opts[:approval]` for the first call only: it is
   the caller's decision on the call a previous run paused on. The rest of the
-  calls keep `tool_opts:` unchanged.
+  calls keep `tool_opts:` unchanged. This dispatch-only form carries no run
+  context, so it does not consult the `prompt:` policy; `AgentCall.Loop` uses
+  `run_serial/6` for a run with `prompt:`.
   """
   @spec run_serial(
           [LlmCall.ToolCall.t()],

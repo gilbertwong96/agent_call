@@ -8,6 +8,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `AgentCall.Input`: the input-pause payload (`source`, `target`, `call`,
+  `spec`, `prompt`, `inserted_at`) and the `use AgentCall.Input` marker. Every
+  tool a marked module declares is an input tool: its schema still reaches the
+  model through `ToolCall.describe/2`, but inside `AgentCall` the function is
+  never invoked and a call pauses with the assembled call and its spec.
+- `resume/3` takes exactly one of `approval:` or `input:` (`{:answer, term}` or
+  `{:cancel, term}`), matching `Pending.kind`. A tool-target answer is that
+  call's rendered result and the rest of the turn runs; a cancel is an
+  `is_error` result. A turn-target answer is one user message and the same model
+  turn continues; a cancel returns `{:exhausted, _}` with
+  `halt_reason: {:input, reason}` and sends no request.
+- `Pending.kind` (`:approval | :input`), `Pending.input`, and `approval`
+  nilable. Both pause kinds serialize with `:erlang.term_to_binary/1`, carry
+  the results, remaining calls, counters and `last_usage`, and can pause again
+  after a resume.
+- `prompt:`: a one-arity caller policy at `:turn` and `{:tool, call}`
+  boundaries. It returns `:cont` or `{:ask, payload}`; an ask pauses as an
+  input pause with `source: :policy`. It runs again after a resume and must
+  inspect the transcript or results. A raise, throw, exit or malformed return is
+  a `:configuration` error.
+- `:input_required` in the event union; `:run_started` reports `prompt?:` and
+  `input_tools:`. Approval and input both finish as `:pending`, discriminated by
+  `Pending.kind`.
+- A marked input tool's call is checked before the `prompt:` policy, and the
+  tool-phase policy before approval; an `arguments_error` still becomes an
+  `is_error` result instead of a pause.
+
+### Changed
+
+- `Pending` is not compatible with 0.1: `kind` and `input` are new and
+  `approval` is nilable. The four outcomes and the approval flow are unchanged;
+  a consumer of the event union needs a catch-all for `:input_required`, and a
+  `halt_reason` consumer needs `{:input, term}`.
+- No new runtime dependency, process, store or application config. The library
+  does not validate an input answer against a JSON schema; the caller's UI owns
+  that.
+
+## 0.1.0 - 2026-11-25
+
+### Added
+
 - `AgentCall.run/3`: one call runs the tool loop over `llm_call`.
   `request.tools` is the only tool list, and each call it produces goes through
   `ToolCall.run/4`.

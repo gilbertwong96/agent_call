@@ -329,8 +329,9 @@ reason plus provider-specific error detection.
 
 1. **Loop** — sends a turn, reads tool calls, enforces the budget, builds the
    transcript, counts usage.
-2. **Dispatch** — derives `name -> module` from `request.tools`, runs calls
-   serially through `ToolCall.run/4`, renders results.
+2. **Dispatch** — derives `name -> %AgentCall.Dispatch.Tool{}` (runner, spec,
+   input marker) from `request.tools`, runs calls serially through
+   `ToolCall.run/4`, renders results.
 3. **Stream fold** — when enabled, folds events into the same response content
    the non-streaming path decodes.
 4. **Observer** — emits `%AgentCall.Event{}` at step, token, tool and approval
@@ -521,11 +522,12 @@ For `kind: :input`, §22.5 defines the continuation: a tool-target answer is a
 the next request; a cancel is an `is_error` result for a tool and
 `{:exhausted, halt_reason: {:input, reason}}` for a turn.
 
-The budget follows the run, not the call. The paused turn already passed both
-budget guards, so `resume/3` finishes it; the next turn's entry checks the budget
-against `pending.steps`. Lowering `max_steps:` below the steps already taken
-therefore stops the loop before the next model turn, not in the middle of the
-paused one.
+The budget follows the run, not the call. A resumed tool-target pause already
+passed both budget guards, so `resume/3` finishes it and the next model turn
+checks the budget against `pending.steps`. A turn-target pause happened before
+the request, so its answer's model turn is checked against `pending.steps` first.
+Lowering `max_steps:` below the steps already taken therefore stops the loop
+before a model turn, not in the middle of a paused tool target.
 
 A resumed run can pause again on a later call in the same turn: it returns a new
 `Pending` with the updated `results`, `remaining` and counters.
@@ -695,7 +697,7 @@ retry. The policy is the prevention; the provider error is the fallback.
 
 ```
 run(client, request, opts):
-  tools = dispatch_map(request.tools)           # name -> module, via ToolCall.describe/2
+  tools = dispatch_map(request.tools)           # name -> Tool, via ToolCall.describe/2
   turn(1, request.messages, counters, tools, opts, request)
 
 turn(step, messages, counters, tools, opts, request):
@@ -782,7 +784,8 @@ user message (turn target) or a tool result (tool target), never a new outcome.
 `request.tools` accepts `module`, `{module, opts}`, and `%LlmCall.ToolSpec{}`
 (`llm_call` normalizes them per codec). Dispatch is built from the modules only:
 `ToolCall.describe(module, codec_opts)` yields `%{module:, name:, ...}` per tool,
-so `name -> module` needs no extra declaration and cannot drift from the schema
+so `name -> %AgentCall.Dispatch.Tool{}` (the runner, the derived spec and the
+input marker) needs no extra declaration and cannot drift from the schema
 actually sent. `{module, opts}` reuses the codec options `llm_call` already
 threads (`strict:`), not `tool_call` run options; run options live in
 `tool_opts:`.

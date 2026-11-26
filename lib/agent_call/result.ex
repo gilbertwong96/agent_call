@@ -7,10 +7,11 @@ defmodule AgentCall.Result do
   `LlmCall.stop_reason()`.
 
   `response` and `stop_reason` are `nil` when there is no response to report: a
-  context policy stopped before the first request, or a resumed run had no new
+  context policy stopped before the first request, a resumed run had no new
   model turn — its next step was already beyond `max_steps:`, or the context
-  policy stopped before it. `Pending` does not carry the paused turn's response,
-  so a resumed run reports none rather than an invented one.
+  policy stopped before it — or a turn-phase input prompt was cancelled before
+  the request. `Pending` does not carry the paused turn's response, so a resumed
+  run reports none rather than an invented one.
 
   `halt_reason` is `nil` for a normal finish, `:budget` when the step budget
   stopped dispatch, `{:context, reason}` when the context policy stopped the

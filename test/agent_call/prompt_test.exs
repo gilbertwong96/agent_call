@@ -1017,8 +1017,8 @@ defmodule AgentCall.PromptTest do
       {%{pending | remaining: [call]}, "no remaining calls"},
       {%{pending | results: [result]}, "no results"},
       {%{pending | input: %{pending.input | source: :model}}, "source :policy"},
-      {%{pending | input: %{pending.input | call: call}}, "call: nil"},
-      {%{pending | input: %{pending.input | spec: spec}}, "spec: nil"}
+      {%{pending | input: %{pending.input | call: call}}, "got: call %LlmCall.ToolCall"},
+      {%{pending | input: %{pending.input | spec: spec}}, "and spec %LlmCall.ToolSpec"}
     ]
 
     for {wrong, expected} <- cases do

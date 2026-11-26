@@ -78,15 +78,16 @@ defmodule AgentCall do
   approval request stores no call id), and `pending.input.call` by the head's
   call id, name and arguments. A mismatch is a `:configuration` error.
 
-  The paused turn already passed the step-budget guards, so it finishes even if
-  `max_steps:` is now lower. The next model turn checks the budget against the
-  steps already taken. When that check stops the resumed run,
-  `{:exhausted, result}` carries `response: nil` and `stop_reason: nil`, because
-  the paused turn's response is not stored in `Pending`; `halt_reason: :budget`,
-  the counters and the transcript describe the ending. A `context:` policy
-  supplied to `resume/3` runs before the next model request, not before the
-  re-dispatched head call; a policy stop there has the same nil `response` and
-  `stop_reason`, with `halt_reason: {:context, reason}`.
+  A resumed tool-target pause already passed the step-budget guards, so it
+  finishes even if `max_steps:` is now lower. A turn-target pause's answer
+  starts the model turn it paused before, so the budget is checked against the
+  steps already taken before that request. When that check stops the resumed
+  run, `{:exhausted, result}` carries `response: nil` and `stop_reason: nil`,
+  because the paused turn's response is not stored in `Pending`;
+  `halt_reason: :budget`, the counters and the transcript describe the ending.
+  A `context:` policy supplied to `resume/3` runs before the next model request,
+  not before the re-dispatched head call; a policy stop there has the same nil
+  `response` and `stop_reason`, with `halt_reason: {:context, reason}`.
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.

@@ -10,7 +10,8 @@
       "AgentCall.Pending",
       "AgentCall.Error",
       "AgentCall.Event",
-      "AgentCall.Context"
+      "AgentCall.Context",
+      "AgentCall.Input"
     ]
   ]
 ]

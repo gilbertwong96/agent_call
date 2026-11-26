@@ -2,9 +2,9 @@
 
 Run the tool loop `llm_call` leaves to the caller. `AgentCall` sends the request,
 runs the tool calls the model asks for with `tool_call`, appends their results,
-and repeats until the model asks for no more tools or `max_steps:` is spent. It is
-two functions over data: no process, no store, no application config, no global
-state.
+and repeats until the model asks for no more tools or `max_steps:` is spent. It
+can pause for approval or for input and resume from data. It is two functions
+over data: no process, no store, no application config, no global state.
 
 ## Installation
 
@@ -44,6 +44,19 @@ defmodule MyApp.Weather do
   def get_weather(city), do: {:ok, %{city: city, temp: 21.5}}
 end
 
+defmodule MyApp.AskUser do
+  use AgentCall.Input
+
+  @doc """
+  Ask the user to choose an environment.
+
+  ## Parameters
+    * `question` - the question to show
+  """
+  @spec choose(question :: String.t()) :: {:ok, String.t()}
+  def choose(question), do: {:ok, question}
+end
+
 defmodule MyApp.OpenAI do
   use LlmCall.Provider,
     base_url: "https://api.openai.com",
@@ -63,7 +76,7 @@ defmodule MyApp.Assistant do
           content: [%LlmCall.Content.Text{text: question}]
         }
       ],
-      tools: [MyApp.Weather]
+      tools: [MyApp.Weather, MyApp.AskUser]
     }
 
     AgentCall.run(client, request, max_steps: 6)
@@ -80,8 +93,8 @@ so it cannot rot; it makes no call on its own.
 | Outcome | Meaning |
 | --- | --- |
 | `{:ok, result}` | The model asked for no more tools. `result.stop_reason` still reports the provider's finish, for example `:max_tokens` or `:content_filter`. |
-| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget` or `{:context, reason}`, and `result.transcript` holds what the model asked for. |
-| `{:pending, pending}` | A tool call needs approval. `pending` is data: store it and resume later. |
+| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}`, and `result.transcript` holds what the model asked for. |
+| `{:pending, pending}` | A call needs approval or input. `pending.kind` says which; `pending` is data: store it and resume later. |
 | `{:error, error}` | The run failed. `error.kind` is `:configuration`, `:llm` or `:tool`; an `:llm` error carries the `%LlmCall.Error{}` in `cause`. |
 
 ### Approval
@@ -104,12 +117,90 @@ A denial (`approval: :denied`) becomes an `is_error` result the model reads, not
 an abort. `Pending` is serializable, and `resume/3` takes the same options as
 `run/3`.
 
+### Input
+
+A module that `use AgentCall.Input` marks every tool it declares as an input
+tool. The schema is still derived from `@doc`/`@spec` and offered to the model,
+but inside `AgentCall` the function never runs: a call pauses with the assembled
+call, its spec, and `source: :model`. In the usage example above, `MyApp.AskUser`
+is marked; a call to its `choose` tool pauses like this:
+
+```elixir
+request = %LlmCall.Request{
+  model: "gpt-4o",
+  messages: [
+    %LlmCall.Message{
+      role: :user,
+      content: [%LlmCall.Content.Text{text: "Deploy which environment?"}]
+    }
+  ],
+  tools: [MyApp.AskUser]
+}
+
+{:pending, %AgentCall.Pending{kind: :input} = pending} =
+  AgentCall.run(client, request, max_steps: 6)
+
+# The question and options are `pending.input.call.arguments`; the UI asks,
+# then the answer becomes that call's result:
+{:ok, result} = AgentCall.resume(client, pending, input: {:answer, "staging"})
+```
+
+`use AgentCall.Input` is the identity: there is no `input_tool:` option and no
+reserved name. A module can declare several tools; every one of them is an
+input tool. A marked module used outside `AgentCall` calls its functions
+normally.
+
+A caller or policy can also ask at a boundary with `prompt:`. It is a one-arity
+function over the current `AgentCall.Input.info()` and returns `:cont` or
+`{:ask, payload}`; a raise, throw, exit or malformed return is a
+`:configuration` error:
+
+```elixir
+prompt = fn info ->
+  case info.phase do
+    :turn -> :cont
+    {:tool, %LlmCall.ToolCall{name: "get_weather"}} -> {:ask, %{question: "Which city?"}}
+    {:tool, _call} -> :cont
+  end
+end
+
+AgentCall.run(client, request, prompt: prompt)
+```
+
+A turn-phase ask pauses before the request; a tool-phase ask pauses before
+`ToolCall.run/4`, so it wins over approval. The input-tool marker wins over the
+policy, and the policy sees `phase`, `step`, `max_steps:`, the last response's
+`usage`, the `request`, the `messages`, and the call's `module`/`spec` where
+applicable. It runs again after a resume, so it must inspect `info.messages` (or
+the results) and return `:cont` once it has asked; the library keeps no
+already-asked state.
+
+`resume/3` takes `input:` for an input pause:
+
+- `{:answer, value}` is rendered with `format_result:` and capped by
+  `max_result_bytes:`. For a tool target it becomes that call's result, exactly
+  as if the tool had returned it; for a turn target it becomes one user message
+  and the same model turn continues.
+- `{:cancel, reason}` is an `is_error` result for a tool target (the turn
+  continues and the model reads the refusal), or `{:exhausted, result}` with
+  `halt_reason: {:input, reason}` for a turn target (no request is sent).
+
+An empty or whitespace answer becomes `"(no output)"`. The library does not
+validate an answer against the tool's JSON schema; the caller's UI owns that and
+any term is rendered. `Pending` is still the whole state: a turn with several
+calls can pause more than once, and every pause serializes with
+`:erlang.term_to_binary/1`.
+
 ### Events
 
 `on_event:` observes a run without changing it. The function runs synchronously
 in the loop's process, its return value is ignored, and a raise, throw or exit
-in it is caught. Events cover run, context, step, tool, approval and delta
-boundaries; `:run_started` is first and `:finished` is last.
+in it is caught. The event types are `:run_started`, `:context_updated`,
+`:step_started`, `:text_delta`, `:thinking_delta`, `:tool_call_started`,
+`:tool_result`, `:step_finished`, `:approval_required`, `:input_required` and
+`:finished`. `:run_started` is first and `:finished` is last. Approval and input
+both finish as `:pending`, discriminated by `Pending.kind`; `:run_started` also
+reports `prompt?:` and the marked `input_tools:`.
 
 ```elixir
 AgentCall.run(client, request, on_event: fn event -> IO.inspect(event.type) end)

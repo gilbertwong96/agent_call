@@ -222,4 +222,32 @@ defmodule AgentCall.TestTools do
       {:ok, question <> " -> " <> Enum.join(options, ", ")}
     end
   end
+
+  defmodule Preferences do
+    @moduledoc """
+    A marked input module with two tools, proving every tool it declares is an
+    input tool.
+
+    The tool names do not collide with `TestTools.Ask`'s `ask`, so a test can
+    put both modules in one `request.tools`. Each function records an invocation
+    in `AgentCall.TestTools.Counter`, so a test that expects a pause fails if the
+    dispatch ran either.
+    """
+
+    use AgentCall.Input
+
+    @doc "Ask which environment. ## Parameters * `question` - the question"
+    @spec environment(question :: String.t()) :: {:ok, String.t()}
+    def environment(question) do
+      AgentCall.TestTools.Counter.increment()
+      {:ok, question}
+    end
+
+    @doc "Ask for a confirmation. ## Parameters * `answer` - the answer"
+    @spec confirm(answer :: String.t()) :: {:ok, String.t()}
+    def confirm(answer) do
+      AgentCall.TestTools.Counter.increment()
+      {:ok, answer}
+    end
+  end
 end

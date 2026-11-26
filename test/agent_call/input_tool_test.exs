@@ -479,6 +479,68 @@ defmodule AgentCall.InputToolTest do
     assert [_] = TestHTTPServer.requests()
   end
 
+  test "a marked module with several tools makes every tool an input pause" do
+    TestHTTPServer.put_responses([
+      tool_calls([
+        {"environment", %{"question" => "which env?"}, "call_1"},
+        {"confirm", %{"answer" => "yes"}, "call_2"}
+      ]),
+      text("done")
+    ])
+
+    request = request([TestTools.Preferences])
+
+    names =
+      AgentCall.TestTools.Preferences
+      |> Elixir.ToolCall.describe()
+      |> Enum.map(& &1.name)
+      |> Enum.sort()
+
+    assert names == ["confirm", "environment"]
+
+    on_event = fn event -> send(self(), {:event, event}) end
+
+    assert {:pending, %Pending{kind: :input} = first} =
+             AgentCall.run(TestProvider.for_test(), request, on_event: on_event)
+
+    assert %Input{
+             source: :model,
+             call: %ToolCall{id: "call_1", name: "environment"}
+           } = first.input
+
+    assert %ToolSpec{name: "environment"} = first.input.spec
+    assert Enum.map(first.remaining, & &1.name) == ["environment", "confirm"]
+
+    [run_started | _] = events()
+    assert run_started.data.input_tools == ["confirm", "environment"]
+
+    assert {:pending, %Pending{kind: :input} = second} =
+             AgentCall.resume(TestProvider.for_test(), first,
+               input: {:answer, "staging"},
+               on_event: on_event
+             )
+
+    assert %Input{
+             source: :model,
+             call: %ToolCall{id: "call_2", name: "confirm"}
+           } = second.input
+
+    assert %ToolSpec{name: "confirm"} = second.input.spec
+    assert Enum.map(second.results, & &1.content) == ["staging"]
+    assert second.tool_calls == 1
+
+    assert {:ok, %Result{transcript: transcript}} =
+             AgentCall.resume(TestProvider.for_test(), second,
+               input: {:answer, "yes"},
+               on_event: on_event
+             )
+
+    assert [_, _, %Message{role: :user, content: results}, _] = transcript
+    assert Enum.map(results, & &1.name) == ["environment", "confirm"]
+    assert Enum.map(results, & &1.content) == ["staging", "yes"]
+    assert TestTools.Counter.calls() == 0
+  end
+
   defp ask_args, do: %{"question" => "which env?", "options" => ["staging", "prod"]}
 
   defp request(tools) do
