@@ -285,6 +285,16 @@ defmodule AgentCall.PendingTest do
 
     assert remaining_message =~ "Pending.remaining"
 
+    assert {:error, %Error{kind: :configuration, message: remaining_element_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{valid | remaining: [call, :bad]},
+               approval: :granted
+             )
+
+    assert remaining_element_message =~
+             "Pending.remaining contains a non-%LlmCall.ToolCall{} element: :bad"
+
     assert {:error, %Error{kind: :configuration, message: input_message}} =
              AgentCall.resume(
                TestProvider.for_test(),
@@ -300,6 +310,20 @@ defmodule AgentCall.PendingTest do
              )
 
     assert results_message =~ "Pending.results is not a list"
+
+    assert {:error, %Error{kind: :configuration, message: result_slot_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{
+                 valid
+                 | transcript: [%Message{role: :assistant, content: [call, call]}],
+                   results: [:bad, nil]
+               },
+               approval: :granted
+             )
+
+    assert result_slot_message =~
+             "Pending.results contains a non-%LlmCall.ToolResult{} slot: :bad"
 
     assert {:error, %Error{kind: :configuration, message: length_message}} =
              AgentCall.resume(TestProvider.for_test(), %{valid | results: []}, approval: :granted)

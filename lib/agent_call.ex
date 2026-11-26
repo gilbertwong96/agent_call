@@ -249,12 +249,18 @@ defmodule AgentCall do
     {:error, configuration("Pending has no call left to resume")}
   end
 
-  defp check_remaining(%Pending{remaining: [call | _]})
-       when not is_struct(call, LlmCall.ToolCall) do
-    {:error, configuration("Pending.remaining does not start with a %LlmCall.ToolCall{}")}
-  end
+  defp check_remaining(%Pending{remaining: remaining}) do
+    case Enum.find(remaining, &(not is_struct(&1, LlmCall.ToolCall))) do
+      nil ->
+        :ok
 
-  defp check_remaining(%Pending{}), do: :ok
+      invalid ->
+        {:error,
+         configuration(
+           "Pending.remaining contains a non-%LlmCall.ToolCall{} element: #{inspect(invalid)}"
+         )}
+    end
+  end
 
   # The paused turn's slots must describe the assistant calls and the calls left
   # to dispatch: a malformed Pending would otherwise crash in the slot merge
@@ -262,7 +268,8 @@ defmodule AgentCall do
   defp check_results(%Pending{transcript: transcript, results: results, remaining: remaining}) do
     with {:ok, call_count} <- assistant_call_count(transcript),
          :ok <- check_results_list(results),
-         :ok <- check_results_length(results, call_count) do
+         :ok <- check_results_length(results, call_count),
+         :ok <- check_result_slots(results) do
       check_nil_slots(results, remaining)
     end
   end
@@ -295,6 +302,19 @@ defmodule AgentCall do
      configuration(
        "Pending.results has #{length(results)} slot(s) for #{call_count} assistant tool call(s)"
      )}
+  end
+
+  defp check_result_slots(results) do
+    case Enum.find(results, &(not is_nil(&1) and not is_struct(&1, LlmCall.ToolResult))) do
+      nil ->
+        :ok
+
+      invalid ->
+        {:error,
+         configuration(
+           "Pending.results contains a non-%LlmCall.ToolResult{} slot: #{inspect(invalid)}"
+         )}
+    end
   end
 
   defp check_nil_slots(results, remaining) do
