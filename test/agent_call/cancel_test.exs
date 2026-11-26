@@ -281,6 +281,61 @@ defmodule AgentCall.CancelTest do
     assert TestHTTPServer.requests() == []
   end
 
+  test "a :tools policy error is a configuration error after the response and runs no tool" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}))
+    )
+
+    cancel_when = fn
+      %{phase: :turn} -> :cont
+      %{phase: :tools} -> raise "cancel tools boom"
+    end
+
+    on_event = fn event -> send(self(), {:event, event}) end
+
+    assert {:error, %Error{kind: :configuration} = error} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               cancel_when: cancel_when,
+               on_event: on_event
+             )
+
+    assert error.message =~ "cancel_when"
+    assert TestTools.Counter.calls() == 0
+
+    events = mailbox_events()
+
+    assert Enum.map(events, & &1.type) == [
+             :run_started,
+             :step_started,
+             :step_finished,
+             :finished
+           ]
+
+    assert %{status: :error, error: ^error} = List.last(events).data
+  end
+
+  test "a :tools cancel wins over an equally due budget stop" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}))
+    )
+
+    cancel_when = fn
+      %{phase: :turn} -> :cont
+      %{phase: :tools} -> {:cancel, :cancelled_first}
+    end
+
+    assert {:exhausted, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               max_steps: 1,
+               cancel_when: cancel_when
+             )
+
+    assert result.halt_reason == {:cancelled, :cancelled_first}
+    assert result.steps == 1
+    assert result.tool_calls == 0
+    assert TestTools.Counter.calls() == 0
+  end
+
   test "a supplied run_id is carried by the result and every event" do
     TestHTTPServer.put_response(response(Fixtures.openai_chat_text("pong")))
     on_event = fn event -> send(self(), {:event, event}) end
@@ -369,10 +424,13 @@ defmodule AgentCall.CancelTest do
       %{phase: :turn} -> {:cancel, :resume_cancel}
     end
 
+    on_event = fn event -> send(self(), {:event, event}) end
+
     assert {:exhausted, %Result{} = result} =
              AgentCall.resume(TestProvider.for_test(), pending,
                approval: :granted,
-               cancel_when: cancel_when
+               cancel_when: cancel_when,
+               on_event: on_event
              )
 
     assert [_only_initial_request] = TestHTTPServer.requests()
@@ -389,6 +447,126 @@ defmodule AgentCall.CancelTest do
              %Message{role: :user, content: [%ToolResult{name: "gated", content: "approve"}]}
            ] =
              result.transcript
+
+    assert %Event{data: %{resumed?: true, cancel?: true}} = hd(mailbox_events())
+  end
+
+  test "a resumed run reports cancel?: true in :run_started" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "approve"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]), [])
+
+    on_event = fn event -> send(self(), {:event, event}) end
+
+    assert {:ok, %Result{}} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               approval: :granted,
+               cancel_when: fn _info -> :cont end,
+               on_event: on_event
+             )
+
+    assert %Event{run_id: run_id, data: %{resumed?: true, cancel?: true}} =
+             hd(mailbox_events())
+
+    assert is_binary(run_id)
+  end
+
+  test "a resume runs the paused batch under its decision and checks cancel_when only later" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "first"})),
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "second"}))
+    ])
+
+    request = request([TestTools.Gated])
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(TestProvider.for_test(), request, run_id: "run_resume_boundary")
+
+    parent = self()
+
+    cancel_when = fn info ->
+      send(parent, {:cancel_info, info})
+
+      case info.phase do
+        :turn -> :cont
+        :tools -> {:cancel, :new_batch}
+      end
+    end
+
+    assert {:exhausted, %Result{} = result} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               approval: :granted,
+               cancel_when: cancel_when
+             )
+
+    # The re-dispatched paused batch ran under the approval decision without a
+    # :tools check. The next turn's new batch was checked and cancelled.
+    infos =
+      for {:cancel_info, info} <- mailbox(),
+          do: {info.phase, info.step, info.calls && Enum.map(info.calls, & &1.name)}
+
+    assert infos == [{:turn, 2, nil}, {:tools, 2, ["gated"]}]
+    assert result.halt_reason == {:cancelled, :new_batch}
+    assert result.steps == 2
+    assert result.tool_calls == 1
+
+    assert [_, _, %Message{role: :user, content: [%ToolResult{content: "first"}]} | _] =
+             result.transcript
+
+    refute Enum.any?(
+             result.transcript,
+             &match?(%Message{role: :user, content: [%ToolResult{content: "second"}]}, &1)
+           )
+  end
+
+  test "a Pending with a nil run_id gets one on resume" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "approve"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:pending, %Pending{run_id: "run_with_id"} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]),
+               run_id: "run_with_id"
+             )
+
+    on_event = fn event -> send(self(), {:event, event}) end
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.resume(TestProvider.for_test(), %{pending | run_id: nil},
+               approval: :granted,
+               on_event: on_event
+             )
+
+    assert is_binary(result.run_id)
+    assert result.run_id != ""
+
+    events = mailbox_events()
+    refute events == []
+    assert Enum.all?(events, &(&1.run_id == result.run_id))
+    assert %Event{data: %{resumed?: true}} = hd(events)
+  end
+
+  # A hand-built pause with a non-string id is refused before anything runs.
+  test "a Pending with a malformed run_id is a configuration error" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "approve"}))
+    )
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]), [])
+
+    assert {:error, %Error{kind: :configuration, message: message}} =
+             AgentCall.resume(TestProvider.for_test(), %{pending | run_id: 123},
+               approval: :granted
+             )
+
+    assert message =~ "Pending.run_id"
+    assert [_] = TestHTTPServer.requests()
   end
 
   defp request(tools) do
@@ -406,8 +584,12 @@ defmodule AgentCall.CancelTest do
   end
 
   defp mailbox_events do
+    for {:event, %Event{} = event} <- mailbox(), do: event
+  end
+
+  defp mailbox do
     receive do
-      {:event, %Event{} = event} -> [event | mailbox_events()]
+      message -> [message | mailbox()]
     after
       0 -> []
     end

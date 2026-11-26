@@ -222,6 +222,49 @@ defmodule AgentCall.ParallelTest do
     assert result.tool_calls == 3
   end
 
+  test "a first pause at index 1 in the first wave keeps the earlier result and resumes in order" do
+    TestHTTPServer.put_responses([
+      tool_calls([
+        {"count", %{"text" => "one"}, "call_1"},
+        {"gated", %{"text" => "two"}, "call_2"},
+        {"count", %{"text" => "three"}, "call_3"}
+      ]),
+      text("done")
+    ])
+
+    assert {:pending, %Pending{} = pending} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               request([TestTools.Counting, TestTools.Gated]),
+               max_concurrency: 2
+             )
+
+    # Calls 1 and 2 are the first wave. Call 1 finishes, call 2 pauses, and call
+    # 3 was never started because a pause stops later waves.
+    assert [
+             %ToolResult{call_id: "call_1", name: "count", content: "one", is_error: false},
+             nil,
+             nil
+           ] = pending.results
+
+    assert Enum.map(pending.remaining, & &1.id) == ["call_2", "call_3"]
+    assert pending.tool_calls == 1
+    assert TestTools.Counter.calls() == 1
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               approval: :granted,
+               max_concurrency: 2
+             )
+
+    assert TestTools.Counter.calls() == 2
+
+    assert [_, _, %Message{role: :user, content: results}, _] = result.transcript
+    assert Enum.map(results, & &1.call_id) == ["call_1", "call_2", "call_3"]
+    assert Enum.map(results, & &1.content) == ["one", "two", "three"]
+    assert result.tool_calls == 3
+  end
+
   test "parallel calls run concurrently while a gated call pauses, keeping later results" do
     TestHTTPServer.put_responses([
       tool_calls([

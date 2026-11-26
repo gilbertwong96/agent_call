@@ -81,6 +81,7 @@ defmodule AgentCall.OptionsTest do
             [cancel_when: fn _info, _state -> :cont end],
             [run_id: :nope],
             [run_id: 1],
+            [run_id: ""],
             [tool_opts: :nope],
             [codec: "anthropic"],
             [codec: 1],

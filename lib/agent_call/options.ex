@@ -207,10 +207,12 @@ defmodule AgentCall.Options do
      configuration("cancel_when: must be a 1-arity function or nil, got: #{inspect(value)}")}
   end
 
-  defp validate_value(:run_id, value) when is_nil(value) or is_binary(value), do: :ok
+  defp validate_value(:run_id, value) when is_nil(value), do: :ok
+
+  defp validate_value(:run_id, value) when is_binary(value) and value != "", do: :ok
 
   defp validate_value(:run_id, value) do
-    {:error, configuration("run_id: must be a string or nil, got: #{inspect(value)}")}
+    {:error, configuration("run_id: must be a non-empty string or nil, got: #{inspect(value)}")}
   end
 
   defp validate_value(:approval, value) when value in [:granted, :denied], do: :ok
@@ -297,7 +299,11 @@ defmodule AgentCall.Options do
 
   defp configuration(message), do: %Error{kind: :configuration, message: message}
 
-  defp generated_run_id do
+  @doc false
+  # A `Pending` built by this library always has an id; one handed in with a nil
+  # id is normalized on resume so its result and events still carry a string.
+  @spec generated_run_id() :: String.t()
+  def generated_run_id do
     "run_" <>
       Integer.to_string(System.system_time(:nanosecond), 36) <>
       "-" <> Integer.to_string(:erlang.unique_integer([:positive, :monotonic]), 36)

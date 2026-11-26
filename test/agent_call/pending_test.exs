@@ -246,7 +246,7 @@ defmodule AgentCall.PendingTest do
   end
 
   test "a malformed Pending names the field that is wrong" do
-    call = %ToolCall{name: "echo", arguments: %{}}
+    call = %ToolCall{id: "call_1", name: "echo", arguments: %{}}
 
     approval = %Approval.Request{
       id: "approval_1",
@@ -259,7 +259,8 @@ defmodule AgentCall.PendingTest do
       kind: :approval,
       request: request([]),
       approval: approval,
-      transcript: [%Message{role: :user, content: [%Content.Text{text: "go"}]}],
+      transcript: [%Message{role: :assistant, content: [call]}],
+      results: [nil],
       remaining: [call]
     }
 
@@ -292,6 +293,45 @@ defmodule AgentCall.PendingTest do
              )
 
     assert input_message =~ "an approval pause must have input: nil"
+
+    assert {:error, %Error{kind: :configuration, message: results_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | results: :nope},
+               approval: :granted
+             )
+
+    assert results_message =~ "Pending.results is not a list"
+
+    assert {:error, %Error{kind: :configuration, message: length_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | results: []}, approval: :granted)
+
+    assert length_message =~ "0 slot(s) for 1 assistant tool call(s)"
+
+    assert {:error, %Error{kind: :configuration, message: nil_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{
+                 valid
+                 | transcript: [%Message{role: :assistant, content: [call, call]}],
+                   results: [nil, nil]
+               },
+               approval: :granted
+             )
+
+    assert nil_message =~ "2 nil slot(s) for 1 remaining call(s)"
+
+    assert {:error, %Error{kind: :configuration, message: transcript_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{valid | transcript: [%Message{role: :user, content: []}]},
+               approval: :granted
+             )
+
+    assert transcript_message =~ "Pending.transcript must end with the paused assistant turn"
+
+    assert {:error, %Error{kind: :configuration, message: run_id_message}} =
+             AgentCall.resume(TestProvider.for_test(), %{valid | run_id: 123}, approval: :granted)
+
+    assert run_id_message =~ "Pending.run_id"
   end
 
   test "a later gated call in the same turn pauses again with the transcript unchanged" do

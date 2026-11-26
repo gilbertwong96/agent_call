@@ -448,7 +448,12 @@ defmodule AgentCall.InputToolTest do
       {%{pending | input: :nope}, "Pending.input"},
       {%{pending | input: %{pending.input | target: :somewhere}}, "Pending.input.target"},
       {%{pending | input: %{pending.input | call: nil}}, "Pending.input.call"},
-      {%{pending | remaining: []}, "no call left"}
+      {%{pending | remaining: []}, "no call left"},
+      {%{pending | results: :nope}, "Pending.results is not a list"},
+      {%{pending | results: []}, "0 slot(s) for 1 assistant tool call(s)"},
+      {%{pending | results: [nil, nil]}, "2 slot(s) for 1 assistant tool call(s)"},
+      {%{pending | remaining: [hd(pending.remaining), hd(pending.remaining)]},
+       "1 nil slot(s) for 2 remaining call(s)"}
     ]
 
     for {wrong, expected} <- cases do

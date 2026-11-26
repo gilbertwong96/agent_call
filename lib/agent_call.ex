@@ -28,9 +28,14 @@ defmodule AgentCall do
   `request.tools` is the single source of truth: the tools the model may call
   are the tools this loop can run. Options are those of design §9.1, §23.1 and
   §23.2.
-  `cancel_when:` is checked at the two safe boundaries; `max_concurrency:`
-  controls how many of a turn's tool calls may run at once (default `1`);
-  `run_id:` is the run's correlation id, generated when omitted.
+
+  `cancel_when:` is checked at the two safe boundaries. `max_concurrency:` runs
+  a turn's calls in ordered waves of at most that many (default `1`); a later
+  wave waits for the previous one, and a pause stops later waves. With a value
+  greater than `1`, a tool-phase `prompt:` and `format_result:` run in worker
+  tasks, so a policy or renderer that relies on process-local state is the
+  caller's responsibility; `on_event:` stays in the loop's process. `run_id:`
+  is the run's correlation id, generated when omitted.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
@@ -96,9 +101,14 @@ defmodule AgentCall do
   `response` and `stop_reason`, with `halt_reason: {:context, reason}`.
 
   A resumed run keeps the `Pending`'s `run_id` and accepts the run options of
-  `run/3` except `run_id:`; a re-supplied `cancel_when:` is checked at the same
-  safe boundaries as the original run, and a re-supplied `max_concurrency:`
-  controls the resumed batch (default `1`).
+  `run/3` except `run_id:`. A re-supplied `max_concurrency:` is a wave size and
+  controls the resumed batch (default `1`): a parallel pause resumed without it
+  runs serially. As in `run/3`, a value greater than `1` runs the tool-phase
+  `prompt:` and `format_result:` in worker tasks. A re-supplied `cancel_when:`
+  is checked at each new turn entry and before a new tool batch; it is not
+  checked before the paused batch this function re-dispatches, because that
+  batch runs under the explicit approval/input decision and was already
+  admitted by the original run.
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
@@ -108,7 +118,7 @@ defmodule AgentCall do
     with {:ok, config} <- Options.resume(opts),
          :ok <- check_decision(pending, config),
          {:ok, tools} <- Dispatch.map(pending.request.tools) do
-      config = %{config | run_id: pending.run_id}
+      config = %{config | run_id: pending.run_id || Options.generated_run_id()}
 
       Telemetry.run(config, fn ->
         notify_started(config, tools, true)
@@ -175,10 +185,12 @@ defmodule AgentCall do
   end
 
   defp check_decision(%Pending{kind: :approval} = pending, %Options{}) do
-    with :ok <- check_request(pending),
+    with :ok <- check_run_id(pending),
+         :ok <- check_request(pending),
          :ok <- check_approval(pending),
          :ok <- check_approval_input(pending),
-         :ok <- check_remaining(pending) do
+         :ok <- check_remaining(pending),
+         :ok <- check_results(pending) do
       check_approval_head(pending)
     end
   end
@@ -192,14 +204,16 @@ defmodule AgentCall do
   end
 
   defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}} = pending, %Options{}) do
-    with :ok <- check_request(pending) do
+    with :ok <- check_run_id(pending), :ok <- check_request(pending) do
       check_turn_input(pending)
     end
   end
 
   defp check_decision(%Pending{kind: :input} = pending, %Options{}) do
-    with :ok <- check_request(pending),
-         :ok <- check_remaining(pending) do
+    with :ok <- check_run_id(pending),
+         :ok <- check_request(pending),
+         :ok <- check_remaining(pending),
+         :ok <- check_results(pending) do
       check_input(pending)
     end
   end
@@ -215,6 +229,18 @@ defmodule AgentCall do
 
   defp check_request(%Pending{}), do: :ok
 
+  # A library-built run always has an id. A hand-built Pending may leave it nil;
+  # `resume/3` generates one for it, and any other malformed value is refused
+  # here so events cannot carry a non-string id.
+  defp check_run_id(%Pending{run_id: nil}), do: :ok
+
+  defp check_run_id(%Pending{run_id: run_id}) when is_binary(run_id) and run_id != "", do: :ok
+
+  defp check_run_id(%Pending{run_id: run_id}) do
+    {:error,
+     configuration("Pending.run_id must be a non-empty string or nil, got: #{inspect(run_id)}")}
+  end
+
   defp check_remaining(%Pending{remaining: remaining}) when not is_list(remaining) do
     {:error, configuration("Pending.remaining is not a list of %LlmCall.ToolCall{}")}
   end
@@ -229,6 +255,60 @@ defmodule AgentCall do
   end
 
   defp check_remaining(%Pending{}), do: :ok
+
+  # The paused turn's slots must describe the assistant calls and the calls left
+  # to dispatch: a malformed Pending would otherwise crash in the slot merge
+  # instead of being refused as a configuration error.
+  defp check_results(%Pending{transcript: transcript, results: results, remaining: remaining}) do
+    with {:ok, call_count} <- assistant_call_count(transcript),
+         :ok <- check_results_list(results),
+         :ok <- check_results_length(results, call_count) do
+      check_nil_slots(results, remaining)
+    end
+  end
+
+  defp assistant_call_count(transcript) when is_list(transcript) do
+    case List.last(transcript) do
+      %LlmCall.Message{role: :assistant, content: content} when is_list(content) ->
+        {:ok, Enum.count(content, &is_struct(&1, LlmCall.ToolCall))}
+
+      _other ->
+        {:error, configuration("Pending.transcript must end with the paused assistant turn")}
+    end
+  end
+
+  defp assistant_call_count(_transcript) do
+    {:error, configuration("Pending.transcript is not a list of %LlmCall.Message{}")}
+  end
+
+  defp check_results_list(results) when is_list(results), do: :ok
+
+  defp check_results_list(results) do
+    {:error,
+     configuration("Pending.results is not a list of result slots, got: #{inspect(results)}")}
+  end
+
+  defp check_results_length(results, call_count) when length(results) == call_count, do: :ok
+
+  defp check_results_length(results, call_count) do
+    {:error,
+     configuration(
+       "Pending.results has #{length(results)} slot(s) for #{call_count} assistant tool call(s)"
+     )}
+  end
+
+  defp check_nil_slots(results, remaining) do
+    nils = Enum.count(results, &is_nil/1)
+
+    if nils == length(remaining) do
+      :ok
+    else
+      {:error,
+       configuration(
+         "Pending.results has #{nils} nil slot(s) for #{length(remaining)} remaining call(s)"
+       )}
+    end
+  end
 
   # The approval request stores no call id, so the head call's name and parsed
   # arguments are the strongest check the data allows.
