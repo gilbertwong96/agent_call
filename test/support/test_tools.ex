@@ -266,31 +266,39 @@ defmodule AgentCall.TestTools do
     The inner-agent call the agent-tool test modules share.
 
     The fixture server scripts the inner responses, so a test controls the
-    inner run through the wire. Every call supplies the inner `run_id` the
-    integration test asserts; the calling tool module adds the helper options it
-    proves.
+    inner run through the wire. `run/2` supplies the inner `run_id` the
+    integration test asserts; `run_without_run_id/2` leaves it to the loop. The
+    calling tool module adds the helper options it proves.
     """
 
     @inner_tools [AgentCall.TestTools.Counting, AgentCall.TestTools.Gated]
 
     @spec run(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
     def run(topic, opts) when is_binary(topic) do
+      inner_run(topic, Keyword.put_new(opts, :run_id, "inner-run"))
+    end
+
+    @doc "Run the inner agent without a supplied `run_id:`."
+    @spec run_without_run_id(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+    def run_without_run_id(topic, opts) when is_binary(topic), do: inner_run(topic, opts)
+
+    defp inner_run(topic, opts) do
       AgentCall.AgentTool.run(
         AgentCall.TestProvider.for_test(),
         %LlmCall.Request{model: "test", messages: [], tools: @inner_tools},
         "Research: " <> topic,
-        Keyword.put_new(opts, :run_id, "inner-run")
+        opts
       )
     end
 
     @doc "Grant the inner approval pause and refuse any other pause."
     @spec approve(AgentCall.Pending.t()) :: AgentCall.AgentTool.pending_decision()
     def approve(%AgentCall.Pending{kind: :approval}), do: {:approval, :granted}
-    def approve(_pending), do: {:error, :unexpected_pause}
+    def approve(_pending), do: {:error, {:unexpected_pause}}
 
     @doc "Ask for input before the inner run's first model request."
     @spec ask(map()) :: :cont | {:ask, term()}
-    def ask(%{phase: :turn} = _info), do: {:ask, :sub_agent_input}
+    def ask(%{phase: :turn, step: 1}), do: {:ask, :sub_agent_input}
     def ask(_info), do: :cont
 
     @doc "Cancel the inner input pause."
@@ -350,5 +358,39 @@ defmodule AgentCall.TestTools do
         on_pending: &AgentCall.TestTools.SubAgent.cancel/1
       )
     end
+  end
+
+  defmodule GeneratedRunResearchAgent do
+    @moduledoc "A sub-agent tool that lets the inner loop generate the inner run id."
+
+    use ToolCall
+
+    @doc """
+    Research a topic with a sub-agent that has no supplied inner run id.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic) do
+      AgentCall.TestTools.SubAgent.run_without_run_id(topic,
+        on_pending: &AgentCall.TestTools.SubAgent.approve/1
+      )
+    end
+  end
+
+  defmodule UnresolvedResearchAgent do
+    @moduledoc "A sub-agent tool whose inner approval pause has no resolver."
+
+    use ToolCall
+
+    @doc """
+    Research a topic with a sub-agent that cannot resolve an inner pause.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic), do: AgentCall.TestTools.SubAgent.run(topic, [])
   end
 end

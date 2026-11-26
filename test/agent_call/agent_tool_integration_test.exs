@@ -169,6 +169,61 @@ defmodule AgentCall.AgentToolIntegrationTest do
     assert %{"role" => "tool", "content" => "gated"} = List.last(inner_messages)
   end
 
+  test "an inner run with no supplied run_id gets a generated id distinct from the outer run" do
+    TestHTTPServer.put_responses([
+      outer_call("research", %{"topic" => "elixir"}),
+      response(Fixtures.openai_chat_text("inner answer")),
+      response(Fixtures.openai_chat_text("outer final"))
+    ])
+
+    attach_handler()
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               outer_request([TestTools.GeneratedRunResearchAgent]),
+               run_id: "outer-run"
+             )
+
+    assert LlmCall.Response.text(result.response) == "outer final"
+
+    run_starts =
+      for {_measurements, metadata} <- spans(telemetry_messages(), :run, :start),
+          do: metadata
+
+    assert [%{run_id: "outer-run"}, %{run_id: inner_id}] = run_starts
+
+    assert is_binary(inner_id)
+    assert inner_id != "outer-run"
+  end
+
+  test "an unresolved inner approval is an outer error result and the inner tool does not run" do
+    TestHTTPServer.put_responses([
+      outer_call("research", %{"topic" => "elixir"}),
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "gated"}, "inner_1")),
+      response(Fixtures.openai_chat_text("outer final"))
+    ])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               outer_request([TestTools.UnresolvedResearchAgent]),
+               run_id: "outer-run"
+             )
+
+    assert LlmCall.Response.text(result.response) == "outer final"
+
+    assert [_, _, %Message{role: :user, content: [tool_result]}, _] = result.transcript
+
+    assert %ToolResult{name: "research", content: content, is_error: true} = tool_result
+    assert content == inspect({:pending, :approval})
+    assert TestTools.Counter.calls() == 0
+
+    assert [_, _, outer_final] = TestHTTPServer.requests()
+    assert %{"messages" => outer_messages} = JSON.decode!(outer_final.body)
+    assert %{"role" => "tool", "content" => ^content} = List.last(outer_messages)
+  end
+
   test "an empty inner final text is the outer (no output) tool result" do
     TestHTTPServer.put_responses([
       outer_call("research", %{"topic" => "elixir"}),

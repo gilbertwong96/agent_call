@@ -417,6 +417,27 @@ defmodule AgentCall.AgentToolTest do
     assert TestHTTPServer.requests() == []
   end
 
+  test "a non-keyword options argument is an inner configuration error" do
+    cases = [:not_a_list, %{run_id: "inner-run"}, [1, 2]]
+
+    for opts <- cases do
+      assert {:error, {:inner, :configuration, message}} =
+               AgentTool.run(TestProvider.for_test(), request([user("ping")]), "go", opts)
+
+      assert message =~ "keyword list"
+    end
+
+    assert TestHTTPServer.requests() == []
+  end
+
+  test "a value that is not a %LlmCall.Request{} is an inner configuration error" do
+    assert {:error, {:inner, :configuration, message}} =
+             AgentTool.run(TestProvider.for_test(), %{model: "test"}, "go", [])
+
+    assert message =~ "%LlmCall.Request{}"
+    assert TestHTTPServer.requests() == []
+  end
+
   test "on_event observes the inner run and its resume with one run_id in the caller's process" do
     TestHTTPServer.put_responses([
       response(Fixtures.openai_chat_tool_call("count", %{"text" => "gated"}, "call_1")),
