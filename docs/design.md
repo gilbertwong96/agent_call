@@ -1002,7 +1002,8 @@ usage has `usage: nil`, not a zeroed struct.
 `lib/agent_call/result.ex`, `pending.ex`, `error.ex`, `event.ex` and `input.ex`
 hold the public structs; `context.ex` and `cancel.ex` hold the
 `AgentCall.Context` and `AgentCall.Cancel` policy types; `input.ex` also holds
-the `use AgentCall.Input` macro and the prompt-policy types.
+the `use AgentCall.Input` macro and the prompt-policy types; `agent_tool.ex`
+holds `AgentCall.AgentTool.run/4` and its types.
 The loop, the dispatch map, the result renderer and the stream accumulator are
 internal modules; their names and boundaries are the builder's, and nothing
 outside the package may depend on them.
@@ -1807,3 +1808,197 @@ explicit step; the release task stops at `mix hex.build` / `mix hex.publish
 The internal modules for the cancel call site, the parallel batch, and the
 telemetry spans; the exact span names beyond the four prefixes; the generated
 `run_id` format; and the order of the per-call telemetry metadata fields.
+
+## 24. Agent as a tool (0.1.0)
+
+Status: first-release extension, approved 2026-11-25. Part of `0.1.0`; no version
+bump and no publish. This section extends §9, §15–§21.
+
+### 24.1 Intent
+
+An agent often needs a sub-agent: the outer model calls one tool, that tool runs
+a complete inner `AgentCall.run/3`, and the inner final answer comes back as the
+outer tool result. The helper is a function, not a process and not a second
+runtime. The inner run executes synchronously in the outer tool's task; the outer
+loop still returns its four outcomes.
+
+### 24.2 API
+
+```elixir
+@type input :: String.t() | [LlmCall.Message.t()]
+
+@type pending_decision ::
+        {:approval, :granted | :denied}
+        | {:input, {:answer, term()} | {:cancel, term()}}
+        | {:error, term()}
+
+@spec AgentCall.AgentTool.run(
+        LlmCall.Client.t(),
+        LlmCall.Request.t(),
+        input(),
+        keyword()
+      ) :: {:ok, String.t()} | {:error, term()}
+```
+
+`input` is a string, which becomes one user `LlmCall.Message`, or a list of
+messages appended to `request.messages`. The helper copies the request; it does
+not mutate the caller's struct. The inner request keeps its system prompt, model
+and tools; the caller decides whether it starts from an empty history.
+
+`opts` are the inner `AgentCall.run/3` options (`max_steps:`, `stream:`,
+`tool_opts:`, `max_result_bytes:`, `format_result:`, `context:`, `prompt:`,
+`on_event:`, `input_tool:`, `cancel_when:`, `max_concurrency:`, `codec:`,
+`headers:`, `run_id:`), plus two helper-only keys:
+
+- `on_pending:` — a 1-arity control callback or `nil`; see §24.3.
+- `on_result:` — a 1-arity observation callback for the inner terminal
+  `AgentCall.Result`, or `nil`; see §24.4.
+
+The helper-only keys are not forwarded to `AgentCall.run/3`. `run_id:` is
+forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
+`context:`, `prompt:`, `tool_opts:`, the step/stream/parallel options and
+`codec:`/`headers:` are re-supplied on every inner resume.
+
+A tool module is ordinary `ToolCall` code:
+
+```elixir
+defmodule MyApp.Tools.Research do
+  use ToolCall
+
+  @doc """
+  Research a topic.
+
+  ## Parameters
+    * `topic` - the topic
+  """
+  @spec research(topic :: String.t()) :: term()
+  def research(topic) do
+    AgentCall.AgentTool.run(
+      MyApp.LLM,
+      %LlmCall.Request{
+        model: "fast",
+        system: "You are a researcher.",
+        tools: [MyApp.ResearchTools]
+      },
+      "Research: #{topic}",
+      max_steps: 4,
+      tool_opts: [approval: :granted],
+      on_pending: fn
+        %AgentCall.Pending{kind: :approval} -> {:approval, :granted}
+        _ -> {:error, :needs_human}
+      end,
+      on_event: &MyApp.SubAgentUI.event/1,
+      on_result: &MyApp.Metrics.record/1
+    )
+  end
+end
+```
+
+The outer request lists `MyApp.Tools.Research`; the outer model calls it; the
+inner loop runs; the outer tool result is the inner final text.
+
+### 24.3 Nested pauses
+
+The outer loop understands only its own `Pending`; the helper does not propagate
+an inner approval/input pause to the outer loop or outer human. Instead:
+
+- If `on_pending:` is `nil`, an inner `{:pending, %Pending{}}` returns
+  `{:error, {:pending, pending.kind}}`. The outer model sees an `is_error` tool
+  result; the inner run is not resumed.
+- If `on_pending:` is set, the helper calls it with the inner `%Pending{}` and
+  expects `{:approval, :granted | :denied}`, `{:input, {:answer, term} |
+  {:cancel, term}}`, or `{:error, reason}`. It validates the decision against
+  `pending.kind`, calls `AgentCall.resume/3` with that decision and the inner
+  options, and handles the next outcome. A callback may run for several pauses;
+  the inner `max_steps:`/budget remains the termination bound.
+- A callback raise/throw/exit or malformed return is `{:error, {:on_pending,
+  reason}}`; a kind mismatch is `{:error, {:on_pending, :kind_mismatch}}`.
+  `{:error, reason}` is returned as `{:error, reason}`.
+- The callback is a **control** callback, unlike `on_event`; it runs
+  synchronously in the outer tool's process/task and may block (for example on a
+  parent UI process). The caller owns that blocking and the outer `tool_opts:`
+  timeout still bounds the tool call.
+
+The inner `Pending` is data; the callback can inspect its request, transcript,
+approval/input payload and counters, and may store it. It is not the outer
+`Pending`.
+
+### 24.4 Result and observation
+
+| Inner outcome | Helper |
+| --- | --- |
+| `{:ok, result}` | `{:ok, LlmCall.Response.text(result.response)}`; empty text is `""` and the outer renderer substitutes `"(no output)"` |
+| `{:exhausted, result}` | `{:error, {:exhausted, result.halt_reason, text}}`; text is `""` when there is no response |
+| `{:pending, pending}` with no resolver, or a resolver `{:error, reason}` | `{:error, {:pending, pending.kind}}` / `{:error, reason}` |
+| `{:error, %AgentCall.Error{}}` | `{:error, {:inner, error.kind, error.message}}` |
+| callback failure | `{:error, {:on_pending, reason}}` |
+
+`on_result:` is called for an inner `{:ok, _}` or `{:exhausted, _}` with the
+inner `%AgentCall.Result{}`. It is observation-only: a raise/throw/exit is caught
+and ignored, and it never changes the helper's return. It is not called for an
+unresolved pending or an error, which have no `Result`; those are visible through
+the helper's return and the inner `on_event:`/telemetry.
+
+`on_event:` is forwarded to the inner run/resume, so the caller can display the
+sub-agent (including its `:approval_required`/`:input_required`). It is not
+merged into the outer observer; the outer model sees only the final text. The
+inner telemetry spans carry the inner `run_id`; the outer `:tool` span carries
+the outer run id. A caller that wants correlation passes a derived `run_id:` to
+the helper.
+
+### 24.5 Boundaries
+
+- No process, pool, store, application config or global state. The inner run is
+  synchronous in the outer tool task; the outer `tool_opts[:timeout]` bounds it,
+  and inner `tool_opts[:timeout]` bounds its tools.
+- No nested `Pending` propagation to the outer loop, outer `resume/3` or outer
+  model. `on_pending:` is the explicit seam; without it an inner pause is an
+  error.
+- No depth or cycle guard. Composition (a sub-agent tool calling another) is the
+  caller's; `max_steps:`, outer tool timeouts and the inner options bound it.
+- No model routing or provider selection; the inner client and request are the
+  caller's.
+- The outer tool schema is the caller's `ToolCall` module's `@doc`/`@spec`; the
+  helper derives no schema and adds no tool definition.
+- The outer tool result is the inner final text, not the inner transcript,
+  usage, tool results or `AgentCall.Result`; those are observation/telemetry
+  surfaces.
+- No mid-stream resume; inner `stream: true` follows the inner streaming rules.
+
+### 24.6 Testing
+
+- Inner text-only run, one inner tool run, inner `:exhausted`, inner `:error`,
+  and an unresolved inner approval/input: the helper returns the mapped value
+  and the inner tool was not run where it should not be.
+- `on_pending:` grant, deny, input answer, input cancel, several pauses, a
+  raise/throw/exit, a malformed return and a kind mismatch; the outer model sees
+  an `is_error` tool result for an unresolved/denied/failed inner run where
+  applicable.
+- `on_result:` receives the inner `Result` for `:ok`/`:exhausted` and a raising
+  callback cannot change the helper result. `on_event:` receives the inner
+  events and the inner `run_id`.
+- Input as a string and as a message list; the caller's request is not mutated;
+  a bad input is `{:error, {:input, _}}`.
+- Outer integration: a normal `ToolCall` module calls the helper; the outer
+  `AgentCall.run/3` dispatches it; the outer transcript has the tool result; the
+  outer telemetry tool span and the inner spans share no run id unless supplied.
+- No process, store or schema dependency added; the full suite and `mix ci` are
+  green at `0.1.0`; no publish.
+
+### 24.7 Decisions
+
+1. **A thin function, not a macro or process.** The caller writes an ordinary
+   `ToolCall` module; the helper runs the inner agent.
+2. **`on_pending:` is the nested-pause seam.** Default is an error; the callback
+   is explicit control, not observation. No outer `Pending` propagation.
+3. **`on_event:`/`on_result:` observe; they never change the result.**
+4. **The tool result is the inner final text.** Full inner data is available
+   through callbacks, events and telemetry, not the outer model.
+5. **The first release stays 0.1.0.** The helper is part of it; no version bump,
+   no publish.
+
+### 24.8 Builder's latitude
+
+The exact error-reason wording; the generated inner `run_id` correlation format;
+whether `on_result:` is called before or after the helper maps the text (it is
+called once per terminal result); and internal helper modules.

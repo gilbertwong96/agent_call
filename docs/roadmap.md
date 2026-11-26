@@ -18,6 +18,7 @@ Current release line: `0.1.0` (prepared; not yet published).
 - CI is wired; `priv/plts/` is ignored.
 - P0 runtime controls are implemented per design §23 and prepared as part of
   0.1.0; the release checks stop before publishing.
+- The agent-as-tool helper is in progress per design §24; it is part of 0.1.0.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
@@ -181,4 +182,27 @@ All four slices are delivered; the table stays as the delivery record.
 - Tool spans report an `is_error` result as `:error`; a failed stream emits
   `:exception` without stop; a tool-target input answer has only its original
   `:pending` tool span.
+- `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
+
+
+## 11. 0.1.0 — agent as a tool
+
+Design §24. The helper is part of the first release; the package stays `0.1.0`.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Helper and mapping.** `AgentCall.AgentTool.run/4`; string/message input; inner run options; text/error/exhausted/pending mapping; `on_result:`. | Inner text and tool runs; exhausted/error; unresolved pending; input forms; the caller's request is not mutated. |
+| 2 | **Nested pauses and observation.** `on_pending:` for approval/input, several pauses, kind mismatch, callback raise/malformed; `on_event:`; inner `run_id`/telemetry. | Grant/deny/answer/cancel; callback failure; outer `is_error` where expected; no outer `Pending` propagation. |
+| 3 | **Outer integration and release.** A real `ToolCall` module in a test calls the helper; outer `AgentCall.run/3`; README/CHANGELOG/examples; design §24; gate. | Outer transcript/telemetry; `mix ci`, docs, `mix hex.build`; no publish. |
+
+## 12. Definition of done for the 0.1.0 agent tool
+
+- `AgentCall.AgentTool.run/4` runs an inner agent synchronously and returns its
+  final text or a mapped error.
+- The helper never mutates the caller's request and never adds a process/store/
+  schema.
+- An inner pause is handled by `on_pending:` or returned as an error; it is
+  never propagated as an outer `Pending`.
+- `on_event:`/`on_result:` observe only; their failures cannot change the result.
+- The outer integration test runs a sub-agent through a normal `ToolCall` module.
 - `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
