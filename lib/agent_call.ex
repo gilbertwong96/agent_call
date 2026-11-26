@@ -12,8 +12,9 @@ defmodule AgentCall do
 
   `{:ok, result}` means the model asked for no more tools; `{:exhausted,
   result}` means the loop stopped before the model finished; `{:pending,
-  pending}` means a tool call needs approval; `{:error, error}` means the inputs
-  or a dependency refused the run.
+  pending}` means the run paused for approval or input, discriminated by
+  `Pending.kind`; `{:error, error}` means the inputs or a dependency refused the
+  run.
   """
   @type outcome ::
           {:ok, Result.t()}
@@ -45,14 +46,15 @@ defmodule AgentCall do
   end
 
   @doc """
-  Continues a run that paused on a tool approval.
+  Continues a run that paused.
 
-  `pending` is the value `run/3` returned as `{:pending, pending}`. `approval:`
-  is required and is `:granted` or `:denied`; it applies to the head of
-  `pending.remaining`, the call the pause was about. That call is re-dispatched
-  with the decision, the rest of the turn runs under `tool_opts:` unchanged, and
-  the whole turn's results go back to the model in one user turn, in call
-  order. A denial is an `is_error` result the model reads, not an abort.
+  `pending` is the value `run/3` returned as `{:pending, pending}`. It takes
+  exactly one decision for the pause: `approval:` (`:granted` or `:denied`) or
+  `input:` (`{:answer, term}` or `{:cancel, term}`). An approval applies to the
+  head of `pending.remaining`, the call the pause was about. That call is
+  re-dispatched with the decision, the rest of the turn runs under `tool_opts:`
+  unchanged, and the whole turn's results go back to the model in one user turn,
+  in call order. A denial is an `is_error` result the model reads, not an abort.
 
   Before any call runs, `pending.approval` is checked against the head call's
   name and parsed arguments; a mismatch is a `:configuration` error, because

@@ -45,6 +45,8 @@ defmodule AgentCall.PendingTest do
                []
              )
 
+    assert pending.kind == :approval
+    assert is_nil(pending.input)
     assert pending.steps == 2
     assert pending.tool_calls == 1
     assert pending.usage.input_tokens == 20
@@ -248,6 +250,7 @@ defmodule AgentCall.PendingTest do
     }
 
     valid = %Pending{
+      kind: :approval,
       request: request([]),
       approval: approval,
       transcript: [%Message{role: :user, content: [%Content.Text{text: "go"}]}],

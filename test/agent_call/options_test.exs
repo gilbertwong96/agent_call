@@ -14,14 +14,17 @@ defmodule AgentCall.OptionsTest do
       assert is_function(options.format_result, 1)
       assert is_nil(options.on_event)
       assert is_nil(options.context)
+      assert is_nil(options.prompt)
       assert is_nil(options.codec)
       assert options.headers == []
       assert is_nil(options.approval)
+      assert is_nil(options.input)
     end
 
     test "accepts valid values and keeps the given functions" do
       format = fn value -> inspect(value) end
       context = fn messages, _info -> {:cont, messages} end
+      prompt = fn _info, _state -> :cont end
       on_event = &send(self(), &1)
 
       assert {:ok, options} =
@@ -32,7 +35,8 @@ defmodule AgentCall.OptionsTest do
                  max_result_bytes: 0,
                  format_result: format,
                  on_event: on_event,
-                 context: context
+                 context: context,
+                 prompt: prompt
                )
 
       assert options.max_steps == 2
@@ -42,6 +46,7 @@ defmodule AgentCall.OptionsTest do
       assert options.format_result == format
       assert options.on_event == on_event
       assert options.context == context
+      assert options.prompt == prompt
     end
 
     test "rejects every invalid value with a configuration error" do
@@ -55,6 +60,8 @@ defmodule AgentCall.OptionsTest do
             [format_result: :nope],
             [on_event: :nope],
             [context: :nope],
+            [prompt: :nope],
+            [prompt: fn _info -> :cont end],
             [tool_opts: :nope],
             [codec: "anthropic"],
             [codec: 1],
@@ -80,8 +87,9 @@ defmodule AgentCall.OptionsTest do
       assert {:error, %Error{kind: :configuration}} = Options.run(:nope)
     end
 
-    test "rejects the resume-only approval key" do
+    test "rejects the resume-only decision keys" do
       assert {:error, %Error{kind: :configuration}} = Options.run(approval: :granted)
+      assert {:error, %Error{kind: :configuration}} = Options.run(input: {:answer, "x"})
     end
 
     test "passes codec and headers through untouched" do
@@ -95,24 +103,39 @@ defmodule AgentCall.OptionsTest do
   end
 
   describe "resume/1" do
-    test "requires an approval decision" do
+    test "requires exactly one decision" do
       assert {:error, %Error{kind: :configuration}} = Options.resume([])
+
+      assert {:error, %Error{kind: :configuration}} =
+               Options.resume(approval: :granted, input: {:answer, "x"})
     end
 
-    test "accepts :granted and :denied and keeps the run defaults" do
+    test "accepts one approval or input decision and keeps the run defaults" do
       assert {:ok, granted} = Options.resume(approval: :granted)
       assert granted.approval == :granted
+      assert is_nil(granted.input)
       assert granted.max_steps == 8
 
       assert {:ok, denied} = Options.resume(approval: :denied)
       assert denied.approval == :denied
+
+      assert {:ok, answer} = Options.resume(input: {:answer, "x"})
+      assert answer.input == {:answer, "x"}
+      assert is_nil(answer.approval)
+
+      assert {:ok, cancel} = Options.resume(input: {:cancel, :closed})
+      assert cancel.input == {:cancel, :closed}
     end
 
-    test "rejects an unknown approval value" do
+    test "rejects an unknown decision value" do
       assert {:error, %Error{kind: :configuration}} = Options.resume(approval: :maybe)
 
       assert {:error, %Error{kind: :configuration}} =
                Options.resume(approval: :granted, approval: :maybe)
+
+      assert {:error, %Error{kind: :configuration}} = Options.resume(input: :bad)
+      assert {:error, %Error{kind: :configuration}} = Options.resume(input: {:maybe, :closed})
+      assert {:error, %Error{kind: :configuration}} = Options.resume(input: {:answer})
     end
 
     test "validates the same run options as run/1" do

@@ -12,8 +12,11 @@ defmodule AgentCall.TypesTest do
     assert r.halt_reason == nil
   end
 
-  test "Pending keeps the paused request, counters and last usage" do
+  test "Pending keeps the pause kind and payload, counters and last usage" do
     assert %AgentCall.Pending{} = p = %AgentCall.Pending{}
+    assert p.kind == nil
+    assert p.approval == nil
+    assert p.input == nil
     assert p.transcript == []
     assert p.results == []
     assert p.remaining == []
@@ -22,7 +25,6 @@ defmodule AgentCall.TypesTest do
     assert p.usage == nil
     assert p.last_usage == nil
     assert Map.has_key?(p, :request)
-    assert Map.has_key?(p, :approval)
   end
 
   test "Error and Event carry the documented shapes" do

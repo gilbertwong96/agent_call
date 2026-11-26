@@ -3,10 +3,10 @@ defmodule AgentCall.Options do
   The validated options of a run or a resumed run.
 
   `run/1` fills in the defaults from design §9.1; `resume/1` additionally
-  requires the approval decision for the paused call. Every key is checked
-  against the documented set here rather than forwarded: `llm_call` would reject
-  an unknown key as a provider `:validation` error, which reads as the wrong
-  thing.
+  requires exactly one decision for the paused call, `approval:` or `input:`.
+  Every key is checked against the documented set here rather than forwarded:
+  `llm_call` would reject an unknown key as a provider `:validation` error,
+  which reads as the wrong thing.
   """
 
   alias AgentCall.Error
@@ -19,11 +19,12 @@ defmodule AgentCall.Options do
     :format_result,
     :on_event,
     :context,
+    :prompt,
     :codec,
     :headers
   ]
 
-  @resume_options [:approval | @run_options]
+  @resume_options [:approval, :input | @run_options]
 
   defstruct max_steps: 8,
             stream: false,
@@ -32,11 +33,14 @@ defmodule AgentCall.Options do
             format_result: &AgentCall.default_format/1,
             on_event: nil,
             context: nil,
+            prompt: nil,
             codec: nil,
             headers: [],
-            approval: nil
+            approval: nil,
+            input: nil
 
   @type approval :: :granted | :denied
+  @type input :: {:answer, term()} | {:cancel, term()}
 
   @type t :: %__MODULE__{
           max_steps: pos_integer(),
@@ -48,9 +52,11 @@ defmodule AgentCall.Options do
           context:
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
             | nil,
+          prompt: (AgentCall.Input.info(), term() -> AgentCall.Input.decision()) | nil,
           codec: atom() | nil,
           headers: [{String.t(), String.t()}] | nil,
-          approval: approval() | nil
+          approval: approval() | nil,
+          input: input() | nil
         }
 
   @doc """
@@ -66,13 +72,14 @@ defmodule AgentCall.Options do
   @doc """
   Validates the options of a resumed run.
 
-  `approval:` is required: a resumed run continues the paused call with the
-  caller's decision, so there is no meaningful default.
+  Exactly one of `approval:` (`:granted | :denied`) or `input:`
+  (`{:answer, term} | {:cancel, term}`) is required: a resumed run continues the
+  paused call with the caller's decision, so there is no meaningful default.
   """
   @spec resume(keyword()) :: {:ok, t()} | {:error, Error.t()}
   def resume(opts) do
     with :ok <- validate(opts, @resume_options),
-         :ok <- validate_approval(opts) do
+         :ok <- validate_decision(opts) do
       {:ok, struct(__MODULE__, opts)}
     end
   end
@@ -162,10 +169,24 @@ defmodule AgentCall.Options do
     {:error, configuration("context: must be a 2-arity function or nil, got: #{inspect(value)}")}
   end
 
+  defp validate_value(:prompt, value) when is_nil(value) or is_function(value, 2), do: :ok
+
+  defp validate_value(:prompt, value) do
+    {:error, configuration("prompt: must be a 2-arity function or nil, got: #{inspect(value)}")}
+  end
+
   defp validate_value(:approval, value) when value in [:granted, :denied], do: :ok
 
   defp validate_value(:approval, value) do
     {:error, configuration("approval: must be :granted or :denied, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:input, {:answer, _answer}), do: :ok
+  defp validate_value(:input, {:cancel, _reason}), do: :ok
+
+  defp validate_value(:input, value) do
+    {:error,
+     configuration("input: must be {:answer, term} or {:cancel, term}, got: #{inspect(value)}")}
   end
 
   defp validate_value(:codec, value) when is_atom(value), do: :ok
@@ -201,11 +222,25 @@ defmodule AgentCall.Options do
 
   defp valid_headers?(_other), do: false
 
-  defp validate_approval(opts) do
-    if Keyword.has_key?(opts, :approval) do
-      :ok
-    else
-      {:error, configuration("approval: is required, :granted or :denied")}
+  # The option must match `Pending.kind`; the loop checks that, because only it
+  # has the pause. Here the decision is exactly one and shaped like a decision.
+  defp validate_decision(opts) do
+    case {Keyword.has_key?(opts, :approval), Keyword.has_key?(opts, :input)} do
+      {true, false} ->
+        :ok
+
+      {false, true} ->
+        :ok
+
+      {false, false} ->
+        {:error,
+         configuration(
+           "resume needs one decision: approval: (:granted or :denied) or " <>
+             "input: ({:answer, term} or {:cancel, term})"
+         )}
+
+      {true, true} ->
+        {:error, configuration("resume takes exactly one of approval: or input:, not both")}
     end
   end
 

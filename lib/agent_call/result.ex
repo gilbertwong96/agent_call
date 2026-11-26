@@ -13,9 +13,10 @@ defmodule AgentCall.Result do
   so a resumed run reports none rather than an invented one.
 
   `halt_reason` is `nil` for a normal finish, `:budget` when the step budget
-  stopped dispatch, and `{:context, reason}` when the context policy stopped the
-  run. `transcript` is the model-visible context, which a policy may have
-  replaced; the event stream is the full history.
+  stopped dispatch, `{:context, reason}` when the context policy stopped the
+  run, and `{:input, reason}` when a turn-phase input prompt was cancelled.
+  `transcript` is the model-visible context, which a policy may have replaced;
+  the event stream is the full history.
   """
 
   defstruct [
@@ -35,6 +36,6 @@ defmodule AgentCall.Result do
           steps: non_neg_integer(),
           tool_calls: non_neg_integer(),
           stop_reason: LlmCall.stop_reason() | nil,
-          halt_reason: nil | :budget | {:context, term()}
+          halt_reason: nil | :budget | {:context, term()} | {:input, term()}
         }
 end

@@ -234,6 +234,7 @@ defmodule AgentCall.Loop do
   # already includes the assistant turn of the paused step.
   defp pending(state, approval, results, produced_count, remaining) do
     %Pending{
+      kind: :approval,
       request: state.request,
       approval: approval,
       transcript: state.messages,

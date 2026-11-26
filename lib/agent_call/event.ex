@@ -15,6 +15,12 @@ defmodule AgentCall.Event do
   On the `:error` ending, `tool_calls` counts only the results of completed
   turns, not the `:tool_result` events already emitted in the failing turn, so a
   UI that counts those events can see a larger number.
+
+  `:run_started` reports the run's shape: `resumed?:`, `stream?:`, `max_steps:`,
+  `tools:`, `context?:`, `prompt?:` and `input_tools:`, the names of the marked
+  `AgentCall.Input` tools in `request.tools`. Approval and input both end a run
+  with `:pending`; `Pending.kind` says which pause it is, and
+  `:approval_required` / `:input_required` carry the `%AgentCall.Pending{}`.
   """
 
   defstruct [:type, :step, :data]
@@ -29,6 +35,7 @@ defmodule AgentCall.Event do
           | :tool_result
           | :step_finished
           | :approval_required
+          | :input_required
           | :finished
 
   @type t :: %__MODULE__{type: type(), step: pos_integer() | nil, data: map()}
