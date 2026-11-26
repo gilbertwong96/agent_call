@@ -315,6 +315,46 @@ defmodule AgentCall.TelemetryTest do
     assert_stop_durations(messages)
   end
 
+  test "a tool result with is_error reports the tool span :error" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("fail", %{})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Fail]),
+               run_id: "run_tool_error"
+             )
+
+    assert result.tool_calls == 1
+
+    messages = telemetry_messages()
+
+    assert event_names(messages) == [
+             [:agent_call, :run, :start],
+             [:agent_call, :turn, :start],
+             [:agent_call, :tool, :start],
+             [:agent_call, :tool, :stop],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :turn, :start],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :run, :stop]
+           ]
+
+    assert [{measurements, tool_stop}] = spans(messages, :tool, :stop)
+
+    assert Map.drop(tool_stop, [:telemetry_span_context]) == %{
+             run_id: "run_tool_error",
+             step: 1,
+             tool: "fail",
+             module: TestTools.Fail,
+             outcome: :error
+           }
+
+    assert_duration(measurements)
+    assert_stop_durations(messages)
+  end
+
   test "a streamed turn emits a stream span with its run id and step, but no text" do
     TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["stream-", "secret"])))
 
@@ -363,6 +403,51 @@ defmodule AgentCall.TelemetryTest do
   end
 
   @tag capture_log: true
+  test "a failed stream emits a stream exception and keeps the llm error outcome" do
+    TestHTTPServer.put_response(
+      stream(
+        Fixtures.openai_chat_stream([Fixtures.openai_chat_delta_chunk(%{"content" => "Hel"})])
+      )
+    )
+
+    assert {:error, %AgentCall.Error{kind: :llm, cause: %LlmCall.Error{}} = error} =
+             AgentCall.run(TestProvider.for_test(), request([]),
+               run_id: "run_stream_error",
+               stream: true
+             )
+
+    assert error.kind == :llm
+
+    messages = telemetry_messages()
+
+    assert event_names(messages) == [
+             [:agent_call, :run, :start],
+             [:agent_call, :turn, :start],
+             [:agent_call, :stream, :start],
+             [:agent_call, :stream, :exception],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :run, :stop]
+           ]
+
+    assert [{_measurements, stream_start}] = spans(messages, :stream, :start)
+
+    assert Map.drop(stream_start, [:telemetry_span_context]) == %{
+             run_id: "run_stream_error",
+             step: 1
+           }
+
+    assert [{exception_measurements, exception_metadata}] =
+             spans(messages, :stream, :exception)
+
+    assert is_integer(exception_measurements.duration)
+    assert exception_metadata.kind == :error
+    assert exception_metadata.run_id == "run_stream_error"
+    assert exception_metadata.step == 1
+    assert spans(messages, :stream, :stop) == []
+    assert_stop_durations(messages)
+  end
+
+  @tag capture_log: true
   test "a raising telemetry handler cannot change the outcome" do
     TestHTTPServer.put_response(response(Fixtures.openai_chat_text("pong")))
 
@@ -395,6 +480,95 @@ defmodule AgentCall.TelemetryTest do
 
     assert_received :raising_handler_ran
     assert_stop_durations(messages)
+  end
+
+  test "a tool-target input answer reuses the pending span and resumes the turn at the paused step" do
+    TestHTTPServer.put_responses([
+      response(
+        Fixtures.openai_chat_tool_call("ask", %{
+          "question" => "which env?",
+          "options" => ["staging", "prod"]
+        })
+      ),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:pending, %Pending{kind: :input} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Ask]),
+               run_id: "run_input_resume"
+             )
+
+    initial = telemetry_messages()
+    assert [{_measurements, tool_stop}] = spans(initial, :tool, :stop)
+    assert tool_stop.outcome == :pending
+
+    assert {:ok, %Result{run_id: "run_input_resume"}} =
+             AgentCall.resume(TestProvider.for_test(), pending, input: {:answer, "staging"})
+
+    resumed = telemetry_messages()
+
+    assert event_names(resumed) == [
+             [:agent_call, :run, :start],
+             [:agent_call, :turn, :start],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :turn, :start],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :run, :stop]
+           ]
+
+    # The answer is not a new `run_one`: no tool span is emitted on resume.
+    assert spans(resumed, :tool, :start) == []
+    assert spans(resumed, :tool, :stop) == []
+
+    assert for(
+             {_measurements, metadata} <- spans(resumed, :turn, :start),
+             do: Map.drop(metadata, [:telemetry_span_context])
+           ) == [
+             %{run_id: "run_input_resume", step: 1, stream?: false},
+             %{run_id: "run_input_resume", step: 2, stream?: false}
+           ]
+
+    assert_stop_durations(resumed)
+  end
+
+  test "a turn-target input answer resumes at the paused step, not as a tool call" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    prompt = fn
+      %{phase: :turn, step: 2} -> {:ask, :which_env}
+      _info -> :cont
+    end
+
+    assert {:pending, %Pending{kind: :input, input: %{target: :turn}} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               prompt: prompt,
+               run_id: "run_turn_resume"
+             )
+
+    assert pending.steps == 1
+    assert pending.remaining == []
+    _ = telemetry_messages()
+
+    assert {:ok, %Result{run_id: "run_turn_resume", steps: 2}} =
+             AgentCall.resume(TestProvider.for_test(), pending, input: {:answer, "staging"})
+
+    resumed = telemetry_messages()
+
+    assert event_names(resumed) == [
+             [:agent_call, :run, :start],
+             [:agent_call, :turn, :start],
+             [:agent_call, :turn, :stop],
+             [:agent_call, :run, :stop]
+           ]
+
+    assert [{_measurements, turn_start}] = spans(resumed, :turn, :start)
+    assert turn_start.step == 2
+    assert turn_start.run_id == "run_turn_resume"
+    assert spans(resumed, :tool, :start) == []
+    assert_stop_durations(resumed)
   end
 
   test "parallel tool spans carry the run id and each call's own outcome" do
@@ -433,16 +607,14 @@ defmodule AgentCall.TelemetryTest do
 
     assert [_, _, _] = tool_starts = spans(messages, :tool, :start)
 
-    modules = %{"count" => TestTools.Counting, "gated" => TestTools.Gated}
-
-    for {_measurements, metadata} <- tool_starts do
-      assert Map.drop(metadata, [:telemetry_span_context]) == %{
-               run_id: "run_parallel",
-               step: 1,
-               tool: metadata.tool,
-               module: Map.fetch!(modules, metadata.tool)
-             }
-    end
+    assert Enum.sort(
+             for {_measurements, metadata} <- tool_starts,
+                 do: Map.drop(metadata, [:telemetry_span_context])
+           ) == [
+             %{run_id: "run_parallel", step: 1, tool: "count", module: TestTools.Counting},
+             %{run_id: "run_parallel", step: 1, tool: "count", module: TestTools.Counting},
+             %{run_id: "run_parallel", step: 1, tool: "gated", module: TestTools.Gated}
+           ]
 
     assert [_, _, _] = tool_stops = spans(messages, :tool, :stop)
 

@@ -10,22 +10,27 @@ defmodule AgentCall.Telemetry do
   Metadata is correlation and shape only: `run_id`, the step, the reading mode
   and the other run options, and for a tool its `tool` name and runner `module`.
   It never carries messages, tool arguments or results, client headers or
-  credentials. A tool's stop metadata adds its dispatch `outcome`: `:ok`,
-  `:error` or `:pending`.
+  credentials. A tool's stop metadata adds its dispatch `outcome`: `:ok` for a
+  non-error result, `:error` for a result the model sees as an error or a
+  dispatcher failure, and `:pending` for an input or approval pause.
 
-  `:telemetry` invokes handlers in the process that emits the span and catches
-  their failures, so an observer cannot change a run's outcome. Attaching a
-  handler is optional; `on_event:` remains the per-run UI surface.
+  A tool-target input answer does not call the tool again, so its only tool span
+  is the `:pending` span from the pause. A tool task that exits abnormally can
+  leave a started span without a stop, because the process that would emit it is
+  gone; the run reports the exit as a `:tool` error. `:telemetry` invokes
+  handlers in the process that emits the span and catches their failures, so an
+  observer cannot change a run's outcome. Attaching a handler is optional;
+  `on_event:` remains the per-run UI surface.
   """
 
   alias AgentCall.Options
-  alias LlmCall.ToolCall
+  alias LlmCall.{ToolCall, ToolResult}
 
   @typedoc """
   What one call's `run_one` answered, as reported by its stop event.
 
-  `:ok` and `:error` are the dispatch outcome (`:ok` includes a tool's own
-  application error rendered as a result); `:pending` is a pause.
+  `:ok` is a non-error `%LlmCall.ToolResult{}`; `:error` is an `is_error`
+  result or a dispatcher error; `:pending` is an input or approval pause.
   """
   @type tool_outcome :: :ok | :error | :pending
 
@@ -46,7 +51,7 @@ defmodule AgentCall.Telemetry do
   end
 
   @doc """
-  Wraps the fold of one streamed turn in a `:stream` span.
+  Wraps the read and fold of one streamed turn in a `:stream` span.
   """
   @spec stream(Options.t(), pos_integer(), (-> result)) :: result when result: var
   def stream(%Options{} = config, step, fun) when is_integer(step) and is_function(fun, 0) do
@@ -57,7 +62,9 @@ defmodule AgentCall.Telemetry do
   Wraps one call's `run_one` in a `:tool` span and reports its outcome on stop.
 
   The span covers the whole call, including an input or approval pause: a
-  paused call has no result yet, so its outcome is `:pending`.
+  paused call has no result yet, so its outcome is `:pending`. A result the
+  model sees as an error (`is_error: true`) is `:error`, as is a dispatcher
+  failure; only a non-error result is `:ok`.
   """
   @spec tool(Options.t(), pos_integer(), ToolCall.t(), module() | nil, (-> result)) ::
           result
@@ -93,7 +100,10 @@ defmodule AgentCall.Telemetry do
     :telemetry.span(prefix, metadata, fn -> {fun.(), metadata} end)
   end
 
-  defp outcome({:ok, _result}), do: :ok
+  @spec outcome(term()) :: tool_outcome()
+  defp outcome({:ok, %ToolResult{is_error: true}}), do: :error
+  defp outcome({:ok, %ToolResult{}}), do: :ok
   defp outcome({:pending, _pause}), do: :pending
   defp outcome({:error, _error}), do: :error
+  defp outcome(_other), do: :error
 end
