@@ -566,6 +566,84 @@ defmodule AgentCall.AgentToolTest do
     assert [_, _] = TestHTTPServer.requests()
   end
 
+  test "format_result is re-supplied on resume" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "gated"}, "call_1")),
+      response(Fixtures.openai_chat_text("formatted"))
+    ])
+
+    parent = self()
+
+    format_result = fn value ->
+      send(parent, {:formatted, value})
+      "result: " <> value
+    end
+
+    assert {:ok, "formatted"} =
+             AgentTool.run(
+               TestProvider.for_test(),
+               request([user("ping")], [TestTools.Counting]),
+               "go",
+               tool_opts: [approval: TestTools.GatedApproval],
+               format_result: format_result,
+               on_pending: fn _pending -> {:approval, :granted} end
+             )
+
+    assert_received {:formatted, "gated"}
+    assert TestTools.Counter.calls() == 1
+
+    assert [_, second] = TestHTTPServer.requests()
+    assert %{"messages" => messages} = JSON.decode!(second.body)
+    assert %{"role" => "tool", "content" => "result: gated"} = List.last(messages)
+  end
+
+  test "prompt is re-supplied on resume and a turn-target input pause is answered" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "gated"}, "call_1")),
+      response(Fixtures.openai_chat_text("prompt resumed"))
+    ])
+
+    parent = self()
+
+    prompt = fn
+      %{phase: :turn, step: 2, messages: messages} ->
+        case List.last(messages) do
+          %Message{role: :user, content: [%ToolResult{} | _rest]} -> {:ask, :after_resume}
+          _message -> :cont
+        end
+
+      _info ->
+        :cont
+    end
+
+    on_pending = fn pending ->
+      send(parent, {:on_pending, pending})
+
+      case pending.kind do
+        :approval -> {:approval, :granted}
+        :input -> {:input, {:answer, "staging"}}
+      end
+    end
+
+    assert {:ok, "prompt resumed"} =
+             AgentTool.run(
+               TestProvider.for_test(),
+               request([user("ping")], [TestTools.Counting]),
+               "go",
+               tool_opts: [approval: TestTools.GatedApproval],
+               prompt: prompt,
+               on_pending: on_pending
+             )
+
+    assert_received {:on_pending, %Pending{kind: :approval}}
+    assert_received {:on_pending, %Pending{kind: :input, input: %AgentCall.Input{target: :turn}}}
+    assert TestTools.Counter.calls() == 1
+
+    assert [_, second] = TestHTTPServer.requests()
+    assert %{"messages" => messages} = JSON.decode!(second.body)
+    assert wire_text(List.last(messages)) == "staging"
+  end
+
   test "a string input becomes one user message and the caller's request is unchanged" do
     respond(Fixtures.openai_chat_text("answer"))
     request = request([user("ping")])

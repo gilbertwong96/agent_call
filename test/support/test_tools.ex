@@ -260,4 +260,95 @@ defmodule AgentCall.TestTools do
       {:ok, answer}
     end
   end
+
+  defmodule SubAgent do
+    @moduledoc """
+    The inner-agent call the agent-tool test modules share.
+
+    The fixture server scripts the inner responses, so a test controls the
+    inner run through the wire. Every call supplies the inner `run_id` the
+    integration test asserts; the calling tool module adds the helper options it
+    proves.
+    """
+
+    @inner_tools [AgentCall.TestTools.Counting, AgentCall.TestTools.Gated]
+
+    @spec run(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+    def run(topic, opts) when is_binary(topic) do
+      AgentCall.AgentTool.run(
+        AgentCall.TestProvider.for_test(),
+        %LlmCall.Request{model: "test", messages: [], tools: @inner_tools},
+        "Research: " <> topic,
+        Keyword.put_new(opts, :run_id, "inner-run")
+      )
+    end
+
+    @doc "Grant the inner approval pause and refuse any other pause."
+    @spec approve(AgentCall.Pending.t()) :: AgentCall.AgentTool.pending_decision()
+    def approve(%AgentCall.Pending{kind: :approval}), do: {:approval, :granted}
+    def approve(_pending), do: {:error, :unexpected_pause}
+
+    @doc "Ask for input before the inner run's first model request."
+    @spec ask(map()) :: :cont | {:ask, term()}
+    def ask(%{phase: :turn} = _info), do: {:ask, :sub_agent_input}
+    def ask(_info), do: :cont
+
+    @doc "Cancel the inner input pause."
+    @spec cancel(AgentCall.Pending.t()) :: {:input, {:cancel, term()}}
+    def cancel(%AgentCall.Pending{kind: :input}), do: {:input, {:cancel, :sub_agent_cancelled}}
+  end
+
+  defmodule ResearchAgent do
+    @moduledoc "A normal `ToolCall` module whose function runs a sub-agent."
+
+    use ToolCall
+
+    @doc """
+    Research a topic with a sub-agent.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic) do
+      AgentCall.TestTools.SubAgent.run(topic,
+        on_pending: &AgentCall.TestTools.SubAgent.approve/1
+      )
+    end
+  end
+
+  defmodule GatedResearchAgent do
+    @moduledoc "A sub-agent tool the outer loop pauses for approval."
+
+    use ToolCall, approval: AgentCall.TestTools.GatedApproval
+
+    @doc """
+    Research a topic with a sub-agent.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic), do: AgentCall.TestTools.ResearchAgent.research(topic)
+  end
+
+  defmodule CancellingResearchAgent do
+    @moduledoc "A sub-agent tool whose first turn-target input pause is cancelled."
+
+    use ToolCall
+
+    @doc """
+    Research a topic with a sub-agent that cancels its first input pause.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic) do
+      AgentCall.TestTools.SubAgent.run(topic,
+        prompt: &AgentCall.TestTools.SubAgent.ask/1,
+        on_pending: &AgentCall.TestTools.SubAgent.cancel/1
+      )
+    end
+  end
 end

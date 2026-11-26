@@ -133,7 +133,14 @@ defmodule AgentCall.AgentTool do
     {:error, configuration("run/4 expects a %LlmCall.Request{}")}
   end
 
-  defp handle_outcome({:pending, %Pending{}} = outcome, _client, _resume_opts, nil, on_result) do
+  defp handle_outcome(
+         {:pending, %Pending{}} = outcome,
+         _client,
+         _resume_opts,
+         on_pending,
+         on_result
+       )
+       when is_nil(on_pending) do
     map_outcome(outcome, on_result)
   end
 
