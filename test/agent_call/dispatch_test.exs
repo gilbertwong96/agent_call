@@ -277,7 +277,7 @@ defmodule AgentCall.DispatchTest do
 
     test "a gated call pauses with the results so far and the paused call first in remaining" do
       first = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "one"}}
-      gated = %LlmCall.ToolCall{id: "call_2", name: "ask", arguments: %{"text" => "approve?"}}
+      gated = %LlmCall.ToolCall{id: "call_2", name: "gated", arguments: %{"text" => "approve?"}}
       last = %LlmCall.ToolCall{id: "call_3", name: "echo", arguments: %{"text" => "three"}}
       tools = tool_map([TestTools.Echo, TestTools.Gated])
 
@@ -286,7 +286,7 @@ defmodule AgentCall.DispatchTest do
 
       assert %ToolCall.Approval.Request{
                module: TestTools.Gated,
-               tool: "ask",
+               tool: "gated",
                args: %{"text" => "approve?"},
                reason: :human
              } = approval
@@ -361,7 +361,7 @@ defmodule AgentCall.DispatchTest do
                }
              } = tools
 
-      assert %ToolSpec{name: "echo", strict: false} = echo
+      assert %ToolSpec{name: "echo", strict: nil} = echo
       assert echo.parameters["properties"]["text"]["type"] == "string"
       assert %ToolSpec{name: "forecast", strict: true} = forecast
 
@@ -378,13 +378,34 @@ defmodule AgentCall.DispatchTest do
                "ask" => %Dispatch.Tool{
                  module: TestTools.Ask,
                  marked?: true,
-                 spec: %ToolSpec{name: "ask", parameters: parameters}
+                 spec: %ToolSpec{name: "ask", strict: nil, parameters: parameters}
                }
              } = tools
 
       assert parameters["properties"]["question"]["type"] == "string"
       assert Dispatch.input_tools(tools) == ["ask"]
       assert Dispatch.input_tools(%{}) == []
+    end
+
+    test "a marked module's spec keeps a non-false strict option" do
+      assert {:ok, tools} = Dispatch.map([{TestTools.Ask, strict: :fine_tuned}])
+
+      assert %{
+               "ask" => %Dispatch.Tool{
+                 module: TestTools.Ask,
+                 marked?: true,
+                 spec: %ToolSpec{name: "ask", strict: true} = spec
+               }
+             } = tools
+
+      assert spec.parameters["additionalProperties"] == false
+    end
+
+    test "a marked module and a gated module map together without a name collision" do
+      assert {:ok, tools} = Dispatch.map([TestTools.Ask, TestTools.Gated])
+
+      assert Enum.sort(Map.keys(tools)) == ["ask", "gated"]
+      assert Dispatch.input_tools(tools) == ["ask"]
     end
 
     test "a duplicate name is a configuration error before the first request" do
@@ -410,7 +431,7 @@ defmodule AgentCall.DispatchTest do
       respond(
         Fixtures.openai_chat_tool_calls([
           {"echo", %{"text" => "one"}, "call_1"},
-          {"ask", %{"text" => "approve?"}, "call_2"},
+          {"gated", %{"text" => "approve?"}, "call_2"},
           {"echo", %{"text" => "three"}, "call_3"}
         ])
       )
@@ -430,7 +451,7 @@ defmodule AgentCall.DispatchTest do
     assert [initial, assistant] = pending.transcript
     assert initial == hd(request.messages)
     assert assistant.role == :assistant
-    assert Enum.map(assistant.content, & &1.name) == ["echo", "ask", "echo"]
+    assert Enum.map(assistant.content, & &1.name) == ["echo", "gated", "echo"]
     assert Enum.map(assistant.content, & &1.id) == ["call_1", "call_2", "call_3"]
 
     assert pending.results == [
@@ -442,10 +463,10 @@ defmodule AgentCall.DispatchTest do
              }
            ]
 
-    assert Enum.map(pending.remaining, & &1.name) == ["ask", "echo"]
+    assert Enum.map(pending.remaining, & &1.name) == ["gated", "echo"]
     assert Enum.map(pending.remaining, & &1.id) == ["call_2", "call_3"]
 
-    assert %ToolCall.Approval.Request{tool: "ask", args: %{"text" => "approve?"}} =
+    assert %ToolCall.Approval.Request{tool: "gated", args: %{"text" => "approve?"}} =
              pending.approval
 
     assert pending.steps == 1

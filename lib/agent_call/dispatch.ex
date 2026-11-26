@@ -497,11 +497,16 @@ defmodule AgentCall.Dispatch do
         name: name,
         description: description,
         parameters: parameters,
-        strict: Keyword.get(opts, :strict) == true
+        strict: strict(Keyword.get(opts, :strict))
       },
       marked?: function_exported?(module, :__agent_call_input__, 0)
     }
   end
+
+  # `:fine_tuned` renders the strict subset, so the public spec reports it as
+  # strict; `nil` stays `nil` (the option was not given) and `false` stays false.
+  defp strict(nil), do: nil
+  defp strict(value), do: value != false
 
   defp add(map, described) do
     Enum.reduce_while(described, {:ok, map}, fn {name, module}, {:ok, map} ->

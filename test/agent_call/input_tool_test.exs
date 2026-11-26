@@ -183,6 +183,7 @@ defmodule AgentCall.InputToolTest do
     cases = [
       {[input: {:answer, "staging"}, format_result: fn value -> "[" <> value <> "]" end],
        "[staging]"},
+      {[input: {:answer, %{choice: "a"}}], ~s(%{choice: "a"})},
       {[input: {:answer, " \n\t"}], "(no output)"},
       {[input: {:answer, "abcdefgh"}, max_result_bytes: 4], "abcd\n[truncated]"}
     ]
@@ -371,7 +372,7 @@ defmodule AgentCall.InputToolTest do
     assert input_message =~ "input:"
     _ = events()
 
-    TestHTTPServer.put_response(tool_calls([{"ask", %{"text" => "ok"}, "call_2"}]))
+    TestHTTPServer.put_response(tool_calls([{"gated", %{"text" => "ok"}, "call_2"}]))
 
     assert {:pending, %Pending{kind: :approval} = approval_pending} =
              AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]), [])

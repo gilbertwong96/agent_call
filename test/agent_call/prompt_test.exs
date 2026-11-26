@@ -390,6 +390,7 @@ defmodule AgentCall.PromptTest do
     cases = [
       {[input: {:answer, "staging"}, format_result: fn value -> "[" <> value <> "]" end],
        "[staging]"},
+      {[input: {:answer, %{choice: "a"}}], ~s(%{choice: "a"})},
       {[input: {:answer, " \n\t"}], "(no output)"},
       {[input: {:answer, "abcdefgh"}, max_result_bytes: 4], "abcd\n[truncated]"}
     ]
@@ -666,7 +667,7 @@ defmodule AgentCall.PromptTest do
   end
 
   test "a tool prompt that continues reaches the approval pause" do
-    TestHTTPServer.put_response(tool_calls([{"ask", %{"text" => "gated"}, "call_1"}]))
+    TestHTTPServer.put_response(tool_calls([{"gated", %{"text" => "gated"}, "call_1"}]))
 
     request = request([TestTools.Gated])
     on_event = observer()
@@ -684,12 +685,12 @@ defmodule AgentCall.PromptTest do
              )
 
     assert pending.input == nil
-    assert [%ToolCall{id: "call_1", name: "ask"} = call] = pending.remaining
+    assert [%ToolCall{id: "call_1", name: "gated"} = call] = pending.remaining
 
     assert_received {:prompt, %{phase: :turn}}
     assert_received {:prompt, %{phase: {:tool, ^call}} = tool_info}
     assert tool_info.module == TestTools.Gated
-    assert %ToolSpec{name: "ask"} = tool_info.spec
+    assert %ToolSpec{name: "gated"} = tool_info.spec
 
     assert Enum.map(events(), & &1.type) == [
              :run_started,
@@ -699,6 +700,41 @@ defmodule AgentCall.PromptTest do
              :approval_required,
              :finished
            ]
+  end
+
+  test "an approval-resumed head is re-offered to the tool prompt policy" do
+    TestHTTPServer.put_responses([
+      tool_calls([{"gated", %{"text" => "gated"}, "call_1"}]),
+      text("done")
+    ])
+
+    request = request([TestTools.Gated])
+    parent = self()
+
+    prompt = fn info ->
+      send(parent, {:prompt, info.phase})
+      :cont
+    end
+
+    assert {:pending, %Pending{kind: :approval} = pending} =
+             AgentCall.run(TestProvider.for_test(), request, prompt: prompt)
+
+    assert_received {:prompt, :turn}
+    assert_received {:prompt, {:tool, %ToolCall{id: "call_1", name: "gated"} = call}}
+
+    assert {:ok, %Result{transcript: transcript}} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               approval: :granted,
+               prompt: prompt
+             )
+
+    assert_received {:prompt, {:tool, ^call}}
+    assert_received {:prompt, :turn}
+
+    assert [_, _, %Message{role: :user, content: [tool_result]}, _] = transcript
+    assert tool_result.name == "gated"
+    assert tool_result.content == "gated"
+    refute tool_result.is_error
   end
 
   test "the input-tool marker wins over the prompt policy" do
@@ -737,7 +773,7 @@ defmodule AgentCall.PromptTest do
 
   test "a tool prompt ask on a gated call pauses as input and a cancel is an error result" do
     TestHTTPServer.put_responses([
-      tool_calls([{"ask", %{"text" => "gated"}, "call_1"}]),
+      tool_calls([{"gated", %{"text" => "gated"}, "call_1"}]),
       text("done")
     ])
 
@@ -745,7 +781,7 @@ defmodule AgentCall.PromptTest do
 
     prompt = fn info ->
       case info.phase do
-        {:tool, %ToolCall{name: "ask"}} -> {:ask, :approve?}
+        {:tool, %ToolCall{name: "gated"}} -> {:ask, :approve?}
         :turn -> :cont
       end
     end
@@ -754,7 +790,7 @@ defmodule AgentCall.PromptTest do
              AgentCall.run(TestProvider.for_test(), request, prompt: prompt, on_event: observer())
 
     assert pending.approval == nil
-    assert [%ToolCall{name: "ask"} = call] = pending.remaining
+    assert [%ToolCall{name: "gated"} = call] = pending.remaining
     assert %Input{source: :policy, target: {:tool, ^call}, prompt: :approve?} = pending.input
 
     assert Enum.map(events(), & &1.type) == [
@@ -823,7 +859,7 @@ defmodule AgentCall.PromptTest do
   test "approval then input pauses again with the results so far and updated remaining" do
     TestHTTPServer.put_responses([
       tool_calls([
-        {"ask", %{"text" => "gated"}, "call_1"},
+        {"gated", %{"text" => "gated"}, "call_1"},
         {"count", %{"text" => "second"}, "call_2"}
       ]),
       text("done")
@@ -850,7 +886,7 @@ defmodule AgentCall.PromptTest do
                prompt: prompt
              )
 
-    assert [%ToolResult{call_id: "call_1", name: "ask", content: "gated"}] =
+    assert [%ToolResult{call_id: "call_1", name: "gated", content: "gated"}] =
              input_pending.results
 
     assert [%ToolCall{id: "call_2"} = call] = input_pending.remaining
@@ -871,7 +907,7 @@ defmodule AgentCall.PromptTest do
 
     assert [_, _, %Message{role: :user, content: [first, second]}, _] = result.transcript
     assert first.call_id == "call_1"
-    assert first.name == "ask"
+    assert first.name == "gated"
     assert second.call_id == "call_2"
     assert second.name == "count"
     assert second.content == "second"
@@ -881,7 +917,7 @@ defmodule AgentCall.PromptTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"count", %{"text" => "first"}, "call_1"},
-        {"ask", %{"text" => "gated"}, "call_2"}
+        {"gated", %{"text" => "gated"}, "call_2"}
       ]),
       text("done")
     ])
@@ -927,7 +963,7 @@ defmodule AgentCall.PromptTest do
     assert first.call_id == "call_1"
     assert first.content == "first answer"
     assert second.call_id == "call_2"
-    assert second.name == "ask"
+    assert second.name == "gated"
     assert second.content == "gated"
     assert second.is_error == false
   end

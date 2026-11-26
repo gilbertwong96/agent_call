@@ -94,7 +94,7 @@ so it cannot rot; it makes no call on its own.
 | Outcome | Meaning |
 | --- | --- |
 | `{:ok, result}` | The model asked for no more tools. `result.stop_reason` still reports the provider's finish, for example `:max_tokens` or `:content_filter`. |
-| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}`, and `result.transcript` holds what the model asked for. |
+| `{:exhausted, result}` | The run did not finish normally: `result.halt_reason` is `:budget`, `{:context, reason}` or `{:input, reason}`, and `result.transcript` holds what the model asked for. For `{:input, _}`, the cancelled turn was never sent, so the transcript ends at the pause. |
 | `{:pending, pending}` | A call needs approval or input. `pending.kind` says which; `pending` is data: store it and resume later. |
 | `{:error, error}` | The run failed. `error.kind` is `:configuration`, `:llm` or `:tool`; an `:llm` error carries the `%LlmCall.Error{}` in `cause`. |
 

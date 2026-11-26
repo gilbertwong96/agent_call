@@ -158,6 +158,7 @@ defmodule AgentCall do
   defp check_decision(%Pending{kind: :approval} = pending, %Options{}) do
     with :ok <- check_request(pending),
          :ok <- check_approval(pending),
+         :ok <- check_approval_input(pending),
          :ok <- check_remaining(pending) do
       check_approval_head(pending)
     end
@@ -218,6 +219,12 @@ defmodule AgentCall do
   end
 
   defp check_approval(%Pending{}), do: :ok
+
+  defp check_approval_input(%Pending{input: nil}), do: :ok
+
+  defp check_approval_input(%Pending{input: input}) do
+    {:error, configuration("an approval pause must have input: nil, got: #{inspect(input)}")}
+  end
 
   defp check_approval_head(%Pending{
          approval: %ToolCall.Approval.Request{tool: tool, args: args},

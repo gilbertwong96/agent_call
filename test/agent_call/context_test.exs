@@ -320,7 +320,7 @@ defmodule AgentCall.ContextTest do
   test "the policy is not called when the step budget is already spent" do
     TestHTTPServer.put_responses([
       response(Fixtures.openai_chat_tool_call("echo", %{"text" => "one"}, "call_1")),
-      response(Fixtures.openai_chat_tool_call("ask", %{"text" => "two"}, "call_2"))
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "two"}, "call_2"))
     ])
 
     request = request([TestTools.Echo, TestTools.Gated])
@@ -351,7 +351,7 @@ defmodule AgentCall.ContextTest do
   end
 
   test "a resumed run runs the policy before the next request, not before the re-dispatched head" do
-    respond(Fixtures.openai_chat_tool_call("ask", %{"text" => "approve?"}))
+    respond(Fixtures.openai_chat_tool_call("gated", %{"text" => "approve?"}))
 
     request = request([TestTools.Gated])
 
@@ -377,7 +377,7 @@ defmodule AgentCall.ContextTest do
     assert_received {:context, messages, info}
     assert [%Message{role: :user}, %Message{role: :assistant}, %Message{role: :user}] = messages
 
-    assert [%Message{role: :user, content: [%ToolResult{name: "ask", content: "approve?"}]}] =
+    assert [%Message{role: :user, content: [%ToolResult{name: "gated", content: "approve?"}]}] =
              Enum.drop(messages, length(pending.transcript))
 
     assert info.step == 2

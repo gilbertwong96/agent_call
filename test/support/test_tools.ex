@@ -102,8 +102,8 @@ defmodule AgentCall.TestTools do
     use ToolCall, approval: AgentCall.TestTools.GatedApproval
 
     @doc "Ask for approval. ## Parameters * `text` - text"
-    @spec ask(text :: String.t()) :: {:ok, String.t()}
-    def ask(text), do: {:ok, text}
+    @spec gated(text :: String.t()) :: {:ok, String.t()}
+    def gated(text), do: {:ok, text}
   end
 
   defmodule GatedApproval do

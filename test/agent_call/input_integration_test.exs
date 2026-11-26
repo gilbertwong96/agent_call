@@ -133,7 +133,7 @@ defmodule AgentCall.InputIntegrationTest do
   test "approval then input re-pauses with counters and last_usage, and both kinds serialize" do
     TestHTTPServer.put_responses([
       tool_calls([
-        {"ask", %{"text" => "gated"}, "call_1"},
+        {"gated", %{"text" => "gated"}, "call_1"},
         {"environment", %{"question" => "which env?"}, "call_2"},
         {"count", %{"text" => "three"}, "call_3"}
       ]),
@@ -231,7 +231,7 @@ defmodule AgentCall.InputIntegrationTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"environment", %{"question" => "which env?"}, "call_1"},
-        {"ask", %{"text" => "gated"}, "call_2"},
+        {"gated", %{"text" => "gated"}, "call_2"},
         {"count", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
@@ -272,7 +272,7 @@ defmodule AgentCall.InputIntegrationTest do
     assert approval.last_usage == approval.usage
     assert [%ToolResult{call_id: "call_1", content: "staging"}] = approval.results
     assert [%ToolCall{id: "call_2"}, %ToolCall{id: "call_3"}] = approval.remaining
-    assert approval.approval.tool == "ask"
+    assert approval.approval.tool == "gated"
 
     assert Enum.map(events(), & &1.type) == [
              :run_started,

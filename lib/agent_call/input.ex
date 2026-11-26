@@ -13,10 +13,10 @@ defmodule AgentCall.Input do
   instead: the call and spec on a tool target, neither on a turn target.
   `inserted_at` records when the pause was built.
 
-  A `prompt:` policy is called through `decide/2`: `:cont` continues the turn,
-  and `{:ask, payload}` pauses with the caller's payload. The policy runs again
-  after a resume, so it must inspect `info.messages` and return `:cont` once it
-  has asked; the library keeps no already-asked state.
+  A `prompt:` policy returns `:cont` to continue the turn, or `{:ask, payload}`
+  to pause with the caller's payload. The policy runs again after a resume, so
+  it must inspect `info.messages` and return `:cont` once it has asked; the
+  library keeps no already-asked state.
 
   `use AgentCall.Input` performs `use ToolCall`, so the module's `@doc` and
   `@spec` still describe its tools for the codec, and adds the

@@ -12,6 +12,7 @@ defmodule AgentCall.PendingTest do
     Error,
     Event,
     Fixtures,
+    Input,
     Pending,
     Result,
     TestHTTPServer,
@@ -34,7 +35,7 @@ defmodule AgentCall.PendingTest do
   test "a Pending survives serialization and resumes with its counters and last usage" do
     TestHTTPServer.put_responses([
       tool_calls([{"count", %{"text" => "one"}, "call_1"}]),
-      tool_calls([{"ask", %{"text" => "two"}, "call_2"}]),
+      tool_calls([{"gated", %{"text" => "two"}, "call_2"}]),
       text("done")
     ])
 
@@ -70,7 +71,7 @@ defmodule AgentCall.PendingTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"count", %{"text" => "one"}, "call_1"},
-        {"ask", %{"text" => "two"}, "call_2"},
+        {"gated", %{"text" => "two"}, "call_2"},
         {"echo", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
@@ -86,7 +87,7 @@ defmodule AgentCall.PendingTest do
     assert pending.steps == 1
     assert [%ToolResult{call_id: "call_1", name: "count", content: "one"}] = pending.results
 
-    assert [%ToolCall{id: "call_2", name: "ask"}, %ToolCall{id: "call_3", name: "echo"}] =
+    assert [%ToolCall{id: "call_2", name: "gated"}, %ToolCall{id: "call_3", name: "echo"}] =
              pending.remaining
 
     assert TestTools.Counter.calls() == 1
@@ -102,7 +103,7 @@ defmodule AgentCall.PendingTest do
              result.transcript
 
     assert Enum.map(results, & &1.call_id) == ["call_1", "call_2", "call_3"]
-    assert Enum.map(results, & &1.name) == ["count", "ask", "echo"]
+    assert Enum.map(results, & &1.name) == ["count", "gated", "echo"]
     assert Enum.map(results, & &1.content) == ["one", "two", "three"]
 
     # The canonical user turn is the only one; the Chat codec turns it into its
@@ -123,7 +124,7 @@ defmodule AgentCall.PendingTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"echo", %{"text" => "one"}, "call_1"},
-        {"ask", %{"text" => "two"}, "call_2"},
+        {"gated", %{"text" => "two"}, "call_2"},
         {"count", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
@@ -148,7 +149,7 @@ defmodule AgentCall.PendingTest do
 
     refute echo.is_error
     assert denied.is_error
-    assert denied.name == "ask"
+    assert denied.name == "gated"
     assert denied.content =~ "approval_denied"
     refute counted.is_error
     assert counted.name == "count"
@@ -170,8 +171,8 @@ defmodule AgentCall.PendingTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"echo", %{"text" => "one"}, "call_1"},
-        {"ask", %{"text" => "two"}, "call_2"},
-        {"ask", %{"text" => "three"}, "call_3"}
+        {"gated", %{"text" => "two"}, "call_2"},
+        {"gated", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
     ])
@@ -212,7 +213,7 @@ defmodule AgentCall.PendingTest do
   end
 
   test "a Pending whose approval does not match the head call is refused before any call" do
-    TestHTTPServer.put_response(tool_calls([{"ask", %{"text" => "two"}, "call_2"}]))
+    TestHTTPServer.put_response(tool_calls([{"gated", %{"text" => "two"}, "call_2"}]))
 
     assert {:pending, %Pending{} = pending} =
              AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]), [])
@@ -277,14 +278,23 @@ defmodule AgentCall.PendingTest do
              )
 
     assert remaining_message =~ "Pending.remaining"
+
+    assert {:error, %Error{kind: :configuration, message: input_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{valid | input: %Input{source: :model, prompt: :stale}},
+               approval: :granted
+             )
+
+    assert input_message =~ "an approval pause must have input: nil"
   end
 
   test "a later gated call in the same turn pauses again with the transcript unchanged" do
     TestHTTPServer.put_responses([
       tool_calls([
         {"echo", %{"text" => "one"}, "call_1"},
-        {"ask", %{"text" => "two"}, "call_2"},
-        {"ask", %{"text" => "three"}, "call_3"}
+        {"gated", %{"text" => "two"}, "call_2"},
+        {"gated", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
     ])
@@ -302,12 +312,12 @@ defmodule AgentCall.PendingTest do
     assert again.transcript == pending.transcript
 
     assert Enum.map(again.results, & &1.call_id) == ["call_1", "call_2"]
-    assert [%ToolCall{id: "call_3", name: "ask"}] = again.remaining
+    assert [%ToolCall{id: "call_3", name: "gated"}] = again.remaining
     assert again.steps == pending.steps
     assert again.tool_calls == 2
     assert again.usage == pending.usage
     assert again.last_usage == pending.last_usage
-    assert again.approval.tool == "ask"
+    assert again.approval.tool == "gated"
     assert again.approval.args == %{"text" => "three"}
 
     # The new Pending is itself resumable.
@@ -324,7 +334,7 @@ defmodule AgentCall.PendingTest do
   test "lowering max_steps below pending.steps finishes the turn, then stops before the next request" do
     TestHTTPServer.put_responses([
       tool_calls([{"count", %{"text" => "one"}, "call_1"}]),
-      tool_calls([{"ask", %{"text" => "two"}, "call_2"}])
+      tool_calls([{"gated", %{"text" => "two"}, "call_2"}])
     ])
 
     assert {:pending, %Pending{} = pending} =
@@ -351,7 +361,7 @@ defmodule AgentCall.PendingTest do
     assert result.response == nil
     assert result.stop_reason == nil
 
-    assert [_, _, _, _, %Message{role: :user, content: [%ToolResult{name: "ask"}]}] =
+    assert [_, _, _, _, %Message{role: :user, content: [%ToolResult{name: "gated"}]}] =
              result.transcript
   end
 
@@ -359,7 +369,7 @@ defmodule AgentCall.PendingTest do
     TestHTTPServer.put_responses([
       tool_calls([
         {"count", %{"text" => "one"}, "call_1"},
-        {"ask", %{"text" => "two"}, "call_2"},
+        {"gated", %{"text" => "two"}, "call_2"},
         {"echo", %{"text" => "three"}, "call_3"}
       ]),
       text("done")
@@ -425,13 +435,13 @@ defmodule AgentCall.PendingTest do
              resumed?: true,
              stream?: false,
              max_steps: 8,
-             tools: ["ask", "count", "echo"],
+             tools: ["count", "echo", "gated"],
              context?: false,
              prompt?: false,
              input_tools: []
            }
 
-    assert %Event{step: 1, data: %{call: %ToolCall{id: "call_2", name: "ask"}}} = head_started
+    assert %Event{step: 1, data: %{call: %ToolCall{id: "call_2", name: "gated"}}} = head_started
 
     assert %Event{step: 1, data: %{call: %ToolCall{id: "call_2"}, result: %ToolResult{}}} =
              head_result

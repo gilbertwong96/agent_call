@@ -1342,7 +1342,9 @@ tools, per call in order:
 The input-tool check precedes the prompt policy, so one call cannot be both. A
 tool-phase prompt precedes approval; an ask there never reaches approval. Multiple
 pauses in one turn are serial and the first one wins; `resume/3` continues from
-it and may pause again.
+it and may pause again. An approval-resumed head is re-dispatched, so the
+tool-phase prompt policy runs for it again; an input answer consumes its head
+without dispatching it, so that call is not re-offered to the policy.
 
 ### 22.7 Events
 

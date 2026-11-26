@@ -186,7 +186,7 @@ defmodule AgentCall.EventsTest do
 
   test "a pause announces the call, then :approval_required, then :finished(:pending)" do
     TestHTTPServer.put_response(
-      response(Fixtures.openai_chat_tool_call("ask", %{"text" => "approve?"}))
+      response(Fixtures.openai_chat_tool_call("gated", %{"text" => "approve?"}))
     )
 
     on_event = fn event -> send(self(), {:event, event}) end
@@ -216,7 +216,7 @@ defmodule AgentCall.EventsTest do
              finished
            ] = events
 
-    assert %Event{step: 1, data: %{call: %ToolCall{name: "ask"}, module: TestTools.Gated}} =
+    assert %Event{step: 1, data: %{call: %ToolCall{name: "gated"}, module: TestTools.Gated}} =
              call_started
 
     assert %Event{step: 1, data: %{pending: ^pending}} = approval_required

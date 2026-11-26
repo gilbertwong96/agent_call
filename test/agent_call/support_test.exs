@@ -53,7 +53,7 @@ defmodule AgentCall.SupportTest do
     assert ToolCall.run(AgentCall.TestTools.Slow, "slow", %{"ms" => 5}) == {:ok, "slept"}
 
     assert {:pending, %ToolCall.Approval.Request{reason: :human}} =
-             ToolCall.run(AgentCall.TestTools.Gated, "ask", %{"text" => "hi"})
+             ToolCall.run(AgentCall.TestTools.Gated, "gated", %{"text" => "hi"})
 
     assert [%{name: "forecast"}] = ToolCall.describe(AgentCall.TestTools.Weather)
     assert [%{name: "forecast"}] = ToolCall.describe(AgentCall.TestTools.Duplicate)
