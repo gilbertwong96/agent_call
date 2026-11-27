@@ -213,6 +213,9 @@ defmodule AgentCall.Example do
     ## Parameters
       * `topic` - the topic to research
     """
+    # The fixed `on_pending` callback returns decisions, not arbitrary errors,
+    # so every reachable error is a tuple. `term()` would cover the helper's
+    # callback-failure path but ToolCall's validator warns on it.
     @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
     def research(topic) when is_binary(topic) do
       client = AgentCall.Example.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
