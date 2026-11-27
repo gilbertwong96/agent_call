@@ -129,8 +129,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   does not validate an input answer against a JSON schema; the caller's UI owns
   that.
 - The package version is `0.1.0`; the P0 runtime controls and the
-  checkpoint/journal seam are part of this first release. No later package version
-  package is published or implied.
+  checkpoint/journal seam are part of this first release. No later package
+  version is published or implied.
 - The journal remains external: no process, store, ETS table or application
   config. A persisted record is guaranteed to load in the release that wrote it;
   cross-version resume is not promised while the package is `0.x`.

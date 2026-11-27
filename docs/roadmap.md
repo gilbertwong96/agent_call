@@ -164,7 +164,7 @@ release; see §9.
 ## 9. 0.1.0 P0 runtime controls (internal 0.3 plan)
 
 Design §23. These are part of the first release; the package version stays
-`0.1.0` and no later package version is implied.
+`0.1.0`; no later package version is implied.
 
 | # | Slice | Gate |
 | --- | --- | --- |

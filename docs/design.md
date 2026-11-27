@@ -1138,8 +1138,8 @@ gate failure, by design.
   the versioned `Pending` envelope). A `Pending`/`Checkpoint` is not promised to
   resume across releases while 0.x.
 - The package version stays **0.1.0** for all of the first release. The internal
-  "P0"/"0.3 plan" is a phase name, not a version; no later package version package
-  is published or implied.
+  "P0" phase is not a package version; no later package version is published or
+  implied.
 - `:telemetry ~> 1.0` becomes a direct runtime dependency; it was already
   transitive through the transport. Telemetry is additive and carries no
   payloads; a handler failure cannot change a run.
@@ -1245,8 +1245,9 @@ Settled:
     `Pending`, `Event` and `:telemetry` metadata; telemetry carries no payloads
     and a handler failure cannot change the run. `on_event:` remains the UI
     surface. 0.1.0.
-17. **The first release is 0.1.0.** P0 is a phase name; no later package version
-    package is published or implied, and release stops before publishing.
+17. **The first release is 0.1.0.** P0 is a phase name, not a package version;
+    no later package version is published or implied, and release stops before
+    publishing.
 18. **A checkpoint is data, not a session.** `Checkpoint`/`Pending` use a
     versioned binary envelope; the `:checkpoint` event hands the completed-tool
     state out; `resume_checkpoint/3` continues at the next turn. The caller
@@ -1791,11 +1792,11 @@ are required.
 ### 23.4 Version and release
 
 The first release is **0.1.0**, including the input surface (§22) and these P0
-controls. No later package version is published or implied; the internal plan name
-"0.3" is not a package version. `mix.exs` stays `0.1.0`. The CHANGELOG 0.1.0
-entry, README, design and roadmap describe all of it. Publishing is a separate,
-explicit step; the release task stops at `mix hex.build` / `mix hex.publish
---dry-run`.
+controls. The internal plan name is a phase name, not a package version;
+`mix.exs` stays `0.1.0`. No later package version is published or implied. The
+CHANGELOG 0.1.0 entry, README, design and roadmap describe all of it. Publishing
+is a separate, explicit step; the release task stops at `mix hex.build` /
+`mix hex.publish --dry-run`.
 
 ### 23.5 Deferred (not part of P0)
 
@@ -1845,7 +1846,8 @@ explicit step; the release task stops at `mix hex.build` / `mix hex.publish
    serial contract; >1 accepts the pre-approval side-effect tradeoff.
 4. **Telemetry is additive.** `:telemetry` plus `run_id`; `on_event` remains the
    UI observer. No handler dependency.
-5. **The first release is 0.1.0.** P0 is not a version; no later package version.
+5. **The first release is 0.1.0.** P0 is not a package version; no later
+   package version is published or implied.
 
 ### 23.8 Builder's latitude
 
