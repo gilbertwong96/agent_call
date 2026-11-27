@@ -148,7 +148,8 @@ conversation is routed.
 - Memory, RAG, prompt templates, planning, autonomous multi-agent
   orchestration, or agent-to-agent messaging. The synchronous, caller-owned
   sub-agent helper in §24 is supported; the library itself orchestrates
-  nothing.
+  nothing. A thread/session store or memory runtime is also out: the
+  caller-owned `AgentCall.Thread` behaviour (§26) is the only contract.
 - Persistence of any kind in the library. A caller may persist an
   `%AgentCall.Pending{}` or `%AgentCall.Checkpoint{}` and resume it (§25); the
   library stores nothing, and there is no session store, ETS table, database or
@@ -1015,7 +1016,8 @@ and `input.ex` hold the public structs; `context.ex` and `cancel.ex` hold the
 `AgentCall.Context` and `AgentCall.Cancel` policy types; `input.ex` also holds
 the `use AgentCall.Input` macro and the prompt-policy types; `agent_tool.ex`
 holds `AgentCall.AgentTool.run/4` and its types; `checkpoint.ex` holds
-`AgentCall.Checkpoint` and its versioned envelope.
+`AgentCall.Checkpoint` and its versioned envelope; `thread.ex` holds the
+`AgentCall.Thread` behaviour and its types.
 The loop, the dispatch map, the result renderer and the stream accumulator are
 internal modules; their names and boundaries are the builder's, and nothing
 outside the package may depend on them.
@@ -1120,6 +1122,10 @@ gate failure, by design.
 - A `Checkpoint` is data, not a session. It is a completed-tool-turn state; the
   envelope version is `1`; a new field crosses the serialization boundary and is
   noted in the changelog; cross-version resumption is not promised while 0.x.
+- `AgentCall.Thread` is a public behaviour, not a struct. Its `load/1` and
+  `append/2` callbacks, the snapshot map fields and the record union are public;
+  adding a callback is breaking for a module that declares the behaviour, and a
+  new record type is additive while 0.x.
 - `AgentCall.Event` is public. A new event type can appear in a minor release, so
   a consumer needs a catch-all clause; removing or renaming an event type is
   breaking. The first release adds the `run_id` field and `:checkpoint`; every
@@ -1158,6 +1164,9 @@ If any of these appear, the design has drifted:
 
 - a process per conversation, a supervision tree, or a GenServer
 - a conversation store, ETS table, or Ecto schema
+- a library thread/session store, GenServer, or automatic thread load/append;
+  `AgentCall.Thread` is a caller-implemented contract only
+- a second context API, implicit thread, memory or RAG runtime
 - re-implementing protocol, transport, JSON, or schema logic
 - swallowing `{:pending, _}`, `arguments_error`, a tool error, or truncation
 - inventing a canonical type that `llm_call` already owns
@@ -1253,6 +1262,11 @@ Settled:
     state out; `resume_checkpoint/3` continues at the next turn. The caller
     stores; no mid-stream checkpoint, no completed-tool re-run and no library
     store. 0.1.0.
+19. **A thread is caller-owned.** `AgentCall.Thread` is a behaviour with
+    `load/1` and `append/2`; the caller owns the store and messages. The library
+    never loads or appends, and adds no thread process/table/schema. Pending
+    wins over checkpoint; the terminal result is appended after the outcome.
+    0.1.0.
 
 ## 20. Design success criteria
 
@@ -1299,6 +1313,9 @@ This design is working if:
 - A `Checkpoint` can be persisted and resumed at the next turn; completed tools
   do not re-run, no mid-stream state is promised, and the library stores
   nothing.
+- A caller can implement `AgentCall.Thread`, load messages/pending/checkpoint,
+  choose the matching run/resume path, and append records without the library
+  owning a store or process.
 - Adding a tool module requires no `AgentCall` change, and adding a provider
   requires no branch here.
 - The package has no process, no store, no application config and no global state.
@@ -1328,6 +1345,9 @@ The rest is the builder's:
 - The checkpoint envelope's internal layout, the `:checkpoint` event data key,
   the journal guide/example storage, and the exact malformed-checkpoint
   messages.
+- The thread example adapter's storage, its exact snapshot map extras, and the
+  README guide wording, while the callbacks, snapshot fields and record union
+  are pinned.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
 
 ## 22. Input and prompt control surface (0.1.0)
@@ -1804,9 +1824,9 @@ is a separate, explicit step; the release task stops at `mix hex.build` /
   checkpoint/journal seam: an external layer persists/reloads a run; the
   library stores nothing. Checkpoints are only at completed tool turns.
 - **Agent-as-tool.** Delivered in §24.
-- **Thread, memory and context.** External to this library; the transcript,
-  events, `context:` policy, `Pending` and `Checkpoint` are the extension
-  points. No store.
+- **Thread, memory and context.** §26 defines the caller-owned
+  `AgentCall.Thread` behaviour and guide; the library stores nothing. Memory/RAG
+  and the thread store remain external.
 - **Checkpoint/resume + streaming.** Delivered in §25. No mid-stream resume; a
   stream failure discards that turn's partial content and the turn is retried;
   completed tools are not re-run. The safe checkpoint is after a completed tool
@@ -2313,3 +2333,166 @@ proves the pattern.
 The exact `Checkpoint`/envelope module layout; the `:checkpoint` event data key;
 whether `dump/1` compresses; the internal `Loop`/`Options` entry; the journal
 guide/example storage; and the exact error messages for a malformed checkpoint.
+
+## 26. Thread and context adapter (0.1.0)
+
+Status: first-release extension, approved 2026-11-27. Part of `0.1.0`; no version
+bump and no publish. This section extends §9, §15–§21 and §25.
+
+### 26.1 Intent
+
+A caller that keeps a conversation needs to load its thread, choose between a
+fresh run, a paused run and a completed-turn checkpoint, and persist the records
+the loop emits. The library defines that contract; the caller owns the store and
+the messages. The library never loads or appends a thread and owns no process,
+table or schema.
+
+### 26.2 Public contract
+
+```elixir
+defmodule AgentCall.Thread do
+  @type record ::
+          AgentCall.Checkpoint.t()
+          | AgentCall.Pending.t()
+          | AgentCall.Result.t()
+          | AgentCall.Event.t()
+
+  @type snapshot :: %{
+          messages: [LlmCall.Message.t()],
+          checkpoint: AgentCall.Checkpoint.t() | nil,
+          pending: AgentCall.Pending.t() | nil,
+          result: AgentCall.Result.t() | nil
+        }
+
+  @callback load(thread_id :: term()) :: {:ok, snapshot()} | {:error, term()}
+  @callback append(thread_id :: term(), record()) :: :ok | {:error, term()}
+end
+```
+
+- `load/1` returns the thread's current model-visible messages and the latest
+  `checkpoint`/`pending`/`result`, if any. The caller derives them from its own
+  store; no library code reads the store.
+- `append/2` receives the records the caller chooses to persist: the
+  `:checkpoint`/`:approval_required`/`:input_required` events, the terminal
+  `Result`, or the `Checkpoint`/`Pending` directly. The caller's store decides
+  how to index, retain and query them.
+- The behaviour is a contract, not an implementation: there is no
+  `AgentCall.Thread` store, GenServer, table or default adapter. The library
+  never calls `load/2` or `append/2`; the caller does, in its `on_event:` and
+  between runs.
+- `thread_id` is the caller's opaque key (`term()`); no library-generated id is
+  added. The run's `run_id` travels on the `Checkpoint`/`Pending`/`Result`.
+
+### 26.3 Caller flow
+
+The caller chooses the resume path from the snapshot:
+
+```elixir
+{:ok, snapshot} = MyApp.ThreadStore.load(thread_id)
+on_event = fn event -> MyApp.ThreadStore.append(thread_id, event) end
+
+outcome =
+  case snapshot do
+    %{pending: %AgentCall.Pending{} = pending} ->
+      AgentCall.resume(client, pending, on_event: on_event, context: context, ...)
+
+    %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->
+      AgentCall.resume_checkpoint(client, checkpoint, on_event: on_event, context: context, ...)
+
+    %{messages: messages} ->
+      AgentCall.run(
+        client,
+        %LlmCall.Request{messages: messages, ...},
+        on_event: on_event,
+        context: context,
+        ...
+      )
+  end
+```
+
+- `pending` wins over `checkpoint`: the checkpoint is the last completed tool
+  turn, while the pending is the live pause that must be answered. A thread with
+  both resumes the pending; the next completed tool turn emits a new checkpoint.
+- No pending and a checkpoint means `resume_checkpoint/3`; the completed tools
+  are not re-run.
+- Only messages means a fresh `run/3` with the thread's model-visible messages;
+  the caller supplies the system prompt, tools and run options.
+- The caller appends the terminal `Result` it receives from the outcome; the
+  `:finished` event is not a full `Result`. The `append/2` record type includes
+  both, so a store may keep the event stream and the result separately.
+- `on_event:` remains observe-only. The caller's store append runs synchronously;
+  a failure must be caught by the caller (including an `:exit` from a dead
+  store), the caller sets its own flag, and the existing `cancel_when:` stops at
+  the next safe boundary. The last persisted checkpoint remains the resume
+  point. The library adds no thread-specific callback, error kind or outcome.
+- `context:` is still the caller's policy: a thread-aware policy can trim,
+  summarize or pass through `messages`; the library never trims or loads a
+  thread implicitly.
+
+### 26.4 Example adapter and guide
+
+`examples/` contains a small caller-owned adapter (an `Agent`, file or map
+store) implementing `AgentCall.Thread`, plus the `run`/`resume`/`resume_checkpoint`
+selection above. `test/support/` contains a test-only adapter and an integration
+test:
+
+- fresh run from messages;
+- pending → `resume/3`;
+- checkpoint → `resume_checkpoint/3` with no completed-tool re-run;
+- the `on_event` appender; a store failure and the `cancel_when` stop;
+- a thread-aware `context:` policy;
+- the terminal result appended after the outcome;
+- no library process, table or schema.
+
+The README gains a short “Thread and context” section pointing at the behaviour,
+the selection rule and the example. The design and roadmap carry the contract;
+the CHANGELOG records it in the 0.1.0 entry.
+
+### 26.5 Boundaries
+
+- No library thread/session store, ETS, Ecto, GenServer, supervision tree or
+  application config. No `AgentCall.Thread` implementation is shipped.
+- No automatic load or append; the caller decides what to persist and when.
+- No retention, expiry, multi-tenancy, sharing or migration.
+- No memory/RAG, prompt templates, summarization or token counting; the
+  caller's adapter/policy owns them.
+- No second context API: `context:` remains the only context seam.
+- No new outcome, error kind or event type; the thread contract reuses
+  `Checkpoint`, `Pending`, `Result` and `Event`.
+- The library never calls `AgentCall.Thread.load/1` or `append/2`; the behaviour
+  is a compile-time contract for the caller.
+- The first release stays `0.1.0`; no publish.
+
+### 26.6 Testing
+
+- The test adapter implements both callbacks; the compiler enforces the
+  `@behaviour`; `load/1` returns an empty or populated snapshot; `append/2`
+  accepts a checkpoint, pending, result and event.
+- The integration test runs the three paths (messages, pending, checkpoint),
+  asserts the on_event appends, the terminal result, the thread-aware context,
+  the store failure + `cancel_when` stop, the last-checkpoint resume, and no
+  completed-tool re-run.
+- The example adapter compiles; no library module starts a process or table.
+- The full suite and `mix ci`; docs and `mix hex.build` at `0.1.0`; no publish.
+
+### 26.7 Decisions
+
+1. **The thread is caller-owned.** The library defines only a behaviour and
+   types; no store/process.
+2. **The snapshot is `messages/checkpoint/pending/result`.** The caller derives
+   it; the library never reads it.
+3. **`append/2` accepts checkpoint/pending/result/event.** The caller's store
+   decides indexing and retention; the event stream and the result are separate
+   records.
+4. **The existing `context:` is the context adapter.** No new context callback,
+   thread trimming or implicit history.
+5. **Pending wins over checkpoint in the guide.** The pending is the live pause;
+   the checkpoint is the last completed turn.
+6. **The first release stays 0.1.0.** No version bump, no publish.
+
+### 26.8 Builder's latitude
+
+The example adapter's storage (Agent, file, map); the exact snapshot map extras
+(metadata, timestamps) in the example; the README guide wording; and the test
+adapter's shape, while the two callbacks, the snapshot fields and the record
+union are pinned.

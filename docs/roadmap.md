@@ -23,6 +23,8 @@ Current release line: `0.1.0` (prepared; not yet published).
   including the outer-loop integration and the release docs.
 - The checkpoint/journal seam is implemented per design §25; it is part of
   0.1.0.
+- The caller-owned thread/context adapter is in progress per design §26; it is
+  part of 0.1.0.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
@@ -58,13 +60,15 @@ a pre-release if that becomes useful.
   `retryable?` and `retry_after_ms`; the policy stays with the caller.
 - **Persistence and resumable sessions.** The library stores nothing. Design §25
   adds a versioned `Pending`/`Checkpoint` envelope and `resume_checkpoint/3`;
-  the caller's journal owns storage, expiry and retention. No ETS table,
+  design §26 adds the caller-owned `AgentCall.Thread` behaviour. The caller's
+  journal/thread store owns storage, expiry and retention. No ETS table,
   database or process is planned.
 - **Provider catalog, model routing and auth lookup.** `llm_call`'s non-goals
   too.
 - **Memory, RAG, planning, autonomous multi-agent orchestration, agent-to-agent
   messaging.** Framework territory. The synchronous, caller-owned agent-as-a-tool
-  helper (§24) is supported; the library orchestrates nothing.
+  helper (§24) and the caller-owned `AgentCall.Thread` behaviour (§26) are
+  supported; the library orchestrates nothing and stores no thread.
 - **Prompt templates and tool schema authoring.** `llm_call` and `tool_call` own
   them.
 - **Non-text tool results.** Blocked on `llm_call`'s `ToolResult` type; revisit
@@ -238,4 +242,28 @@ All three slices are delivered; the table stays as the delivery record.
 - The journal is the caller's append-only log; a store failure sets the caller's
   flag and `cancel_when:` stops at the next boundary; no `Journal` behaviour or
   process.
+- `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
+
+
+## 15. 0.1.0 — thread and context adapter
+
+Design §26. Part of the first release; the package stays `0.1.0`.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Behaviour and types.** `AgentCall.Thread` with `load/1`/`append/2`; snapshot/record types; test adapter. | Compiler; empty/populated snapshot; append all record kinds. |
+| 2 | **Example adapter and integration.** Pending→`resume/3`, checkpoint→`resume_checkpoint/3`, messages→`run/3`; on_event append; context; store failure/cancel; result. | Three paths; no completed-tool re-run; no library process/table; last checkpoint resumes. |
+| 3 | **Docs and release.** README/CHANGELOG/example/design/roadmap; gate. | `mix ci`, docs, `mix hex.build`; no publish. |
+
+## 16. Definition of done for the 0.1.0 thread adapter
+
+- `AgentCall.Thread` is a public behaviour with `load/1`/`append/2`; the library
+  ships no implementation, process, table or schema.
+- The caller-owned snapshot has `messages/checkpoint/pending/result`; pending
+  wins over checkpoint; a fresh run uses messages.
+- The example adapter and integration prove the three paths, the on_event
+  append, the thread-aware `context:`, the store failure + `cancel_when`, and no
+  completed-tool re-run.
+- The terminal `Result` is appended after the outcome; the event stream and the
+  result are separate records.
 - `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
