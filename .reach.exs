@@ -8,6 +8,7 @@
       "AgentCall",
       "AgentCall.Result",
       "AgentCall.Pending",
+      "AgentCall.Checkpoint",
       "AgentCall.Error",
       "AgentCall.Event",
       "AgentCall.Context",

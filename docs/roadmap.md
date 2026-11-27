@@ -12,7 +12,7 @@ Current release line: `0.1.0` (prepared; not yet published).
   types, live events, the caller-owned context policy, approval and input
   pauses, streaming, the four-codec replay matrix, and the P0 runtime controls
   (cancellation, parallel tools, `run_id`, telemetry); the agent-as-tool helper
-  (§24) is implemented, and the checkpoint/journal seam (§25) is landing.
+  (§24) and the checkpoint/journal seam (§25) are implemented.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -21,7 +21,7 @@ Current release line: `0.1.0` (prepared; not yet published).
   0.1.0; the release checks stop before publishing.
 - The agent-as-tool helper is implemented per design §24; it is part of 0.1.0,
   including the outer-loop integration and the release docs.
-- The checkpoint/journal seam is in progress per design §25; it is part of
+- The checkpoint/journal seam is implemented per design §25; it is part of
   0.1.0.
 - Not published to Hex yet.
 
@@ -223,6 +223,8 @@ Design §25. Part of the first release; the package stays `0.1.0`.
 | 1 | **Checkpoint data and envelope.** `AgentCall.Checkpoint`; `dump/1`/`load/1`; the versioned `Pending` envelope; version/type/safe decode. | Round-trip for `Pending` and `Checkpoint`; version/invalid payload; the `Pending` fields unchanged. |
 | 2 | **Checkpoint event and resume.** `:checkpoint` after a completed tool turn; `resume_checkpoint/3`; no completed tool re-run; options/pending/stream/budget. | Event order; no pause/no-tool/partial; resume counters/transcript; pending after resume; stream failure; malformed checkpoint. |
 | 3 | **Journal guide and release.** Fake-store test; journal guide/example; README/CHANGELOG/design/roadmap; gate. | Store failure via `cancel_when`; `mix ci`, docs, `mix hex.build`; no publish. |
+
+All three slices are delivered; the table stays as the delivery record.
 
 ## 14. Definition of done for the 0.1.0 checkpoint seam
 

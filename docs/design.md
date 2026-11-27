@@ -1799,14 +1799,14 @@ explicit step; the release task stops at `mix hex.build` / `mix hex.publish
 
 ### 23.5 Deferred (not part of P0)
 
-- **Durable run.** The loop has no durable execution. §25 specifies the
+- **Durable run.** The loop has no durable execution. §25 adds the
   checkpoint/journal seam: an external layer persists/reloads a run; the
   library stores nothing. Checkpoints are only at completed tool turns.
 - **Agent-as-tool.** Delivered in §24.
 - **Thread, memory and context.** External to this library; the transcript,
   events, `context:` policy, `Pending` and `Checkpoint` are the extension
   points. No store.
-- **Checkpoint/resume + streaming.** Specified in §25. No mid-stream resume; a
+- **Checkpoint/resume + streaming.** Delivered in §25. No mid-stream resume; a
   stream failure discards that turn's partial content and the turn is retried;
   completed tools are not re-run. The safe checkpoint is after a completed tool
   turn.

@@ -5,6 +5,9 @@ defmodule AgentCall.Example do
   `ask/1` builds the request and calls `AgentCall.run/3` with a `prompt:`
   policy, a wave size and a cancellation policy; `resume/2` finishes a paused
   run with the caller's approval or input and re-supplies both policies;
+  `journal/1` writes checkpoints and pendings to a caller-owned `Journal` and
+  stops safely when the store fails; `resume_journal/1` loads the latest
+  checkpoint and resumes it with `AgentCall.resume_checkpoint/3`;
   `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
   module that runs a complete inner agent with `AgentCall.AgentTool.run/4`.
   The module is compiled, never invoked, so it makes no call on its own.
@@ -61,6 +64,48 @@ defmodule AgentCall.Example do
     def choose(question), do: {:ok, question}
   end
 
+  defmodule Journal do
+    @moduledoc """
+    The README's caller-owned journal: a plain `Agent` the caller starts and
+    writes from `on_event:`.
+
+    The library never starts, owns or writes it. `latest_checkpoint/1` returns
+    the resume point after a completed tool turn; a real adapter also queries by
+    `run_id`, type and retention policy.
+    """
+
+    @type entry :: %{
+            seq: pos_integer(),
+            run_id: String.t(),
+            type: :checkpoint | :pending | :result,
+            payload: term()
+          }
+
+    @spec start_link() :: Agent.on_start()
+    def start_link, do: Agent.start_link(fn -> %{seq: 0, entries: []} end)
+
+    @spec append(pid(), %{run_id: String.t(), type: atom(), payload: term()}) :: :ok
+    def append(store, %{run_id: run_id, type: type, payload: payload}) do
+      Agent.update(store, fn state ->
+        seq = state.seq + 1
+
+        %{
+          state
+          | seq: seq,
+            entries: state.entries ++ [%{seq: seq, run_id: run_id, type: type, payload: payload}]
+        }
+      end)
+    end
+
+    @spec latest_checkpoint(pid()) :: entry() | nil
+    def latest_checkpoint(store) do
+      store
+      |> Agent.get(fn state -> state.entries end)
+      |> Enum.reverse()
+      |> Enum.find(&(&1.type == :checkpoint))
+    end
+  end
+
   defmodule Research do
     @moduledoc """
     The README's agent tool: an ordinary `ToolCall` module whose function runs a
@@ -105,24 +150,50 @@ defmodule AgentCall.Example do
   def ask(question) when is_binary(question) do
     client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
 
-    request = %LlmCall.Request{
-      model: "gpt-4o",
-      messages: [
-        %LlmCall.Message{
-          role: :user,
-          content: [%LlmCall.Content.Text{text: question}]
-        }
-      ],
-      tools: [Weather, AskUser]
-    }
-
-    AgentCall.run(client, request,
+    AgentCall.run(client, request(question, [Weather, AskUser]),
       max_steps: 6,
       max_concurrency: 2,
       cancel_when: &cancel/1,
       prompt: &prompt/1,
       on_event: &report/1,
       context: &fit/2
+    )
+  end
+
+  @doc """
+  Runs one question with a caller-owned journal.
+
+  The observer appends checkpoints and pendings; a failed append sets a caller
+  flag that `cancel_when:` turns into a safe stop. The terminal `Result` is the
+  caller's record, not the `:finished` event data.
+  """
+  @spec journal(String.t()) :: AgentCall.outcome()
+  def journal(question) when is_binary(question) do
+    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    {:ok, store} = Journal.start_link()
+    failure = :atomics.new(1, [])
+
+    AgentCall.run(client, request(question, [Weather]),
+      max_steps: 6,
+      tool_opts: [approval: :granted],
+      on_event: &journal_event(&1, store, failure),
+      cancel_when: &journal_cancel(&1, failure)
+    )
+    |> journal_outcome(store)
+  end
+
+  @doc """
+  Loads the latest checkpoint from the caller's journal and resumes it.
+  """
+  @spec resume_journal(pid()) :: AgentCall.outcome()
+  def resume_journal(store) do
+    %{payload: binary} = Journal.latest_checkpoint(store)
+    {:ok, checkpoint} = AgentCall.Checkpoint.load(binary)
+
+    AgentCall.resume_checkpoint(
+      OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")),
+      checkpoint,
+      max_steps: 6
     )
   end
 
@@ -183,6 +254,69 @@ defmodule AgentCall.Example do
       {:cont, messages}
     end
   end
+
+  defp request(question, tools) do
+    %LlmCall.Request{
+      model: "gpt-4o",
+      messages: [
+        %LlmCall.Message{
+          role: :user,
+          content: [%LlmCall.Content.Text{text: question}]
+        }
+      ],
+      tools: tools
+    }
+  end
+
+  # A checkpoint or pending store write, appended by the caller's observer. A
+  # failure is caught here so the caller's flag can stop the run; the library's
+  # observer guard would otherwise swallow it.
+  defp journal_event(
+         %AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}},
+         store,
+         failure
+       ) do
+    try do
+      Journal.append(store, %{
+        run_id: checkpoint.run_id,
+        type: :checkpoint,
+        payload: AgentCall.Checkpoint.dump(checkpoint)
+      })
+    rescue
+      _exception -> :atomics.put(failure, 1, 1)
+    end
+  end
+
+  defp journal_event(
+         %AgentCall.Event{type: type, data: %{pending: pending}},
+         store,
+         _failure
+       )
+       when type in [:approval_required, :input_required] do
+    Journal.append(store, %{
+      run_id: pending.run_id,
+      type: :pending,
+      payload: AgentCall.Checkpoint.dump(pending)
+    })
+  end
+
+  defp journal_event(_event, _store, _failure), do: :ok
+
+  defp journal_cancel(_info, failure) do
+    if :atomics.get(failure, 1) == 1,
+      do: {:cancel, :checkpoint_store_failed},
+      else: :cont
+  end
+
+  # The terminal record is the caller's `Result`; the `:finished` event data is
+  # not the full result.
+  defp journal_outcome({status, %AgentCall.Result{} = result}, store)
+       when status in [:ok, :exhausted] do
+    Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+    {status, result}
+  end
+
+  defp journal_outcome(outcome, _store), do: outcome
 
   @doc false
   @spec decide(AgentCall.Pending.t()) :: AgentCall.AgentTool.pending_decision()

@@ -90,7 +90,7 @@ The example is compiled in `:dev` and `:test` in
 [`examples/agent_call_example.ex`](https://github.com/gilbertwong96/agent_call/blob/main/examples/agent_call_example.ex),
 so it cannot rot; it makes no call on its own.
 
-`run/3` and `resume/3` end in one of four outcomes:
+`run/3`, `resume/3` and `resume_checkpoint/3` end in one of four outcomes:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -199,12 +199,13 @@ calls can pause more than once, and every pause serializes with
 in the loop's process, its return value is ignored, and a raise, throw or exit
 in it is caught. The event types are `:run_started`, `:context_updated`,
 `:step_started`, `:text_delta`, `:thinking_delta`, `:tool_call_started`,
-`:tool_result`, `:step_finished`, `:approval_required`, `:input_required` and
-`:finished`. `:run_started` is first and `:finished` is last. Every event has a
-`run_id` field; it is not duplicated in an event's `data`. Approval and input
-both finish as `:pending`, discriminated by `Pending.kind`; `:run_started` also
-reports `prompt?:`, `cancel?:`, `max_concurrency:` and the marked
-`input_tools:`.
+`:tool_result`, `:checkpoint`, `:step_finished`, `:approval_required`,
+`:input_required` and `:finished`. `:run_started` is first and `:finished` is
+last. Every event has a `run_id` field; it is not duplicated in an event's
+`data`. Approval and input both finish as `:pending`, discriminated by
+`Pending.kind`; `:checkpoint` is the completed-tool-turn boundary described in
+[Checkpoint and journal](#checkpoint-and-journal); `:run_started` also reports
+`prompt?:`, `cancel?:`, `max_concurrency:` and the marked `input_tools:`.
 
 ```elixir
 AgentCall.run(client, request, on_event: fn event -> IO.inspect(event.type) end)
@@ -320,6 +321,116 @@ span is its original `:pending` span.
   nil
 )
 ```
+
+### Checkpoint and journal
+
+After every completed **tool** turn the loop emits one `:checkpoint` event
+before the next request. Its data is `%{checkpoint: %AgentCall.Checkpoint{}}`:
+the request, the model-visible transcript after that turn's tool results, the
+completed `steps` and `tool_calls`, and the accumulated and last-turn usage.
+`AgentCall.Checkpoint.dump/1` wraps a `Checkpoint` (or a `Pending`) in a
+versioned binary envelope; `load/1` checks the version, type and payload:
+
+```elixir
+%AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}} = event
+binary = AgentCall.Checkpoint.dump(checkpoint)
+{:ok, ^checkpoint} = AgentCall.Checkpoint.load(binary)
+```
+
+`load/1` returns `{:error, :invalid}` for a malformed record or payload and
+`{:error, :unsupported_version}` for an envelope this release does not know. A
+record is guaranteed to load in the release that wrote it; cross-version
+resumption is not promised while the package is `0.x`.
+
+The journal is the caller's append-only log, not a library feature. Append each
+record from `on_event:`, keyed by `run_id`:
+
+| Event | Record |
+| --- | --- |
+| `:checkpoint` | `Checkpoint.dump(checkpoint)` |
+| `:approval_required`, `:input_required` | `Checkpoint.dump(pending)` |
+| terminal | the `%AgentCall.Result{}` the run returns |
+
+```elixir
+on_event = fn
+  %AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}} ->
+    MyApp.Journal.append(store, %{
+      run_id: checkpoint.run_id,
+      type: :checkpoint,
+      payload: AgentCall.Checkpoint.dump(checkpoint)
+    })
+
+  %AgentCall.Event{type: type, data: %{pending: pending}}
+  when type in [:approval_required, :input_required] ->
+    MyApp.Journal.append(store, %{
+      run_id: pending.run_id,
+      type: :pending,
+      payload: AgentCall.Checkpoint.dump(pending)
+    })
+
+  _event ->
+    :ok
+end
+```
+
+The latest `:checkpoint` for a run is its resume point. `resume_checkpoint/3`
+takes the same options as `run/3` except `run_id:` and no approval/input
+decision; it starts at `checkpoint.steps + 1`, sends the checkpoint transcript,
+and does not re-run a completed tool:
+
+```elixir
+%{payload: binary} = MyApp.Journal.latest_checkpoint(store, result.run_id)
+{:ok, checkpoint} = AgentCall.Checkpoint.load(binary)
+{:ok, result} = AgentCall.resume_checkpoint(client, checkpoint, max_steps: 6)
+MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+```
+
+A `%AgentCall.Pending{}` is loaded and resumed with `resume/3` and its decision;
+the envelope does not change the pause. The safe boundary is a completed tool
+turn: there is no mid-stream or partial checkpoint. A streamed completed turn
+checkpoints; a stream failure discards that turn's partial content, emits no
+checkpoint and returns the existing `:llm` error, so the last checkpoint retries
+the turn. A checkpoint does not mean the model finished: a no-tool final answer
+is the terminal `Result`, and the checkpoint before it stays resumable.
+
+A store write runs synchronously in `on_event:`. If it fails, catch it, set a
+caller flag, and let `cancel_when:` stop at the next safe boundary; the library
+adds no callback and no outcome:
+
+```elixir
+failure = :atomics.new(1, [])
+
+on_event = fn
+  %AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}} ->
+    try do
+      MyApp.Journal.append(store, %{
+        run_id: checkpoint.run_id,
+        type: :checkpoint,
+        payload: AgentCall.Checkpoint.dump(checkpoint)
+      })
+    rescue
+      _exception -> :atomics.put(failure, 1, 1)
+    end
+
+  _event ->
+    :ok
+end
+
+cancel_when = fn _info ->
+  if :atomics.get(failure, 1) == 1,
+    do: {:cancel, :checkpoint_store_failed},
+    else: :cont
+end
+
+AgentCall.run(client, request, on_event: on_event, cancel_when: cancel_when)
+```
+
+The run returns `{:exhausted, result}` with
+`halt_reason: {:cancelled, :checkpoint_store_failed}`. The last successfully
+persisted checkpoint is still the resume point; a turn that completed after it
+is replayed, because the store never acknowledged it. There is no
+`AgentCall.Journal` behaviour, store, ETS table or process in the library;
+`MyApp.Journal` is your adapter, and its failure policy is yours.
 
 ### Agents as tools
 

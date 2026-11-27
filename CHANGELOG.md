@@ -25,6 +25,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   assistant tool call, in call order, and `remaining` is the calls with a `nil`
   slot. It survives `:erlang.term_to_binary/1` and resumes with its counters and
   last usage.
+- `AgentCall.Checkpoint` and the versioned envelope: the state after a completed
+  tool turn (`version`, `run_id`, `request`, `transcript`, `steps`, `tool_calls`,
+  `usage`, `last_usage`). `Checkpoint.dump/1` wraps a `Checkpoint` or a `Pending`
+  in a compressed versioned binary; `load/1` uses a `:safe` decode and checks the
+  envelope version, type and portable payload. Another version is
+  `{:error, :unsupported_version}` and anything else malformed is
+  `{:error, :invalid}`. Cross-version resume is not promised while the package
+  is `0.x`.
+- `:checkpoint` event after every completed tool turn, before the next request,
+  and `AgentCall.resume_checkpoint/3`: it continues at `checkpoint.steps + 1`
+  with the checkpoint transcript and does not re-run a completed tool. A pause
+  is still a `Pending` resumed with `resume/3`; a no-tool final answer is the
+  terminal `Result`. There is no mid-stream or partial-turn checkpoint; a stream
+  failure discards that turn's partial content and the last checkpoint retries
+  it.
+- The caller-owned journal pattern: append `Checkpoint.dump/1` checkpoint and
+  pending records from `on_event:` and append the terminal `Result` the run
+  returns. The library adds no `AgentCall.Journal` behaviour, store, ETS table or
+  process; a failed store write is caught by the caller and its `cancel_when:`
+  stops the run at the next safe boundary.
 - `AgentCall.Input` and `use AgentCall.Input`: the input-pause payload and the
   marker for model-initiated input tools. Every tool a marked module declares is
   an input tool: its schema reaches the model through `ToolCall.describe/2`, but
@@ -70,9 +90,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through, replace it with a compacted one, or stop the run. A stop returns
   `{:exhausted, _}` with `halt_reason: {:context, reason}`; the library owns no
   tokenizer, model window, trimming or summary.
-- `on_event:`: observe-only events for run, context, step, tool, approval, input
-  and delta boundaries. `:run_started` is first and `:finished` is last, and an
-  observer that raises cannot change the outcome.
+- `on_event:`: observe-only events for run, context, step, tool, checkpoint,
+  approval, input and delta boundaries. `:run_started` is first and `:finished`
+  is last, and an observer that raises cannot change the outcome.
 - `stream: true`: each turn is read through `LlmCall.stream/3` and assembled
   internally — text, thinking with the signature that follows its block,
   `Content.Raw` parts and tool calls — with `:text_delta` and
@@ -95,9 +115,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   renderer turns into `"(no output)"`; an inner `:exhausted` is `{:error,
   {:exhausted, halt_reason, text}}` and an inner error is `{:error, {:inner,
   kind, message}}`. No process, store, schema or nested-`Pending` propagation.
-- Public data and types: `AgentCall.Result`, `AgentCall.Pending`, `AgentCall.Error`,
-  `AgentCall.Event`, `AgentCall.Context`, `AgentCall.Cancel`,
-  `AgentCall.Input` and `AgentCall.AgentTool`.
+- Public data and types: `AgentCall.Result`, `AgentCall.Pending`,
+  `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
+  `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input` and
+  `AgentCall.AgentTool`.
 
 ### Notes
 
@@ -107,5 +128,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through the transport). No process, store or application config. The library
   does not validate an input answer against a JSON schema; the caller's UI owns
   that.
-- The package version is `0.1.0`; the P0 runtime controls are part of this first
-  release. No later package version package is published or implied.
+- The package version is `0.1.0`; the P0 runtime controls and the
+  checkpoint/journal seam are part of this first release. No later package version
+  package is published or implied.
+- The journal remains external: no process, store, ETS table or application
+  config. A persisted record is guaranteed to load in the release that wrote it;
+  cross-version resume is not promised while the package is `0.x`.
