@@ -17,6 +17,13 @@ defmodule AgentCall.Event do
   turns, not the `:tool_result` events already emitted in the failing turn, so a
   UI that counts those events can see a larger number.
 
+  `:checkpoint` is emitted after every completed tool turn, after all its
+  `:tool_result` events and before the next turn's `:context_updated` or
+  `:step_started`. Its `step` is the completed turn and its data is
+  `%{checkpoint: %AgentCall.Checkpoint{}}`. It is not emitted at a pause, after
+  a no-tool final answer or after a partial stream; those boundaries are a
+  `%AgentCall.Pending{}`, a `%AgentCall.Result{}` or an error, respectively.
+
   `:run_started` reports the run's shape: `resumed?:`, `stream?:`, `max_steps:`,
   `max_concurrency:`, `tools:`, `context?:`, `prompt?:`, `cancel?:` and
   `input_tools:`, the names of the marked `AgentCall.Input` tools in
@@ -35,6 +42,7 @@ defmodule AgentCall.Event do
           | :thinking_delta
           | :tool_call_started
           | :tool_result
+          | :checkpoint
           | :step_finished
           | :approval_required
           | :input_required

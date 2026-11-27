@@ -31,6 +31,7 @@ defmodule AgentCall.Loop do
 
   alias AgentCall.{
     Cancel,
+    Checkpoint,
     Context,
     Dispatch,
     Error,
@@ -103,6 +104,39 @@ defmodule AgentCall.Loop do
     }
 
     continue(resume_pending(state, pending))
+  end
+
+  @doc """
+  Continues from a completed tool turn without re-running any of its tools.
+
+  The checkpoint is the state after `checkpoint.steps` completed turns, so the
+  loop starts at `checkpoint.steps + 1`. Its transcript is the next request's
+  messages; its counters and usage carry forward. The budget is checked before
+  that request, so a checkpoint already at `max_steps:` ends `{:exhausted,
+  result}` without a request.
+  """
+  @spec resume_checkpoint(Client.t(), Checkpoint.t(), Options.t(), Dispatch.tools()) ::
+          AgentCall.outcome()
+  def resume_checkpoint(
+        %Client{} = client,
+        %Checkpoint{} = checkpoint,
+        %Options{} = config,
+        tools
+      )
+      when is_map(tools) do
+    loop(%{
+      client: client,
+      request: checkpoint.request,
+      config: config,
+      tools: tools,
+      messages: checkpoint.transcript,
+      step: checkpoint.steps + 1,
+      steps: checkpoint.steps,
+      tool_calls: checkpoint.tool_calls,
+      usages: [checkpoint.usage],
+      last_usage: checkpoint.last_usage,
+      last_response: nil
+    })
   end
 
   defp resume_pending(state, %Pending{kind: :approval} = pending) do
@@ -448,8 +482,11 @@ defmodule AgentCall.Loop do
   # include the results a pause carried in, so counting the merged slots again
   # would double-count them. The final user turn filters the `nil` slots; a
   # completed turn must have no gaps left. The next turn starts outside this
-  # turn's telemetry span.
+  # turn's telemetry span, after the checkpoint event that names the completed
+  # turn.
   defp complete_turn(state, slots, produced_count) do
+    completed_step = state.step
+
     state = %{
       state
       | messages: state.messages ++ [%Message{role: :user, content: final_results(slots)}],
@@ -457,7 +494,32 @@ defmodule AgentCall.Loop do
         tool_calls: state.tool_calls + produced_count
     }
 
+    notify_checkpoint(state, completed_step)
+
     {:continue, state}
+  end
+
+  # The checkpoint is the safe resume point after a completed tool turn: the
+  # request, the model-visible transcript that includes the turn's results, the
+  # completed counters and usage. It is emitted before the next turn entry, so a
+  # policy stop there still leaves this turn resumable.
+  defp notify_checkpoint(state, step) do
+    checkpoint = %Checkpoint{
+      version: 1,
+      run_id: state.config.run_id,
+      request: state.request,
+      transcript: state.messages,
+      steps: state.steps,
+      tool_calls: state.tool_calls,
+      usage: Usage.sum(state.usages),
+      last_usage: state.last_usage
+    }
+
+    notify(state, %Event{
+      type: :checkpoint,
+      step: step,
+      data: %{checkpoint: checkpoint}
+    })
   end
 
   defp final_results(slots) do

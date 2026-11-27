@@ -70,6 +70,7 @@ defmodule AgentCall.EventsTest do
              :tool_call_started,
              :tool_effect,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -83,6 +84,7 @@ defmodule AgentCall.EventsTest do
              :step_finished,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -94,6 +96,7 @@ defmodule AgentCall.EventsTest do
              first_finished,
              call_started,
              tool_result,
+             checkpoint,
              second_started,
              second_finished,
              finished
@@ -141,6 +144,11 @@ defmodule AgentCall.EventsTest do
                is_error: false
              }
            }
+
+    assert %Event{step: 1, data: %{checkpoint: %AgentCall.Checkpoint{} = state}} = checkpoint
+    assert state.run_id == "run_events"
+    assert state.steps == 1
+    assert state.tool_calls == 1
 
     assert %Event{step: 2, data: %{}} = second_started
 

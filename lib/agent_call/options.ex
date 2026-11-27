@@ -8,8 +8,10 @@ defmodule AgentCall.Options do
   forwarded: `llm_call` would reject an unknown key as a provider `:validation`
   error, which reads as the wrong thing.
 
-  `run/1` generates a `run_id:` when none is given; `resume/1` does not accept
-  one, because a resumed run keeps the `Pending`'s id.
+  `run/1` generates a `run_id:` when none is given; `resume/1` and
+  `checkpoint/1` do not accept one, because a resumed run keeps the record's id.
+  `checkpoint/1` also rejects the approval/input decision a pause takes: a
+  checkpoint never paused.
   """
 
   alias AgentCall.Error
@@ -32,6 +34,8 @@ defmodule AgentCall.Options do
   @run_options [:run_id | @base_options]
 
   @resume_options [:approval, :input | @base_options]
+
+  @checkpoint_options @base_options
 
   defstruct max_steps: 8,
             max_concurrency: 1,
@@ -99,6 +103,20 @@ defmodule AgentCall.Options do
   def resume(opts) do
     with :ok <- validate(opts, @resume_options),
          :ok <- validate_decision(opts) do
+      {:ok, struct(__MODULE__, opts)}
+    end
+  end
+
+  @doc """
+  Validates the options of a run resumed from a checkpoint.
+
+  A checkpoint never paused, so it accepts the run options of `run/3` except
+  `run_id:` and takes no approval/input decision. The checkpoint supplies its
+  own `run_id`.
+  """
+  @spec checkpoint(keyword()) :: {:ok, t()} | {:error, Error.t()}
+  def checkpoint(opts) do
+    with :ok <- validate(opts, @checkpoint_options) do
       {:ok, struct(__MODULE__, opts)}
     end
   end

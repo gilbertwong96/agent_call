@@ -171,6 +171,7 @@ defmodule AgentCall.ParallelTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -628,6 +629,7 @@ defmodule AgentCall.ParallelTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished

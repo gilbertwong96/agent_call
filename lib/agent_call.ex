@@ -5,7 +5,18 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
-  alias AgentCall.{Dispatch, Error, Event, Input, Loop, Options, Pending, Result, Telemetry}
+  alias AgentCall.{
+    Checkpoint,
+    Dispatch,
+    Error,
+    Event,
+    Input,
+    Loop,
+    Options,
+    Pending,
+    Result,
+    Telemetry
+  }
 
   @typedoc """
   What a run or a resumed run can return.
@@ -136,6 +147,60 @@ defmodule AgentCall do
   end
 
   @doc """
+  Continues a run from a completed tool turn.
+
+  `checkpoint` is the value a `:checkpoint` event carried after a completed
+  tool turn. It accepts the run options of `run/3` except `run_id:` and takes no
+  approval/input decision: a checkpoint never paused. The checkpoint's
+  `run_id` is kept, and the resumed run starts at `checkpoint.steps + 1`.
+
+  The completed tools are not re-run. The next request uses
+  `checkpoint.transcript`, and `steps`, `tool_calls`, `usage` and `last_usage`
+  carry forward. The checkpoint is validated before any event or request: a
+  malformed shape, request, transcript, counter or tool map is a
+  `:configuration` error. A supplied `run_id:` or a decision is also a
+  `:configuration` error.
+
+  The budget is checked against `checkpoint.steps`. When the next turn would be
+  beyond `max_steps:`, the run returns `{:exhausted, result}` with
+  `response: nil`, `stop_reason: nil`, `halt_reason: :budget`, the checkpoint's
+  transcript and counters, and sends no request.
+
+  `context:`, `prompt:`, `cancel_when:`, `max_steps:`, `stream:`, `tool_opts:`,
+  `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`, `headers:`
+  and `on_event:` are re-supplied; none is stored in the checkpoint. A pause
+  after a resume is a normal `%AgentCall.Pending{}`, answered with `resume/3`;
+  the next completed tool turn emits a new `:checkpoint`. A streamed completed
+  turn checkpoints; a stream failure discards its partial content, emits no
+  checkpoint and returns the existing `:llm` error, so the last checkpoint is
+  the retry point.
+  """
+  @spec resume_checkpoint(LlmCall.Client.t(), Checkpoint.t(), keyword()) :: outcome()
+  def resume_checkpoint(%LlmCall.Client{} = client, %Checkpoint{} = checkpoint, opts)
+      when is_list(opts) do
+    with {:ok, config} <- Options.checkpoint(opts),
+         :ok <- check_checkpoint(checkpoint),
+         {:ok, tools} <- Dispatch.map(checkpoint.request.tools) do
+      config = %{config | run_id: checkpoint.run_id}
+
+      Telemetry.run(config, fn ->
+        notify_started(config, tools, true)
+        Loop.resume_checkpoint(client, checkpoint, config, tools)
+      end)
+    end
+  end
+
+  def resume_checkpoint(_client, _checkpoint, _opts) do
+    {:error,
+     %Error{
+       kind: :configuration,
+       message:
+         "resume_checkpoint/3 expects a %LlmCall.Client{}, a %AgentCall.Checkpoint{} " <>
+           "and keyword options"
+     }}
+  end
+
+  @doc """
   Renders a tool's return value as the text the model sees.
 
   A binary is rendered verbatim; everything else is inspected without printable
@@ -220,6 +285,107 @@ defmodule AgentCall do
 
   defp check_decision(%Pending{kind: kind}, %Options{}) do
     {:error, configuration("Pending.kind must be :approval or :input, got: #{inspect(kind)}")}
+  end
+
+  # A checkpoint is a struct a caller may have received from `load/1` or built
+  # itself, so every field the loop reads is checked before the first event or
+  # request. A bad shape must not be misreported later as a provider or loop
+  # crash. The field check mirrors `Checkpoint.load/1`: a map carrying the struct
+  # tag but not the record's fields is refused before a field read can raise.
+  defp check_checkpoint(%Checkpoint{} = checkpoint) do
+    with :ok <- check_checkpoint_fields(checkpoint),
+         :ok <- check_checkpoint_version(checkpoint),
+         :ok <- check_checkpoint_run_id(checkpoint),
+         :ok <- check_checkpoint_request(checkpoint),
+         :ok <- check_checkpoint_transcript(checkpoint),
+         :ok <- check_checkpoint_steps(checkpoint),
+         :ok <- check_checkpoint_tool_calls(checkpoint) do
+      check_checkpoint_usage(checkpoint)
+    end
+  end
+
+  defp check_checkpoint_fields(checkpoint) do
+    fields = Map.keys(%Checkpoint{}) |> Enum.sort()
+
+    if Enum.sort(Map.keys(checkpoint)) == fields do
+      :ok
+    else
+      {:error,
+       configuration("Checkpoint has an unexpected shape: #{inspect(Map.keys(checkpoint))}")}
+    end
+  end
+
+  defp check_checkpoint_version(%Checkpoint{version: 1}), do: :ok
+
+  defp check_checkpoint_version(%Checkpoint{version: version}) do
+    {:error, configuration("Checkpoint.version must be 1, got: #{inspect(version)}")}
+  end
+
+  defp check_checkpoint_run_id(%Checkpoint{run_id: run_id})
+       when is_binary(run_id) and run_id != "",
+       do: :ok
+
+  defp check_checkpoint_run_id(%Checkpoint{run_id: run_id}) do
+    {:error,
+     configuration("Checkpoint.run_id must be a non-empty string, got: #{inspect(run_id)}")}
+  end
+
+  defp check_checkpoint_request(%Checkpoint{request: request})
+       when not is_struct(request, LlmCall.Request) do
+    {:error, configuration("Checkpoint.request is not a %LlmCall.Request{}")}
+  end
+
+  defp check_checkpoint_request(%Checkpoint{}), do: :ok
+
+  defp check_checkpoint_transcript(%Checkpoint{transcript: transcript})
+       when not is_list(transcript) do
+    {:error, configuration("Checkpoint.transcript is not a list of %LlmCall.Message{}")}
+  end
+
+  defp check_checkpoint_transcript(%Checkpoint{transcript: transcript}) do
+    case Enum.find(transcript, &(not is_struct(&1, LlmCall.Message))) do
+      nil ->
+        :ok
+
+      invalid ->
+        {:error,
+         configuration(
+           "Checkpoint.transcript contains a non-%LlmCall.Message{} element: #{inspect(invalid)}"
+         )}
+    end
+  end
+
+  defp check_checkpoint_steps(%Checkpoint{steps: steps})
+       when is_integer(steps) and steps >= 0,
+       do: :ok
+
+  defp check_checkpoint_steps(%Checkpoint{steps: steps}) do
+    {:error,
+     configuration("Checkpoint.steps must be a non-negative integer, got: #{inspect(steps)}")}
+  end
+
+  defp check_checkpoint_tool_calls(%Checkpoint{tool_calls: tool_calls})
+       when is_integer(tool_calls) and tool_calls >= 0,
+       do: :ok
+
+  defp check_checkpoint_tool_calls(%Checkpoint{tool_calls: tool_calls}) do
+    {:error,
+     configuration(
+       "Checkpoint.tool_calls must be a non-negative integer, got: #{inspect(tool_calls)}"
+     )}
+  end
+
+  defp check_checkpoint_usage(%Checkpoint{usage: usage, last_usage: last_usage}) do
+    with :ok <- check_checkpoint_usage_field("Checkpoint.usage", usage) do
+      check_checkpoint_usage_field("Checkpoint.last_usage", last_usage)
+    end
+  end
+
+  defp check_checkpoint_usage_field(_name, nil), do: :ok
+  defp check_checkpoint_usage_field(_name, %LlmCall.Usage{}), do: :ok
+
+  defp check_checkpoint_usage_field(name, value) do
+    {:error, configuration("#{name} must be a %LlmCall.Usage{} or nil, got: #{inspect(value)}")}
   end
 
   defp check_request(%Pending{request: request})

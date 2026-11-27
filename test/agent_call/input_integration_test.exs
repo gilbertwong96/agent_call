@@ -128,6 +128,7 @@ defmodule AgentCall.InputIntegrationTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -225,6 +226,7 @@ defmodule AgentCall.InputIntegrationTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -307,6 +309,7 @@ defmodule AgentCall.InputIntegrationTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -360,6 +363,7 @@ defmodule AgentCall.InputIntegrationTest do
              :run_started,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :text_delta,
              :text_delta,

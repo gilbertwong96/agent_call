@@ -491,6 +491,7 @@ defmodule AgentCall.PendingTest do
              :tool_result,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :step_started,
              :step_finished,
              :finished
@@ -502,6 +503,7 @@ defmodule AgentCall.PendingTest do
              head_result,
              rest_started,
              rest_result,
+             checkpoint,
              step_started,
              step_finished,
              finished
@@ -538,6 +540,11 @@ defmodule AgentCall.PendingTest do
     # announced again under the same step by the resumed run.
     assert %Event{step: 1, data: %{call: paused_call}} = Enum.at(paused_events, 5)
     assert paused_call == head_started.data.call
+
+    assert %Event{
+             step: 1,
+             data: %{checkpoint: %AgentCall.Checkpoint{steps: 1, tool_calls: 3}}
+           } = checkpoint
 
     assert %Event{step: 2, data: %{}} = step_started
     assert %Event{step: 2, data: %{response: %LlmCall.Response{}}} = step_finished

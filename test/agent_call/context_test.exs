@@ -175,6 +175,7 @@ defmodule AgentCall.ContextTest do
              :step_finished,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :finished
            ]
   end
@@ -401,6 +402,7 @@ defmodule AgentCall.ContextTest do
              :run_started,
              :tool_call_started,
              :tool_result,
+             :checkpoint,
              :finished
            ]
   end
