@@ -3,8 +3,9 @@
 Run the tool loop `llm_call` leaves to the caller. `AgentCall` sends the request,
 runs the tool calls the model asks for with `tool_call`, appends their results,
 and repeats until the model asks for no more tools or `max_steps:` is spent. It
-can pause for approval or for input and resume from data. It is two functions
-over data: no process, no store, no application config, no global state.
+can pause for approval or for input and resume from data. It is a small data
+API with three entry points: no process, no store, no application config, no
+global state.
 
 ## Installation
 
@@ -337,19 +338,22 @@ binary = AgentCall.Checkpoint.dump(checkpoint)
 {:ok, ^checkpoint} = AgentCall.Checkpoint.load(binary)
 ```
 
-`load/1` returns `{:error, :invalid}` for a malformed record or payload and
-`{:error, :unsupported_version}` for an envelope this release does not know. A
-record is guaranteed to load in the release that wrote it; cross-version
-resumption is not promised while the package is `0.x`.
+`load/1` returns `{:error, :invalid}` for a malformed envelope or a
+non-portable payload and `{:error, :unsupported_version}` for an envelope this
+release does not know. A record is guaranteed to load in the release that wrote
+it; cross-version resumption is not promised while the package is `0.x`.
 
-The journal is the caller's append-only log, not a library feature. Append each
-record from `on_event:`, keyed by `run_id`:
+The journal is the caller's append-only log, not a library feature. Append the
+records `on_event:` delivers, keyed by `run_id`:
 
 | Event | Record |
 | --- | --- |
 | `:checkpoint` | `Checkpoint.dump(checkpoint)` |
 | `:approval_required`, `:input_required` | `Checkpoint.dump(pending)` |
-| terminal | the `%AgentCall.Result{}` the run returns |
+
+The terminal record is not an event: append the `%AgentCall.Result{}` that
+`run/3`, `resume/3` or `resume_checkpoint/3` returns (the `:finished` event data
+is not a full result).
 
 ```elixir
 on_event = fn
@@ -373,17 +377,41 @@ on_event = fn
 end
 ```
 
-The latest `:checkpoint` for a run is its resume point. `resume_checkpoint/3`
-takes the same options as `run/3` except `run_id:` and no approval/input
-decision; it starts at `checkpoint.steps + 1`, sends the checkpoint transcript,
-and does not re-run a completed tool:
+The latest `:checkpoint` for a run is its resume point; a real adapter queries
+by `run_id`. `resume_checkpoint/3` takes the same options as `run/3` except
+`run_id:` and no approval/input decision; it starts at `checkpoint.steps + 1`,
+sends the checkpoint transcript, and does not re-run a completed tool. The
+resumed run re-supplies the journal observer, and its terminal record is the
+`Result` it returns:
 
 ```elixir
-%{payload: binary} = MyApp.Journal.latest_checkpoint(store, result.run_id)
+# `on_event` is the journal observer above; re-supply it to the resumed run.
+%{payload: binary} = MyApp.Journal.latest_checkpoint(store)
 {:ok, checkpoint} = AgentCall.Checkpoint.load(binary)
-{:ok, result} = AgentCall.resume_checkpoint(client, checkpoint, max_steps: 6)
-MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+
+case AgentCall.resume_checkpoint(client, checkpoint, max_steps: 6, on_event: on_event) do
+  {:ok, %AgentCall.Result{} = result} ->
+    MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+
+  {:exhausted, %AgentCall.Result{} = result} ->
+    MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+
+  {:pending, %AgentCall.Pending{} = pending} ->
+    MyApp.Journal.append(store, %{
+      run_id: pending.run_id,
+      type: :pending,
+      payload: AgentCall.Checkpoint.dump(pending)
+    })
+
+  {:error, %AgentCall.Error{} = error} ->
+    error
+end
 ```
+
+A failed `:approval_required`/`:input_required` append is not recoverable by
+`cancel_when:`: the run has already returned the pause, so there is no next
+boundary. Catch the failure and persist or retry the returned `Pending`; the
+caller's store is the only durable copy.
 
 A `%AgentCall.Pending{}` is loaded and resumed with `resume/3` and its decision;
 the envelope does not change the pause. The safe boundary is a completed tool
@@ -393,9 +421,9 @@ checkpoint and returns the existing `:llm` error, so the last checkpoint retries
 the turn. A checkpoint does not mean the model finished: a no-tool final answer
 is the terminal `Result`, and the checkpoint before it stays resumable.
 
-A store write runs synchronously in `on_event:`. If it fails, catch it, set a
-caller flag, and let `cancel_when:` stop at the next safe boundary; the library
-adds no callback and no outcome:
+A store write runs synchronously in `on_event:`. If it fails, catch the raise,
+throw or exit, set a caller flag, and let `cancel_when:` stop at the next safe
+boundary; the library adds no callback and no outcome:
 
 ```elixir
 failure = :atomics.new(1, [])
@@ -410,6 +438,9 @@ on_event = fn
       })
     rescue
       _exception -> :atomics.put(failure, 1, 1)
+    catch
+      :exit, _reason -> :atomics.put(failure, 1, 1)
+      :throw, _value -> :atomics.put(failure, 1, 1)
     end
 
   _event ->
@@ -425,8 +456,10 @@ end
 AgentCall.run(client, request, on_event: on_event, cancel_when: cancel_when)
 ```
 
-The run returns `{:exhausted, result}` with
-`halt_reason: {:cancelled, :checkpoint_store_failed}`. The last successfully
+At the next turn entry the run returns `{:exhausted, result}` with
+`halt_reason: {:cancelled, :checkpoint_store_failed}`. That entry's budget check
+and context policy run before `cancel_when:`, so if either stops first, the
+outcome is `:budget` or `{:context, reason}` instead. The last successfully
 persisted checkpoint is still the resume point; a turn that completed after it
 is replayed, because the store never acknowledged it. There is no
 `AgentCall.Journal` behaviour, store, ETS table or process in the library;

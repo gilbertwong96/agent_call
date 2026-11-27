@@ -5,9 +5,10 @@ defmodule AgentCall.Example do
   `ask/1` builds the request and calls `AgentCall.run/3` with a `prompt:`
   policy, a wave size and a cancellation policy; `resume/2` finishes a paused
   run with the caller's approval or input and re-supplies both policies;
-  `journal/1` writes checkpoints and pendings to a caller-owned `Journal` and
-  stops safely when the store fails; `resume_journal/1` loads the latest
-  checkpoint and resumes it with `AgentCall.resume_checkpoint/3`;
+  `journal/2` writes checkpoints and pendings to a caller-owned `Journal` and
+  stops safely when the store fails, while `journal/1` starts and stops its own
+  store; `resume_journal/1` loads the latest checkpoint, resumes it with
+  `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
   `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
   module that runs a complete inner agent with `AgentCall.AgentTool.run/4`.
   The module is compiled, never invoked, so it makes no call on its own.
@@ -161,16 +162,34 @@ defmodule AgentCall.Example do
   end
 
   @doc """
-  Runs one question with a caller-owned journal.
+  Runs one question with a journal the example starts and stops.
 
-  The observer appends checkpoints and pendings; a failed append sets a caller
-  flag that `cancel_when:` turns into a safe stop. The terminal `Result` is the
-  caller's record, not the `:finished` event data.
+  `journal/2` is the composable form: the caller keeps the store and passes it
+  to `resume_journal/1`.
   """
   @spec journal(String.t()) :: AgentCall.outcome()
   def journal(question) when is_binary(question) do
-    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
     {:ok, store} = Journal.start_link()
+
+    try do
+      journal(question, store)
+    after
+      Agent.stop(store)
+    end
+  end
+
+  @doc """
+  Runs one question with the caller's journal.
+
+  The observer appends checkpoints and pendings; a failed append sets a caller
+  flag that `cancel_when:` turns into a safe stop. The terminal `Result` is the
+  caller's record, not the `:finished` event data. A failed pending append has
+  no next boundary to cancel at: the run already returns that `Pending`, so the
+  caller must persist or retry it before dropping it.
+  """
+  @spec journal(String.t(), pid()) :: AgentCall.outcome()
+  def journal(question, store) when is_binary(question) do
+    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
     failure = :atomics.new(1, [])
 
     AgentCall.run(client, request(question, [Weather]),
@@ -184,17 +203,24 @@ defmodule AgentCall.Example do
 
   @doc """
   Loads the latest checkpoint from the caller's journal and resumes it.
+
+  The resumed run re-supplies the journal observer, so its completed tool turns
+  are appended to the same store.
   """
   @spec resume_journal(pid()) :: AgentCall.outcome()
   def resume_journal(store) do
     %{payload: binary} = Journal.latest_checkpoint(store)
     {:ok, checkpoint} = AgentCall.Checkpoint.load(binary)
+    failure = :atomics.new(1, [])
 
     AgentCall.resume_checkpoint(
       OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")),
       checkpoint,
-      max_steps: 6
+      max_steps: 6,
+      on_event: &journal_event(&1, store, failure),
+      cancel_when: &journal_cancel(&1, failure)
     )
+    |> journal_outcome(store)
   end
 
   @doc """
@@ -269,38 +295,42 @@ defmodule AgentCall.Example do
   end
 
   # A checkpoint or pending store write, appended by the caller's observer. A
-  # failure is caught here so the caller's flag can stop the run; the library's
-  # observer guard would otherwise swallow it.
+  # raise, throw or exit is caught here so the caller's flag can stop the run;
+  # the library's observer guard would otherwise swallow it. A failed pending
+  # append cannot be cancelled: the run already returns that Pending.
   defp journal_event(
          %AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}},
          store,
          failure
        ) do
-    try do
-      Journal.append(store, %{
-        run_id: checkpoint.run_id,
-        type: :checkpoint,
-        payload: AgentCall.Checkpoint.dump(checkpoint)
-      })
-    rescue
-      _exception -> :atomics.put(failure, 1, 1)
-    end
+    journal_write(store, :checkpoint, checkpoint, failure)
   end
 
   defp journal_event(
          %AgentCall.Event{type: type, data: %{pending: pending}},
          store,
-         _failure
+         failure
        )
        when type in [:approval_required, :input_required] do
-    Journal.append(store, %{
-      run_id: pending.run_id,
-      type: :pending,
-      payload: AgentCall.Checkpoint.dump(pending)
-    })
+    journal_write(store, :pending, pending, failure)
   end
 
   defp journal_event(_event, _store, _failure), do: :ok
+
+  defp journal_write(store, type, record, failure) do
+    try do
+      Journal.append(store, %{
+        run_id: record.run_id,
+        type: type,
+        payload: AgentCall.Checkpoint.dump(record)
+      })
+    rescue
+      _exception -> :atomics.put(failure, 1, 1)
+    catch
+      :exit, _reason -> :atomics.put(failure, 1, 1)
+      :throw, _value -> :atomics.put(failure, 1, 1)
+    end
+  end
 
   defp journal_cancel(_info, failure) do
     if :atomics.get(failure, 1) == 1,
