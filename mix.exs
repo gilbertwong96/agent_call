@@ -18,7 +18,9 @@ defmodule AgentCall.MixProject do
       # Test support and the compiled README example are infrastructure, not
       # product code; coverage tracks lib.
       test_coverage: [
-        ignore_modules: [~r/^AgentCall\.(Fixtures|TestProvider|TestTools|TestHTTPServer|Example)/]
+        ignore_modules: [
+          ~r/^AgentCall\.(Fixtures|JournalStore|TestProvider|TestTools|TestHTTPServer|Example)/
+        ]
       ],
       dialyzer: [
         plt_add_apps: [:ex_unit],
