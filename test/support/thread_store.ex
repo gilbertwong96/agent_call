@@ -85,6 +85,7 @@ defmodule AgentCall.ThreadStore do
   @spec reject_next(Agent.agent()) :: :ok
   def reject_next(store), do: Agent.update(store, &%{&1 | reject_next?: true})
 
+  @spec snapshot(state()) :: AgentCall.Thread.snapshot()
   defp snapshot(state) do
     %{
       messages: state.messages,

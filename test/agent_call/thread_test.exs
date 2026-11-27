@@ -29,6 +29,14 @@ defmodule AgentCall.ThreadTest do
     assert {:type, :thread_record} in type_names
     assert {:type, :snapshot} in type_names
     refute {:type, :record} in type_names
+
+    # `thread_record` is the four-record union, not a widening to `term()`.
+    assert {:type, {:thread_record, {:type, _location, :union, members}, []}} =
+             Enum.find(types, fn {_kind, {name, _spec, _args}} -> name == :thread_record end)
+
+    assert Enum.map(members, fn {:remote_type, _, [{:atom, _, module}, {:atom, _, :t}, []]} ->
+             module
+           end) == [Checkpoint, Pending, Result, Event]
   end
 
   test "the test adapter implements both callbacks" do

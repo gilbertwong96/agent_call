@@ -315,8 +315,9 @@ defmodule AgentCall.Example do
 
   `resume_thread/2` is the composable form: the caller keeps the store and
   passes it back with the decision when the thread pauses, or after another
-  turn. The seeded request's `Weather` tool is approval-gated, so this form
-  grants that pause.
+  turn. The seeded request's `Weather` tool is approval-gated: the fresh
+  thread's first run takes the messages path and pauses, and this form resumes
+  that pause once with `approval: :granted`.
   """
   @spec thread(String.t()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
   def thread(question) when is_binary(question) do
@@ -324,7 +325,14 @@ defmodule AgentCall.Example do
 
     try do
       :ok = ThreadStore.seed(store, [user(question)])
-      resume_thread(store, approval: :granted)
+
+      case resume_thread(store, approval: :granted) do
+        {:pending, %AgentCall.Pending{kind: :approval}} ->
+          resume_thread(store, approval: :granted)
+
+        outcome ->
+          outcome
+      end
     after
       Agent.stop(store)
     end

@@ -414,6 +414,9 @@ defmodule AgentCall.ThreadIntegrationTest do
     assert TestTools.Counter.calls() == 0
     assert [_] = TestHTTPServer.requests()
     refute Process.alive?(store)
+
+    # A dead store holds no loadable snapshot, so this case cannot resume a last
+    # checkpoint; the exception and error-tuple cases above assert that resume.
   end
 
   test "the adapter projects the checkpoint and pause events into the snapshot", %{store: store} do

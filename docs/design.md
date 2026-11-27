@@ -2447,10 +2447,10 @@ outcome =
 
 `examples/agent_call_example.ex` contains a small caller-owned adapter (an
 `Agent`) implementing `AgentCall.Thread`, with `thread/1` that starts and stops
-its own store and `resume_thread/2` that takes the caller's store and forwards
-the decision to `resume/3`, plus the `run`/`resume`/`resume_checkpoint`
-selection above. `test/support/` contains a test-only adapter and an
-integration test:
+its own store and resumes the example's approval-gated pause once, and
+`resume_thread/2` that takes the caller's store and forwards the decision to
+`resume/3`, plus the `run`/`resume`/`resume_checkpoint` selection above.
+`test/support/` contains a test-only adapter and an integration test:
 
 - fresh run from messages;
 - pending → `resume/3`;

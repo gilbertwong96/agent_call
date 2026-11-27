@@ -609,9 +609,10 @@ context = fn messages, _info -> {:cont, Enum.take(messages, -20)} end
 ```
 
 The compiled example has a caller-owned `Agent` store implementing the
-behaviour. Its `thread/1` starts and stops the store it uses, and its
-`resume_thread/2` takes a store the caller keeps and the decision to forward to
-`resume/3`; neither adds a library process or schema.
+behaviour. Its `thread/1` starts and stops the store it uses and resumes the
+example's approval-gated pause once; its `resume_thread/2` takes a store the
+caller keeps and the decision to forward to `resume/3`; neither adds a library
+process or schema.
 
 ### Agents as tools
 
