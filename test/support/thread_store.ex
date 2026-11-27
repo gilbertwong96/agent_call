@@ -15,8 +15,9 @@ defmodule AgentCall.ThreadStore do
   `:input_required` events project the record they carry into the snapshot, so
   a caller whose `on_event:` writes every event keeps the snapshot current. A
   checkpoint or terminal result clears the pending it answered; the event
-  stream still holds the pause. `fail_next/1` makes the next append raise, as a
-  caller's store would when its write fails; the caller catches it in its
+  stream still holds the pause. `fail_next/1` makes the next append raise and
+  `reject_next/1` makes it return the behaviour's `{:error, term}` shape, as a
+  caller's store may on a failed write; the caller catches either in its
   observer and sets its own flag.
   """
 
@@ -30,7 +31,8 @@ defmodule AgentCall.ThreadStore do
           pending: Pending.t() | nil,
           result: Result.t() | nil,
           events: [Event.t()],
-          fail_next?: boolean()
+          fail_next?: boolean(),
+          reject_next?: boolean()
         }
 
   @doc "Starts the caller's thread store, empty."
@@ -43,7 +45,8 @@ defmodule AgentCall.ThreadStore do
         pending: nil,
         result: nil,
         events: [],
-        fail_next?: false
+        fail_next?: false,
+        reject_next?: false
       }
     end)
   end
@@ -55,10 +58,11 @@ defmodule AgentCall.ThreadStore do
   end
 
   @impl AgentCall.Thread
-  @spec append(Agent.agent(), AgentCall.Thread.thread_record()) :: :ok
+  @spec append(Agent.agent(), AgentCall.Thread.thread_record()) :: :ok | {:error, term()}
   def append(store, record) do
     case Agent.get_and_update(store, &take(&1, record)) do
       :ok -> :ok
+      {:error, reason} -> {:error, reason}
       :failed -> raise "thread store rejected the append"
     end
   end
@@ -77,6 +81,10 @@ defmodule AgentCall.ThreadStore do
   @spec fail_next(Agent.agent()) :: :ok
   def fail_next(store), do: Agent.update(store, &%{&1 | fail_next?: true})
 
+  @doc "Makes the next append return `{:error, :store_rejected}`."
+  @spec reject_next(Agent.agent()) :: :ok
+  def reject_next(store), do: Agent.update(store, &%{&1 | reject_next?: true})
+
   defp snapshot(state) do
     %{
       messages: state.messages,
@@ -84,6 +92,10 @@ defmodule AgentCall.ThreadStore do
       pending: state.pending,
       result: state.result
     }
+  end
+
+  defp take(%{reject_next?: true} = state, _record) do
+    {{:error, :store_rejected}, %{state | reject_next?: false}}
   end
 
   defp take(%{fail_next?: true} = state, _record) do

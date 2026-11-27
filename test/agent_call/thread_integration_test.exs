@@ -316,6 +316,63 @@ defmodule AgentCall.ThreadIntegrationTest do
     assert resumed_snapshot.result == resumed
   end
 
+  test "a store error tuple is caught, cancel_when stops, and the last checkpoint resumes", %{
+    store: store,
+    failures: failures
+  } do
+    :ok = ThreadStore.seed(store, [user("ping")])
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}, "call_1")),
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "two"}, "call_2"))
+    ])
+
+    before_append = fn
+      %Event{type: :checkpoint, data: %{checkpoint: %Checkpoint{steps: 2}}} ->
+        ThreadStore.reject_next(store)
+
+      _event ->
+        :ok
+    end
+
+    cancel_when = fn _info ->
+      if :atomics.get(failures, 1) == 1,
+        do: {:cancel, :thread_store_failed},
+        else: :cont
+    end
+
+    assert {:exhausted, %Result{} = halted} =
+             run_thread(store, failures,
+               run_id: "run_thread_error",
+               tools: [TestTools.Counting],
+               cancel_when: cancel_when,
+               before_append: before_append
+             )
+
+    assert halted.halt_reason == {:cancelled, :thread_store_failed}
+    assert :atomics.get(failures, 1) == 1
+    assert TestTools.Counter.calls() == 2
+
+    # The rejected step-2 checkpoint never persisted; step 1 is the resume point.
+    assert {:ok, %{checkpoint: %Checkpoint{steps: 1, tool_calls: 1}, pending: nil}} =
+             ThreadStore.load(store)
+
+    TestHTTPServer.reset()
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "two"}, "call_2")),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, %Result{} = resumed} = run_thread(store, failures, [])
+    assert resumed.steps == 3
+    assert resumed.tool_calls == 2
+    assert TestTools.Counter.calls() == 3
+
+    assert {:ok, %{checkpoint: %Checkpoint{steps: 2, tool_calls: 2}, result: ^resumed}} =
+             ThreadStore.load(store)
+  end
+
   test "a dead store exits in on_event, is caught, and cancel_when stops at the next boundary", %{
     store: store,
     failures: failures
@@ -480,11 +537,16 @@ defmodule AgentCall.ThreadIntegrationTest do
   defp append_result(store, failures, {:exhausted, result}), do: append(store, failures, result)
   defp append_result(_store, _failures, _outcome), do: :ok
 
-  # A caller-owned store may fail; the caller catches it and sets the flag its
-  # `cancel_when:` policy reads. If it did not catch it, the library's observer
-  # guard would swallow the error and the run could not react.
+  # A caller-owned store may fail; the caller handles the behaviour's
+  # `{:error, term}` return and catches a raise, throw or exit from a store that
+  # fails differently. It sets the flag its `cancel_when:` policy reads. If it
+  # did not catch it, the library's observer guard would swallow the error and
+  # the run could not react.
   defp append(store, failures, record) do
-    ThreadStore.append(store, record)
+    case ThreadStore.append(store, record) do
+      :ok -> :ok
+      {:error, _reason} -> :atomics.put(failures, 1, 1)
+    end
   rescue
     _exception -> :atomics.put(failures, 1, 1)
   catch

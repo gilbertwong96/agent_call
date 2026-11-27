@@ -141,6 +141,17 @@ defmodule AgentCall.ThreadTest do
     assert ThreadStore.events(store) == [event]
   end
 
+  test "reject_next/1 returns the behaviour's error tuple, and only once" do
+    event = %Event{type: :step_started, step: 1, run_id: "run_rejected"}
+    {:ok, store} = ThreadStore.start_link()
+
+    assert :ok = ThreadStore.reject_next(store)
+    assert ThreadStore.append(store, event) == {:error, :store_rejected}
+
+    assert :ok = ThreadStore.append(store, event)
+    assert ThreadStore.events(store) == [event]
+  end
+
   defp message(text, role \\ :user) do
     %Message{role: role, content: [%Content.Text{text: text}]}
   end
