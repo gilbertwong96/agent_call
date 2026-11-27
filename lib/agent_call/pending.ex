@@ -11,8 +11,9 @@ defmodule AgentCall.Pending do
   assistant tool call, in call order, holding its `%LlmCall.ToolResult{}` or
   `nil` when the call paused or has not run. `remaining` holds the calls with a
   `nil` slot in call order, the paused one first; it is empty for a turn-phase
-  input pause. `tool_calls` counts the non-`nil` slots, so a parallel batch's
-  completed calls are counted even when an earlier call paused.
+  input pause. `tool_calls` is the run's completed tool-result total: previous
+  turns plus the non-`nil` slots of this pause, so a parallel batch's completed
+  calls are counted even when an earlier call paused.
 
   `usage` is the accumulated total; `last_usage` is the paused turn's own usage,
   kept so a context policy sees the last prompt size after a resume. `request` is
@@ -41,7 +42,7 @@ defmodule AgentCall.Pending do
           request: LlmCall.Request.t(),
           approval: ToolCall.Approval.Request.t() | nil,
           input: AgentCall.Input.t() | nil,
-          run_id: String.t(),
+          run_id: String.t() | nil,
           transcript: [LlmCall.Message.t()],
           results: [LlmCall.ToolResult.t() | nil],
           remaining: [LlmCall.ToolCall.t()],

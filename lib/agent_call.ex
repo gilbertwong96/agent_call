@@ -18,6 +18,20 @@ defmodule AgentCall do
     Telemetry
   }
 
+  # A caller can hand-build a Pending or Checkpoint whose fields do not match
+  # the struct type. Dialyzer sees only the type, so these defensive branches
+  # are unreachable to it even though they turn a malformed record into a
+  # configuration error.
+  @dialyzer {:nowarn_function,
+             [
+               check_transcript: 1,
+               check_checkpoint_usage_field: 2,
+               proper_list?: 1,
+               check_remaining_list: 1,
+               assistant_call_count: 1,
+               check_results_list: 1
+             ]}
+
   @typedoc """
   What a run or a resumed run can return.
 
@@ -250,8 +264,10 @@ defmodule AgentCall do
   end
 
   defp check_decision(%Pending{kind: :approval} = pending, %Options{}) do
-    with :ok <- check_run_id(pending),
-         :ok <- check_request(pending),
+    with :ok <- check_request(pending),
+         :ok <- validate_record(pending),
+         :ok <- check_pending_scalars(pending),
+         :ok <- check_run_id(pending),
          :ok <- check_approval(pending),
          :ok <- check_approval_input(pending),
          :ok <- check_remaining(pending),
@@ -269,14 +285,21 @@ defmodule AgentCall do
   end
 
   defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}} = pending, %Options{}) do
-    with :ok <- check_run_id(pending), :ok <- check_request(pending) do
+    with :ok <- check_request(pending),
+         :ok <- validate_record(pending),
+         :ok <- check_pending_scalars(pending),
+         :ok <- check_run_id(pending),
+         :ok <- check_input_approval(pending) do
       check_turn_input(pending)
     end
   end
 
   defp check_decision(%Pending{kind: :input} = pending, %Options{}) do
-    with :ok <- check_run_id(pending),
-         :ok <- check_request(pending),
+    with :ok <- check_request(pending),
+         :ok <- validate_record(pending),
+         :ok <- check_pending_scalars(pending),
+         :ok <- check_run_id(pending),
+         :ok <- check_input_approval(pending),
          :ok <- check_remaining(pending),
          :ok <- check_results(pending) do
       check_input(pending)
@@ -294,9 +317,10 @@ defmodule AgentCall do
   # tag but not the record's fields is refused before a field read can raise.
   defp check_checkpoint(%Checkpoint{} = checkpoint) do
     with :ok <- check_checkpoint_fields(checkpoint),
+         :ok <- check_checkpoint_request(checkpoint),
+         :ok <- validate_record(checkpoint),
          :ok <- check_checkpoint_version(checkpoint),
          :ok <- check_checkpoint_run_id(checkpoint),
-         :ok <- check_checkpoint_request(checkpoint),
          :ok <- check_checkpoint_transcript(checkpoint),
          :ok <- check_checkpoint_steps(checkpoint),
          :ok <- check_checkpoint_tool_calls(checkpoint) do
@@ -339,12 +363,15 @@ defmodule AgentCall do
     check_request_fields("Checkpoint.request", request)
   end
 
-  defp check_checkpoint_transcript(%Checkpoint{transcript: transcript})
-       when not is_list(transcript) do
+  defp check_checkpoint_transcript(%Checkpoint{transcript: transcript}),
+    do: check_transcript(transcript)
+
+  @spec check_transcript(term()) :: :ok | {:error, term()}
+  defp check_transcript(transcript) when not is_list(transcript) do
     {:error, configuration("Checkpoint.transcript is not a list of %LlmCall.Message{}")}
   end
 
-  defp check_checkpoint_transcript(%Checkpoint{transcript: transcript}) do
+  defp check_transcript(transcript) do
     if proper_list?(transcript) do
       case Enum.find(transcript, &(not is_struct(&1, LlmCall.Message))) do
         nil ->
@@ -387,6 +414,7 @@ defmodule AgentCall do
     end
   end
 
+  @spec check_checkpoint_usage_field(String.t(), term()) :: :ok | {:error, term()}
   defp check_checkpoint_usage_field(_name, nil), do: :ok
   defp check_checkpoint_usage_field(_name, %LlmCall.Usage{}), do: :ok
 
@@ -414,6 +442,7 @@ defmodule AgentCall do
     end
   end
 
+  @spec proper_list?(term()) :: boolean()
   defp proper_list?([]), do: true
   defp proper_list?([_ | tail]), do: proper_list?(tail)
   defp proper_list?(_other), do: false
@@ -430,15 +459,18 @@ defmodule AgentCall do
      configuration("Pending.run_id must be a non-empty string or nil, got: #{inspect(run_id)}")}
   end
 
-  defp check_remaining(%Pending{remaining: remaining}) when not is_list(remaining) do
+  defp check_remaining(%Pending{remaining: remaining}), do: check_remaining_list(remaining)
+
+  @spec check_remaining_list(term()) :: :ok | {:error, term()}
+  defp check_remaining_list(remaining) when not is_list(remaining) do
     {:error, configuration("Pending.remaining is not a list of %LlmCall.ToolCall{}")}
   end
 
-  defp check_remaining(%Pending{remaining: []}) do
+  defp check_remaining_list([]) do
     {:error, configuration("Pending has no call left to resume")}
   end
 
-  defp check_remaining(%Pending{remaining: remaining}) do
+  defp check_remaining_list(remaining) do
     case Enum.find(remaining, &(not is_struct(&1, LlmCall.ToolCall))) do
       nil ->
         :ok
@@ -463,6 +495,7 @@ defmodule AgentCall do
     end
   end
 
+  @spec assistant_call_count(term()) :: {:ok, non_neg_integer()} | {:error, term()}
   defp assistant_call_count(transcript) when is_list(transcript) do
     case List.last(transcript) do
       %LlmCall.Message{role: :assistant, content: content} when is_list(content) ->
@@ -477,6 +510,7 @@ defmodule AgentCall do
     {:error, configuration("Pending.transcript is not a list of %LlmCall.Message{}")}
   end
 
+  @spec check_results_list(term()) :: :ok | {:error, term()}
   defp check_results_list(results) when is_list(results), do: :ok
 
   defp check_results_list(results) do
@@ -519,6 +553,30 @@ defmodule AgentCall do
     end
   end
 
+  defp validate_record(record) do
+    case Checkpoint.validate(record) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        {:error, configuration("record shape is invalid: #{inspect(reason)}")}
+    end
+  end
+
+  defp check_pending_scalars(%Pending{steps: steps, tool_calls: calls})
+       when is_integer(steps) and steps >= 0 and is_integer(calls) and calls >= 0,
+       do: :ok
+
+  defp check_pending_scalars(%Pending{}) do
+    {:error, configuration("Pending.steps and Pending.tool_calls must be non-negative integers")}
+  end
+
+  defp check_input_approval(%Pending{approval: nil}), do: :ok
+
+  defp check_input_approval(%Pending{}) do
+    {:error, configuration("an input pause must have approval: nil")}
+  end
+
   # The approval request stores no call id, so the head call's name and parsed
   # arguments are the strongest check the data allows.
   defp check_approval(%Pending{approval: approval})
@@ -550,6 +608,14 @@ defmodule AgentCall do
              "#{inspect(name)} with #{inspect(arguments)}"
        }}
     end
+  end
+
+  defp check_approval_head(%Pending{remaining: remaining}) do
+    {:error,
+     configuration(
+       "the approval pause must have a %LlmCall.ToolCall{} remaining head, got: " <>
+         inspect(remaining)
+     )}
   end
 
   # A turn-target pause waits before the request, so it has no call left to

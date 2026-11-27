@@ -311,7 +311,7 @@ defmodule AgentCall.Loop do
   # request that the context policy allowed is the one that is sent, and a
   # streamed turn's assembled response replaces the non-streaming one.
   defp response(state) do
-    request = %{state.request | messages: state.messages}
+    request = %{state.request | messages: state.messages, stream: state.config.stream}
 
     if state.config.stream do
       AgentCall.Stream.run(state.client, request, state.config, state.step)

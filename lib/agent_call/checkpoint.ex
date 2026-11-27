@@ -18,15 +18,15 @@ defmodule AgentCall.Checkpoint do
   `{:error, :unsupported_version}`. `{:error, :invalid}` covers a term that is
   not an envelope, a type that does not match its payload, a record that is not
   the exact shape the envelope names (including a `Checkpoint` whose own
-  `version` is not the envelope's), or a payload carrying a fun, pid or port.
-  `load/1` checks the record's top-level shape, not every nested `LlmCall`
-  value; `resume_checkpoint/3` and `resume/3` validate the fields they read
-  before a run starts.
+  `version` is not the envelope's), or a payload carrying a fun, pid, port or
+  reference. `load/1` validates the record recursively, including every nested
+  struct; `resume_checkpoint/3` and `resume/3` repeat the check for hand-built
+  records before a run starts.
 
   `[:safe]` refuses a binary that would create new atoms or external fun
   references. It still decodes a fun or a process identifier whose atoms already
-  exist, so `load/1` also checks the payload is portable data: a fun, pid or port
-  is not a record that survives the process.
+  exist, so `load/1` also checks the payload is portable data: a fun, pid, port
+  or reference is not a record that survives the process.
 
   There is no JSON or map codec: the record embeds `LlmCall` and `ToolCall`
   structs. While the library is `0.x`, a record is guaranteed to load only in
@@ -66,12 +66,18 @@ defmodule AgentCall.Checkpoint do
   The checkpoint's `version` is set to `version/0` while dumping, so a record
   built by hand with a nil or different version still writes a binary this
   release loads.
+
+  The record is validated recursively before encoding. A hand-built record with
+  a fake nested struct or a non-portable value raises `ArgumentError`; it would
+  otherwise write a binary `load/1` rejects.
   """
   @spec dump(Pending.t() | t()) :: binary()
-  def dump(%Pending{} = pending), do: encode(:pending, pending)
-
-  def dump(%__MODULE__{} = checkpoint),
-    do: encode(:checkpoint, %{checkpoint | version: @version})
+  def dump(record) do
+    case validate(record) do
+      :ok -> encode(record)
+      {:error, reason} -> raise ArgumentError, "invalid checkpoint record: #{inspect(reason)}"
+    end
+  end
 
   @doc """
   Decodes an envelope binary.
@@ -79,12 +85,21 @@ defmodule AgentCall.Checkpoint do
   Returns the record it carries, `{:error, :unsupported_version}` for an
   envelope version this release does not know, or `{:error, :invalid}` for a
   binary or payload that is not a supported record.
+
+  The record is validated recursively: every nested struct must have exactly
+  the fields of its module, and a fun, pid, port or reference is rejected.
+  `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
+  so a malformed record is a `:configuration` error rather than a crash.
   """
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
-    case decode(binary) do
-      {:ok, %{version: @version} = envelope} -> record(envelope)
-      {:ok, %{version: version}} when is_integer(version) -> {:error, :unsupported_version}
+    with {:ok, decoded} <- decode(binary),
+         :ok <- envelope_version(decoded),
+         {:ok, record} <- record(decoded),
+         :ok <- validate(record) do
+      {:ok, record}
+    else
+      {:error, :unsupported_version} -> {:error, :unsupported_version}
       _other -> {:error, :invalid}
     end
   end
@@ -95,10 +110,76 @@ defmodule AgentCall.Checkpoint do
   @spec version() :: pos_integer()
   def version, do: @version
 
-  defp encode(type, payload) do
+  @doc false
+  @spec validate(Pending.t() | t()) :: :ok | {:error, term()}
+  def validate(%Pending{} = record), do: shape(record)
+  def validate(%__MODULE__{} = record), do: shape(record)
+  def validate(_other), do: {:error, :not_a_record}
+
+  defp shape(%{__struct__: module} = record) when is_atom(module) do
+    with true <- Code.ensure_loaded?(module),
+         true <- function_exported?(module, :__struct__, 0),
+         template when is_map(template) <- module.__struct__(),
+         true <- same_keys?(record, template),
+         :ok <- shape_values(Map.from_struct(record)) do
+      :ok
+    else
+      _other -> {:error, {:shape, module}}
+    end
+  end
+
+  defp shape(%{} = map), do: map |> :maps.to_list() |> shape_values()
+
+  defp shape(list) when is_list(list), do: shape_list(list)
+  defp shape(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> shape_list()
+
+  defp shape(value)
+       when is_function(value) or is_pid(value) or is_port(value) or is_reference(value),
+       do: {:error, :not_portable}
+
+  defp shape(_value), do: :ok
+
+  defp shape_values(values) do
+    Enum.reduce_while(values, :ok, fn value, _acc ->
+      case shape_value(value) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp shape_value({key, value}) do
+    with :ok <- shape(key), do: shape(value)
+  end
+
+  defp same_keys?(left, right) do
+    left |> Map.keys() |> Enum.sort() == right |> Map.keys() |> Enum.sort()
+  end
+
+  defp shape_list([]), do: :ok
+
+  defp shape_list([head | tail]) do
+    with :ok <- shape(head), do: shape_list(tail)
+  end
+
+  defp shape_list(_improper), do: {:error, :improper_list}
+
+  defp encode(%Pending{} = pending), do: encode_envelope(:pending, pending)
+
+  defp encode(%__MODULE__{} = checkpoint),
+    do: encode_envelope(:checkpoint, %{checkpoint | version: @version})
+
+  defp encode_envelope(type, payload) do
     envelope = %{version: @version, type: type, payload: payload}
     :erlang.term_to_binary(envelope, [:compressed])
   end
+
+  defp envelope_version(%{version: @version}), do: :ok
+
+  defp envelope_version(%{version: version}) when is_integer(version),
+    do: {:error, :unsupported_version}
+
+  defp envelope_version(_other), do: {:error, :invalid}
 
   defp decode(binary) do
     {:ok, :erlang.binary_to_term(binary, [:safe])}
@@ -106,41 +187,10 @@ defmodule AgentCall.Checkpoint do
     ArgumentError -> :error
   end
 
-  defp record(%{type: :pending, payload: %Pending{} = pending}),
-    do: accept(pending, %Pending{})
+  defp record(%{type: :pending, payload: %Pending{} = pending}), do: {:ok, pending}
 
-  defp record(%{
-         type: :checkpoint,
-         payload: %__MODULE__{version: @version} = checkpoint
-       }),
-       do: accept(checkpoint, %__MODULE__{})
+  defp record(%{type: :checkpoint, payload: %__MODULE__{version: @version} = checkpoint}),
+    do: {:ok, checkpoint}
 
   defp record(_envelope), do: {:error, :invalid}
-
-  defp accept(record, template) do
-    if exact_keys?(record, template) and portable?(record),
-      do: {:ok, record},
-      else: {:error, :invalid}
-  end
-
-  # A struct match checks `__struct__` (and a checkpoint's `version`) only, so a
-  # decoded map can carry those keys without the rest of the record's fields.
-  # Require the record's exact keys so field access cannot raise later.
-  defp exact_keys?(record, template) do
-    Enum.sort(Map.keys(record)) == Enum.sort(Map.keys(template))
-  end
-
-  # `[:safe]` only refuses terms whose atoms are new; a fun, pid or port whose
-  # atoms already exist decodes, so reject the non-portable shapes here.
-  defp portable?(term) when is_function(term) or is_pid(term) or is_port(term), do: false
-  defp portable?([head | tail]), do: portable?(head) and portable?(tail)
-  defp portable?(term) when is_tuple(term), do: term |> Tuple.to_list() |> Enum.all?(&portable?/1)
-
-  defp portable?(term) when is_map(term) do
-    term
-    |> :maps.to_list()
-    |> Enum.all?(fn {key, value} -> portable?(key) and portable?(value) end)
-  end
-
-  defp portable?(_term), do: true
 end
