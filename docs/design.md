@@ -149,8 +149,10 @@ conversation is routed.
   orchestration, or agent-to-agent messaging. The synchronous, caller-owned
   sub-agent helper in §24 is supported; the library itself orchestrates
   nothing.
-- Persistence of any kind, including resumable sessions across BEAM restarts.
-  `{:pending, _}` carries serializable data, but nothing here stores it.
+- Persistence of any kind in the library. A caller may persist an
+  `%AgentCall.Pending{}` or `%AgentCall.Checkpoint{}` and resume it (§25); the
+  library stores nothing, and there is no session store, ETS table, database or
+  process.
 - A provider catalog or model routing. Providers remain caller modules.
 - HTTP retry, backoff, or rate limiting. The loop surfaces
   `LlmCall.Error.retryable?` and `retry_after_ms`; the policy stays with the
@@ -599,6 +601,7 @@ defstruct [:type, :step, :run_id, :data]
         | :step_finished
         | :approval_required
         | :input_required
+        | :checkpoint
         | :finished
 
 @type t :: %__MODULE__{
@@ -630,6 +633,7 @@ or a job and lets the observer hand events to the UI process.
 | `:tool_call_started` | before a call is dispatched | `%{call: LlmCall.ToolCall.t(), module: module() \| nil}` |
 | `:tool_result` | after a call is rendered | `%{call: LlmCall.ToolCall.t(), result: LlmCall.ToolResult.t()}` |
 | `:step_finished` | after the response is complete, before dispatch | `%{response: LlmCall.Response.t()}` |
+| `:checkpoint` | after all tool results of a completed tool turn, before the next turn | `%{checkpoint: AgentCall.Checkpoint.t()}` |
 | `:approval_required` | when a call pauses | `%{pending: AgentCall.Pending.t()}` |
 | `:input_required` | when an input pause is built | `%{pending: AgentCall.Pending.t()}` |
 | `:finished` | once, last | `%{status: :ok \| :exhausted \| :pending \| :error, stop_reason: LlmCall.stop_reason() \| nil, steps: non_neg_integer(), tool_calls: non_neg_integer(), halt_reason: nil \| :budget \| {:context, term()} \| {:input, term()} \| {:cancelled, term()}}`, plus `error: AgentCall.Error.t()` when `status` is `:error` |
@@ -671,6 +675,10 @@ Guarantees:
   ends with `:finished(:exhausted, halt_reason: {:cancelled, reason})`. A
   `:tools` cancel is checked before the budget guard, so it wins when both are
   due. The resume contract is §9.5 and §23.1.
+- A completed tool turn emits exactly one `:checkpoint` after its
+  `:tool_result` events and before the next `:context_updated` / `:step_started`.
+  A pause or a no-tool final answer emits none. The event is additive; a
+  consumer needs a catch-all clause.
 - A parallel batch announces every call in a wave before its tasks start, emits
   a result for each completed call in call order, and follows the wave with its
   first pause. The `tool_calls` count in `:finished` counts completed results,
@@ -1001,12 +1009,13 @@ usage has `usage: nil`, not a zeroed struct.
 
 ## 15. Module layout
 
-`lib/agent_call.ex` holds `run/3`, `resume/3` and the outcome types.
-`lib/agent_call/result.ex`, `pending.ex`, `error.ex`, `event.ex` and `input.ex`
-hold the public structs; `context.ex` and `cancel.ex` hold the
+`lib/agent_call.ex` holds `run/3`, `resume/3`, `resume_checkpoint/3` and the
+outcome types. `lib/agent_call/result.ex`, `pending.ex`, `error.ex`, `event.ex`
+and `input.ex` hold the public structs; `context.ex` and `cancel.ex` hold the
 `AgentCall.Context` and `AgentCall.Cancel` policy types; `input.ex` also holds
 the `use AgentCall.Input` macro and the prompt-policy types; `agent_tool.ex`
-holds `AgentCall.AgentTool.run/4` and its types.
+holds `AgentCall.AgentTool.run/4` and its types; `checkpoint.ex` holds
+`AgentCall.Checkpoint` and its versioned envelope.
 The loop, the dispatch map, the result renderer and the stream accumulator are
 internal modules; their names and boundaries are the builder's, and nothing
 outside the package may depend on them.
@@ -1082,6 +1091,12 @@ The suite must not need a live API. A local fixture server per codec, as
   outcome. Handlers attach in `setup` and detach on exit.
 - **A serialization test:** `Pending` survives `:erlang.term_to_binary/1` and
   `binary_to_term/1` and resumes with the same counters.
+- **A checkpoint test:** `Checkpoint.dump/1`/`load/1` for `Pending` and
+  `Checkpoint`; version/type/invalid payload; a `:checkpoint` event after a
+  completed tool turn (not at a pause or a no-tool final); `resume_checkpoint/3`
+  with no completed tool re-run; the checkpoint options, a pending after resume,
+  a budget stop, a stream failure, and the fake-store journal/`cancel_when`
+  failure seam.
 - **A streaming parity test:** the same provider content read through
   `complete/3` and `stream/3` produces the same transcript, including thinking
   signatures.
@@ -1097,14 +1112,18 @@ gate failure, by design.
 - The project is 0.x. This design is the contract; internals may change in a
   minor release without a shim. No compatibility layer is added for code this
   package just wrote.
-- `Result`, `Pending`, `Error` and `Event` are the public structs. Adding a field
-  to `Result` or `Error` is additive; adding one to `Pending` crosses a
-  serialization boundary and is noted in the changelog.
+- `Result`, `Pending`, `Error`, `Event` and `Checkpoint` are the public structs.
+  Adding a field to `Result` or `Error` is additive; adding one to `Pending` or
+  `Checkpoint` crosses a serialization boundary and is noted in the changelog.
 - A `Pending` is data, not a session. It is guaranteed to resume with the release
   that produced it; cross-version resumption is not promised while 0.x.
+- A `Checkpoint` is data, not a session. It is a completed-tool-turn state; the
+  envelope version is `1`; a new field crosses the serialization boundary and is
+  noted in the changelog; cross-version resumption is not promised while 0.x.
 - `AgentCall.Event` is public. A new event type can appear in a minor release, so
   a consumer needs a catch-all clause; removing or renaming an event type is
-  breaking. The first release adds the `run_id` field; every event carries it.
+  breaking. The first release adds the `run_id` field and `:checkpoint`; every
+  event carries `run_id`.
 - `AgentCall.Context` is a public type. A new `decision` variant is breaking;
   `Result.halt_reason` and the nilable `response` are additive, but a consumer
   must handle a policy stop.
@@ -1114,8 +1133,10 @@ gate failure, by design.
   `prompt:` option, `:input_required`, and `halt_reason {:input, _}`. It also
   adds cancellation (`cancel_when:`, `halt_reason {:cancelled, _}`), parallel
   tools (`max_concurrency:`, positional `Pending.results` slots), `run_id` on
-  `Result`/`Pending`/`Event`, and `:telemetry` spans. A `Pending` is not promised
-  to resume across releases while 0.x.
+  `Result`/`Pending`/`Event`, and `:telemetry` spans. It adds the checkpoint
+  seam (`AgentCall.Checkpoint`, `resume_checkpoint/3`, the `:checkpoint` event,
+  the versioned `Pending` envelope). A `Pending`/`Checkpoint` is not promised to
+  resume across releases while 0.x.
 - The package version stays **0.1.0** for all of the first release. The internal
   "P0"/"0.3 plan" is a phase name, not a version; no later package version package
   is published or implied.
@@ -1161,6 +1182,11 @@ If any of these appear, the design has drifted:
 - a mid-tool kill or a fabricated partial tool result
 - a completion-order result list instead of positional slots, or a parallel
   default that changes the serial contract
+- a checkpoint store, expiry, retention or automatic checkpoint
+- a checkpoint after a partial stream, or a re-run of a completed tool
+- an `on_checkpoint` control callback; the `:checkpoint` event plus the caller's
+  `cancel_when` is the failure seam
+- an `AgentCall.Journal` server or behaviour in 0.1
 - an event history kept by the library
 - a fifth outcome variant
 - a version bump for a runtime control that is part of the first release
@@ -1221,6 +1247,11 @@ Settled:
     surface. 0.1.0.
 17. **The first release is 0.1.0.** P0 is a phase name; no later package version
     package is published or implied, and release stops before publishing.
+18. **A checkpoint is data, not a session.** `Checkpoint`/`Pending` use a
+    versioned binary envelope; the `:checkpoint` event hands the completed-tool
+    state out; `resume_checkpoint/3` continues at the next turn. The caller
+    stores; no mid-stream checkpoint, no completed-tool re-run and no library
+    store. 0.1.0.
 
 ## 20. Design success criteria
 
@@ -1264,6 +1295,9 @@ This design is working if:
   config.
 - A `Pending` can be persisted as a binary and resumed without re-running a
   completed call.
+- A `Checkpoint` can be persisted and resumed at the next turn; completed tools
+  do not re-run, no mid-stream state is promised, and the library stores
+  nothing.
 - Adding a tool module requires no `AgentCall` change, and adding a provider
   requires no branch here.
 - The package has no process, no store, no application config and no global state.
@@ -1290,6 +1324,9 @@ The rest is the builder's:
 - The prompt payload shape, the UI, and a reference input module or prompt
   policy example (not shipped); the `Input` fields and the prompt `info` keys are
   pinned.
+- The checkpoint envelope's internal layout, the `:checkpoint` event data key,
+  the journal guide/example storage, and the exact malformed-checkpoint
+  messages.
 - Project scaffolding, `mix ci` wiring, CI workflow, README and Hex metadata.
 
 ## 22. Input and prompt control surface (0.1.0)
@@ -1762,17 +1799,17 @@ explicit step; the release task stops at `mix hex.build` / `mix hex.publish
 
 ### 23.5 Deferred (not part of P0)
 
-- **Durable run.** No durable execution. A later `AgentCall.Journal` /
-  `Checkpoint` seam will let an external layer persist and reload a run; the
-  library will not store. Checkpoints are only at completed-turn boundaries.
-- **Agent-as-tool.** A helper will wrap an `AgentCall.run/3` as a tool; not in
-  P0.
+- **Durable run.** The loop has no durable execution. §25 specifies the
+  checkpoint/journal seam: an external layer persists/reloads a run; the
+  library stores nothing. Checkpoints are only at completed tool turns.
+- **Agent-as-tool.** Delivered in §24.
 - **Thread, memory and context.** External to this library; the transcript,
-  events, `context:` policy and `Pending` are the extension points. No store.
-- **Checkpoint/resume + streaming.** No mid-stream resume. A stream failure
-  discards that turn's partial content and the turn is retried; completed tools
-  are not re-run. The safe checkpoint is after a completed turn. This is a
-  later design.
+  events, `context:` policy, `Pending` and `Checkpoint` are the extension
+  points. No store.
+- **Checkpoint/resume + streaming.** Specified in §25. No mid-stream resume; a
+  stream failure discards that turn's partial content and the turn is retried;
+  completed tools are not re-run. The safe checkpoint is after a completed tool
+  turn.
 
 ### 23.6 Testing
 
@@ -2012,3 +2049,265 @@ the helper.
 The exact error-reason wording; the generated inner `run_id` correlation format;
 whether `on_result:` is called before or after the helper maps the text (it is
 called once per terminal result); and internal helper modules.
+
+## 25. Checkpoint and journal seam (0.1.0)
+
+Status: first-release extension, approved 2026-11-25. Part of `0.1.0`; no version
+bump and no publish. This section extends §9, §15–§21.
+
+### 25.1 Intent
+
+A caller must be able to persist a run at a safe boundary and reload it after
+the BEAM, a job or a product process is gone. The library defines the record and
+the resume entry point; it does not own a store, a process, expiry or retention.
+The journal is the caller's append-only log of the records the library emits.
+
+### 25.2 Terms
+
+- **Pause checkpoint** — an existing `%AgentCall.Pending{}`: an approval/input
+  pause plus its decision. Already serializable; now versioned by the envelope.
+- **Turn checkpoint** — a new `%AgentCall.Checkpoint{}` after a completed tool
+  turn, before the next model request.
+- **Envelope** — a versioned binary wrapper around a `Pending` or `Checkpoint`,
+  written and read by `AgentCall.Checkpoint.dump/1` / `load/1`.
+- **Journal** — the caller's append-only log of checkpoint/pending/result
+  records. Not a library module in this release.
+
+### 25.3 Public data
+
+`AgentCall.Pending` is unchanged. A pause is still resumed with `resume/3` and
+an approval/input decision.
+
+The new public struct is the state after a completed **tool** turn:
+
+```elixir
+defmodule AgentCall.Checkpoint do
+  defstruct [
+    :version,
+    :run_id,
+    :request,
+    :transcript,
+    :steps,
+    :tool_calls,
+    :usage,
+    :last_usage
+  ]
+
+  @type t :: %__MODULE__{
+          version: pos_integer(),
+          run_id: String.t(),
+          request: LlmCall.Request.t(),
+          transcript: [LlmCall.Message.t()],
+          steps: non_neg_integer(),
+          tool_calls: non_neg_integer(),
+          usage: LlmCall.Usage.t() | nil,
+          last_usage: LlmCall.Usage.t() | nil
+        }
+end
+```
+
+- `version` is `1`; the envelope carries the same version.
+- `request` is the request being run (model, system, tools and its original
+  messages); `transcript` is the model-visible context after the turn's tool
+  results.
+- `steps` is the number of completed model turns; the next request is step
+  `steps + 1`. `tool_calls` is the completed total; `usage` is the accumulated
+  total; `last_usage` is the completed turn's own usage for the context policy.
+- There is no `approval`/`input`, no `remaining`/`results`, no response and no
+  outcome. A pause is a `Pending`; a final answer is a `Result`.
+
+The envelope:
+
+```elixir
+@spec dump(AgentCall.Pending.t() | AgentCall.Checkpoint.t()) :: binary()
+@spec load(binary()) ::
+        {:ok, AgentCall.Pending.t() | AgentCall.Checkpoint.t()}
+        | {:error, :invalid | :unsupported_version}
+```
+
+`dump/1` wraps `%{version: 1, type: :pending | :checkpoint, payload: term}` with
+`:erlang.term_to_binary/2` (compressed); `load/1` uses
+`:erlang.binary_to_term(binary, [:safe])`, checks the envelope version and type,
+and returns the struct. A `Pending`/`Checkpoint` whose payload is not
+serializable/portable (a fun, pid or port) fails `load/1`; the input/prompt
+payload contract already requires serializable data. There is no JSON or map
+codec: the record contains `LlmCall`/`ToolCall` structs, and a full external codec
+would be a larger surface than the seam needs. A persisted record is guaranteed
+to load and resume within the release that wrote it; cross-version resumption is
+not promised while `0.x`.
+
+### 25.4 Checkpoint event
+
+After every completed **tool** turn, the loop emits one `:checkpoint` event
+before the next turn entry:
+
+```elixir
+%AgentCall.Event{
+  type: :checkpoint,
+  step: 2,
+  run_id: "...",
+  data: %{checkpoint: %AgentCall.Checkpoint{}}
+}
+```
+
+Event order for a tool turn:
+
+```text
+:step_started N
+:step_finished N
+:tool_call_started / :tool_result ...   (all calls in the turn)
+:checkpoint N                          (new)
+:context_updated? / :step_started N+1  (next turn)
+```
+
+- `:checkpoint` comes after all `:tool_result` events for the turn and before
+  the next `:context_updated` / `:step_started`. It is not emitted at a pause
+  (the `:approval_required`/`:input_required` `Pending` is the state), not after
+  a no-tool final answer (the `:finished`/`Result` is terminal), and not after a
+  partial stream (no turn completed).
+- The event's `step` and the checkpoint's `steps` are the completed turn.
+- It is emitted even when the next turn will stop at the budget, context,
+  cancel or input policy: the checkpoint is the last safe completed turn.
+- `:checkpoint` is a new event type; it is additive, so a consumer needs a
+  catch-all clause. The event is observe-only and carries the checkpoint data;
+  the library stores no event history.
+- The event data includes the request/transcript, but not the client, headers or
+  credentials. The existing `:approval_required`/`:input_required` events already
+  carry the `Pending` request/transcript.
+
+### 25.5 Resume from a checkpoint
+
+```elixir
+@spec AgentCall.resume_checkpoint(
+        LlmCall.Client.t(),
+        AgentCall.Checkpoint.t(),
+        keyword()
+      ) :: AgentCall.outcome()
+```
+
+`resume_checkpoint/3` accepts the same options as `run/3` except `run_id:` and
+without any approval/input decision. It validates the checkpoint shape, the
+request and the tool map before emitting any event; a malformed checkpoint is a
+`:configuration` error. The run continues at `checkpoint.steps + 1`.
+
+- `run_id` is the checkpoint's id; a supplied `run_id:` is rejected. The resumed
+  run emits `:run_started(resumed?: true)` with the same shape as `run/3`, and
+  its `Result`/`Event`s carry the checkpoint's `run_id`.
+- `context:`, `prompt:`, `cancel_when:`, `max_steps:`, `stream:`, `tool_opts:`,
+  `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`,
+  `headers:` and `on_event:` are re-supplied; none is stored in the checkpoint.
+  The context policy runs before the next request; the prompt policy can pause;
+  the cancel policy is checked at the next turn entry.
+- The next request uses `checkpoint.transcript`; the completed tool results are
+  not re-run. `steps`, `tool_calls`, `usage` and `last_usage` carry forward.
+- The budget is checked against `checkpoint.steps`. If it already stopped, the
+  run returns `{:exhausted, result}` with `response: nil`, `stop_reason: nil`,
+  `halt_reason: :budget`, the checkpoint transcript/counters/usage and the
+  checkpoint's `run_id`; no request is sent.
+- A `Pending` produced after a resume is the normal pause: the caller takes the
+  decision with `resume/3`, and the next completed tool turn emits a new
+  `:checkpoint`.
+- A streamed completed turn emits a checkpoint; a stream failure still discards
+  that turn's partial content, emits no checkpoint and returns the existing
+  `:llm` error. The last checkpoint is the retry point; completed tools are not
+  re-run. There is no mid-stream checkpoint.
+- A checkpoint after a completed tool turn does not imply a final answer. The
+  final no-tool turn returns `Result`; `:finished(:ok)` is the terminal. The
+  checkpoint before it remains a valid resume point, but the result is the
+  caller's terminal record.
+
+### 25.6 Journal
+
+The journal is the caller's append-only log:
+
+```text
+run_id, seq, type, payload
+```
+
+The library supplies records, not storage. A typical `on_event:` observer appends:
+
+- `:checkpoint` — `Checkpoint.dump(checkpoint)`;
+- `:approval_required` / `:input_required` — `Checkpoint.dump(pending)`;
+- the terminal `:finished` — the caller appends the `Result` it receives from
+  `run/3`/`resume/3`/`resume_checkpoint/3` (the event data is not a full result).
+
+The latest record per `run_id` is the resume point: `load/1` then
+`resume_checkpoint/3` for a checkpoint, `resume/3` for a pending. Older records
+are the audit/replay history.
+
+The event is observe-only. A store write happens in the caller's `on_event:`
+callback, synchronously in the loop's process, so a slow store slows the loop.
+If the write fails, the callback catches it, sets the caller's flag, and the
+existing `cancel_when:` policy returns `{:cancel, :checkpoint_store_failed}` at
+the next safe boundary. The run returns `{:exhausted, result}`, the last
+successfully persisted checkpoint is still the resume point, and no new
+control callback or error kind is added. The alternative — a controlling
+`on_checkpoint:` that can stop the run with an ack — is deliberately not part of
+this release.
+
+No `AgentCall.Journal` behaviour is added in 0.1. The journal is an application
+adapter/guide (Ecto, Redis, a file, a queue); the fake-store integration test
+proves the pattern.
+
+### 25.7 Boundaries
+
+- No store, ETS, Ecto, GenServer, supervision tree, application config or
+  schema. The library never writes, expires or retains a checkpoint.
+- No automatic checkpoint; the caller decides whether to persist the emitted
+  record.
+- No mid-stream or partial-turn checkpoint; no completed tool re-run; the safe
+  boundary is after a completed tool turn.
+- No checkpoint at a pause or after a no-tool final answer; `Pending` and
+  `Result` are those records.
+- No `on_checkpoint` control callback; the `:checkpoint` event plus the caller's
+  `cancel_when` is the failure seam.
+- No JSON/map codec; the envelope is the versioned binary boundary. Cross-version
+  resume is not promised while `0.x`.
+- No event history, journal server or retention policy; the event stream remains
+  observe-only.
+- The first release stays `0.1.0`; no publish.
+
+### 25.8 Testing
+
+- `Checkpoint.dump/1` / `load/1` round-trip for a `Pending` and a `Checkpoint`;
+  envelope version and type rejection; an invalid payload; a non-serializable
+  input/prompt value rejected by the `:safe` load; the `Pending` fields unchanged.
+- `:checkpoint` after a completed tool turn: exact event order, `step`/`run_id`,
+  the four checkpoint fields; not at a pause, not after a no-tool final, not
+  after a stream failure; a checkpoint before a budget/context/cancel stop; a
+  resumed run emits its own checkpoints.
+- `resume_checkpoint/3`: from a step-2 checkpoint, no completed tool re-runs;
+  the next request carries the transcript; `:run_started(resumed?: true)`; a
+  pending after the resume; the final result; counters/usage/last_usage; a
+  budget stop with `response: nil`; `context:`/`prompt:`/`cancel_when:`/`stream:`
+  re-supplied; a supplied `run_id:` rejected; a malformed checkpoint is a
+  `:configuration` error before any event.
+- A stream failure after a checkpoint: no partial checkpoint, the same `:llm`
+  error, the last checkpoint retries the turn, completed tools do not re-run.
+- The journal fake store: `on_event` appends checkpoint/pending records; a store
+  failure sets the flag, `cancel_when:` stops at the next boundary, the last
+  checkpoint resumes; the terminal result is appended.
+- The full suite and `mix ci`; docs and `mix hex.build` at `0.1.0`; no publish.
+
+### 25.9 Decisions
+
+1. **Checkpoint at completed tool turns only.** No mid-stream, no partial turn,
+   no tool re-run; the stream failure retries the turn from the last checkpoint.
+2. **The `:checkpoint` event is the seam.** No `on_checkpoint` control callback;
+   a store failure is the caller's `cancel_when` policy, so the observe-only
+   contract and the four outcomes do not change.
+3. **The envelope is versioned binary.** `Checkpoint.dump/1`/`load/1`; no
+   JSON/map codec; `:safe` load; no cross-version promise while `0.x`.
+4. **`resume_checkpoint/3` is separate.** `resume/3` keeps the pause/decision
+   contract; the two resume meanings do not share a function.
+5. **The journal is external.** The library emits records; no `AgentCall.Journal`
+   behaviour or storage in 0.1; a guide and fake-store test prove the adapter.
+6. **The `Pending` envelope is included.** Approval/input waits become durable
+   with the same versioned envelope; `Pending` fields do not change.
+7. **The first release stays 0.1.0.** No version bump, no publish.
+
+### 25.10 Builder's latitude
+
+The exact `Checkpoint`/envelope module layout; the `:checkpoint` event data key;
+whether `dump/1` compresses; the internal `Loop`/`Options` entry; the journal
+guide/example storage; and the exact error messages for a malformed checkpoint.

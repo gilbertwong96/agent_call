@@ -8,10 +8,11 @@ Current release line: `0.1.0` (prepared; not yet published).
 
 ## 1. Where this stands
 
-- `0.1.0` is implemented and packaged: `run/3`, `resume/3`, the six public
+- `0.1.0` is prepared (not yet published): `run/3`, `resume/3`, the public
   types, live events, the caller-owned context policy, approval and input
   pauses, streaming, the four-codec replay matrix, and the P0 runtime controls
-  (cancellation, parallel tools, `run_id`, telemetry).
+  (cancellation, parallel tools, `run_id`, telemetry); the agent-as-tool helper
+  (§24) is implemented, and the checkpoint/journal seam (§25) is landing.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -20,6 +21,8 @@ Current release line: `0.1.0` (prepared; not yet published).
   0.1.0; the release checks stop before publishing.
 - The agent-as-tool helper is implemented per design §24; it is part of 0.1.0,
   including the outer-loop integration and the release docs.
+- The checkpoint/journal seam is in progress per design §25; it is part of
+  0.1.0.
 - Not published to Hex yet.
 
 ## 2. Delivery order for 0.1
@@ -53,9 +56,10 @@ a pre-release if that becomes useful.
   between steps (deferred execution, an external tool), not just carry a value.
 - **Retry, backoff and rate limiting.** Never in core. `Error.cause` carries
   `retryable?` and `retry_after_ms`; the policy stays with the caller.
-- **Persistence and resumable sessions.** `Pending` is serializable, but storage,
-  expiry and rehydration are the caller's. No ETS table, database or process is
-  planned.
+- **Persistence and resumable sessions.** The library stores nothing. Design §25
+  adds a versioned `Pending`/`Checkpoint` envelope and `resume_checkpoint/3`;
+  the caller's journal owns storage, expiry and retention. No ETS table,
+  database or process is planned.
 - **Provider catalog, model routing and auth lookup.** `llm_call`'s non-goals
   too.
 - **Memory, RAG, planning, autonomous multi-agent orchestration, agent-to-agent
@@ -207,4 +211,29 @@ Design §24. The helper is part of the first release; the package stays `0.1.0`.
   never propagated as an outer `Pending`.
 - `on_event:`/`on_result:` observe only; their failures cannot change the result.
 - The outer integration test runs a sub-agent through a normal `ToolCall` module.
+- `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
+
+
+## 13. 0.1.0 — checkpoint and journal seam
+
+Design §25. Part of the first release; the package stays `0.1.0`.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **Checkpoint data and envelope.** `AgentCall.Checkpoint`; `dump/1`/`load/1`; the versioned `Pending` envelope; version/type/safe decode. | Round-trip for `Pending` and `Checkpoint`; version/invalid payload; the `Pending` fields unchanged. |
+| 2 | **Checkpoint event and resume.** `:checkpoint` after a completed tool turn; `resume_checkpoint/3`; no completed tool re-run; options/pending/stream/budget. | Event order; no pause/no-tool/partial; resume counters/transcript; pending after resume; stream failure; malformed checkpoint. |
+| 3 | **Journal guide and release.** Fake-store test; journal guide/example; README/CHANGELOG/design/roadmap; gate. | Store failure via `cancel_when`; `mix ci`, docs, `mix hex.build`; no publish. |
+
+## 14. Definition of done for the 0.1.0 checkpoint seam
+
+- `Checkpoint.dump/load` round-trips `Pending` and `Checkpoint`; version/type and
+  an invalid payload are rejected; the library stores nothing.
+- A completed tool turn emits one `:checkpoint`; a pause, a no-tool final and a
+  partial stream emit none.
+- `resume_checkpoint/3` continues at the next turn; no completed tool re-runs;
+  the run options are re-supplied; a pending after resume is a normal `resume/3`
+  pause.
+- The journal is the caller's append-only log; a store failure sets the caller's
+  flag and `cancel_when:` stops at the next boundary; no `Journal` behaviour or
+  process.
 - `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
