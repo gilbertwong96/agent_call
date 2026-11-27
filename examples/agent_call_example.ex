@@ -11,7 +11,8 @@ defmodule AgentCall.Example do
   `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
   `resume_thread/2` loads a caller-owned `ThreadStore` snapshot, chooses
   `run/3`, `resume/3` or `resume_checkpoint/3` and forwards the caller's
-  decision to `resume/3`, while `thread/1` starts and stops the store it uses;
+  decision to `resume/3`, while `thread/1` starts and stops the store it uses,
+  takes the fresh thread's messages path and resumes its approval pause once;
   `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
   module that runs a complete inner agent with `AgentCall.AgentTool.run/4`. The
   module is compiled, never invoked, so it makes no call on its own.
@@ -566,8 +567,14 @@ defmodule AgentCall.Example do
   # not the full result.
   defp journal_outcome({status, %AgentCall.Result{} = result}, store)
        when status in [:ok, :exhausted] do
-    Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
-    {status, result}
+    try do
+      Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+      {status, result}
+    rescue
+      _ -> {status, result}
+    catch
+      _, _ -> {status, result}
+    end
   end
 
   defp journal_outcome(outcome, _store), do: outcome

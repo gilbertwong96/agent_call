@@ -53,7 +53,7 @@ defmodule AgentCall.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:llm_call, "~> 0.2"},
+      {:llm_call, "~> 0.3"},
       {:tool_call, "~> 0.4"},
       {:telemetry, "~> 1.0"},
       {:vibe_kit, "~> 0.1", only: [:dev, :test], runtime: false},
@@ -84,7 +84,8 @@ defmodule AgentCall.MixProject do
       main: "readme",
       # The example module is compiled in :dev so it cannot rot; it is not
       # public API and is reached from the README instead of from the docs.
-      filter_modules: ~r/^Elixir\.AgentCall(?!\.Example)/,
+      filter_modules:
+        ~r/^Elixir\.AgentCall(\.(?:Checkpoint|Context|Cancel|Error|Event|Input|Pending|Result|Thread|AgentTool))?$/,
       extras: ["README.md", "CHANGELOG.md", "docs/design.md", "docs/roadmap.md"],
       source_url: @source_url
     ]

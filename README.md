@@ -338,9 +338,10 @@ binary = AgentCall.Checkpoint.dump(checkpoint)
 {:ok, ^checkpoint} = AgentCall.Checkpoint.load(binary)
 ```
 
-`load/1` returns `{:error, :invalid}` for a malformed envelope or a
-non-portable payload and `{:error, :unsupported_version}` for an envelope this
-release does not know. A record is guaranteed to load in the release that wrote
+`load/1` validates the record recursively and returns `{:error, :invalid}` for
+a malformed envelope, a malformed nested struct or a non-portable payload (a
+fun, pid, port or reference); `{:error, :unsupported_version}` is for an
+envelope this release does not know. A record is guaranteed to load in the release that wrote
 it; cross-version resumption is not promised while the package is `0.x`.
 
 The journal is the caller's append-only log, not a library feature. Append the
@@ -510,7 +511,7 @@ context = &MyApp.Threads.fit/2
 # The decision answers the pause and must match `Pending.kind`: `approval:`
 # (`:granted` or `:denied`) for an approval pause, `input:` (`{:answer, term}`
 # or `{:cancel, term}`) for an input pause.
-decision = [approval: :granted]
+decision = [approval: :granted]  # only for :approval; input: for :input
 
 outcome =
   case snapshot do
@@ -542,7 +543,8 @@ observer, `context:` and `cancel_when:` on every run and resume: they are
 policies, not data in the records.
 
 The terminal `Result` is appended after the outcome. The event stream and the
-result are separate records; the `:finished` event is not a full `Result`:
+result are separate records; the `:finished` event is not a full `Result`. A
+failed terminal append returns the outcome unchanged; no boundary follows it:
 
 ```elixir
 case outcome do

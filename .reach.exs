@@ -13,7 +13,9 @@
       "AgentCall.Event",
       "AgentCall.Context",
       "AgentCall.Input",
-      "AgentCall.Thread"
+      "AgentCall.Thread",
+      "AgentCall.Cancel",
+      "AgentCall.AgentTool"
     ]
   ]
 ]

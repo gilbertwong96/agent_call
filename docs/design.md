@@ -228,7 +228,7 @@ Hard facts this design lives with, each verified against the dependency:
 | A stream that ends without its protocol terminator is an error, not a synthesized stop | `llm_call` design §12 |
 | Capabilities are protocol-level; a model's context limit surfaces as a provider error, never a local fact | `deps/llm_call/lib/llm_call/capabilities.ex` |
 
-Dependencies: `llm_call ~> 0.2` and `tool_call ~> 0.4`, both direct. Elixir
+Dependencies: `llm_call ~> 0.3` and `tool_call ~> 0.4`, both direct. Elixir
 `~> 1.18`, matching `llm_call`.
 
 Quality gate: the same VibeKit `mix ci` `llm_call` runs — `credo`, `dialyzer`,
@@ -469,7 +469,7 @@ defstruct [:kind, :request, :approval, :input, :run_id, :transcript, :results, :
         request: LlmCall.Request.t(),
         approval: ToolCall.Approval.Request.t() | nil,
         input: AgentCall.Input.t() | nil,
-        run_id: String.t(),
+        run_id: String.t() | nil,
         transcript: [LlmCall.Message.t()],
         results: [LlmCall.ToolResult.t() | nil],
         remaining: [LlmCall.ToolCall.t()],
@@ -489,7 +489,8 @@ the call's `%LlmCall.ToolResult{}` or `nil` when the call paused or was never
 started. `remaining` is exactly the calls with a `nil` slot, in call order, the
 paused one first; its length equals the `nil` count. A completed call has its
 result at its own index, so a parallel batch keeps results for calls that
-finished after an earlier pause. `tool_calls` counts the non-`nil` slots.
+finished after an earlier pause. `tool_calls` is the run's completed tool-result
+total: previous turns plus the non-`nil` slots of this pause.
 
 `Pending` also carries the serializable `%ToolCall.Approval.Request{}`, the
 request being run, the transcript up to the pause (assistant turn included), and
@@ -1754,7 +1755,8 @@ order.
 order, `[LlmCall.ToolResult.t() | nil]`, one per assistant tool call. A completed
 call has its result at its index; a call that paused or has not run has `nil`.
 `remaining` is the calls with `nil` slots, in call order; its head is the paused
-call a resume answers. `tool_calls` counts non-`nil` slots.
+call a resume answers. `tool_calls` is the run's completed tool-result total:
+previous turns plus the non-`nil` slots of this pause.
 
 When a parallel batch contains a pause, every started call finishes before the
 loop returns `{:pending, %Pending{}}`; results for the non-paused calls are kept
@@ -2151,7 +2153,8 @@ The envelope:
 `:erlang.term_to_binary/2` (compressed); `load/1` uses
 `:erlang.binary_to_term(binary, [:safe])`, checks the envelope version and type,
 and returns the struct. A `Pending`/`Checkpoint` whose payload is not
-serializable/portable (a fun, pid or port) fails `load/1`; the input/prompt
+serializable/portable (a fun, pid, port or reference) fails `load/1`, as does a
+nested struct with missing or extra fields; the input/prompt
 payload contract already requires serializable data. There is no JSON or map
 codec: the record contains `LlmCall`/`ToolCall` structs, and a full external codec
 would be a larger surface than the seam needs. A persisted record is guaranteed
