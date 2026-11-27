@@ -78,16 +78,10 @@ defmodule AgentCall.ThreadTest do
              {:ok, %{messages: messages, checkpoint: nil, pending: nil, result: result}}
   end
 
-  test "append/2 stores an event without changing the snapshot" do
+  test "append/2 stores an event the snapshot does not project" do
     messages = [message("count one")]
     checkpoint = %Checkpoint{run_id: "run_event", transcript: messages, steps: 1}
-
-    event = %Event{
-      type: :checkpoint,
-      step: 1,
-      run_id: "run_event",
-      data: %{checkpoint: checkpoint}
-    }
+    event = %Event{type: :step_started, step: 2, run_id: "run_event"}
 
     {:ok, store} = ThreadStore.start_link()
 
@@ -100,7 +94,7 @@ defmodule AgentCall.ThreadTest do
              {:ok, %{messages: messages, checkpoint: checkpoint, pending: nil, result: nil}}
   end
 
-  test "a populated thread returns the messages, checkpoint, pending and result it was given" do
+  test "a completed turn and a live pause load together, and a result answers the pause" do
     messages = [message("hello"), message("hi", :assistant)]
     checkpoint = %Checkpoint{run_id: "run_populated", transcript: messages, steps: 2}
     pending = %Pending{kind: :input, run_id: "run_populated", transcript: messages}
@@ -109,16 +103,28 @@ defmodule AgentCall.ThreadTest do
 
     assert :ok = ThreadStore.append(store, checkpoint)
     assert :ok = ThreadStore.append(store, pending)
+
+    assert ThreadStore.load(store) ==
+             {:ok,
+              %{
+                messages: messages,
+                checkpoint: checkpoint,
+                pending: pending,
+                result: nil
+              }}
+
+    # The terminal result answers the live pause; the checkpoint stays the last
+    # completed turn.
     assert :ok = ThreadStore.append(store, result)
 
-    assert {:ok, snapshot} = ThreadStore.load(store)
-
-    assert snapshot == %{
-             messages: messages,
-             checkpoint: checkpoint,
-             pending: pending,
-             result: result
-           }
+    assert ThreadStore.load(store) ==
+             {:ok,
+              %{
+                messages: messages,
+                checkpoint: checkpoint,
+                pending: nil,
+                result: result
+              }}
   end
 
   test "fail_next/1 makes the next append raise, and only the next append" do

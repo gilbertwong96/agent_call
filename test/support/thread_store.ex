@@ -8,9 +8,16 @@ defmodule AgentCall.ThreadStore do
 
   `load/1` derives the snapshot from the records `append/2` has stored: the
   latest checkpoint, pending or result supplies the messages and replaces its
-  own field. Events are kept in append order and do not change the snapshot.
-  `fail_next/1` makes the next append raise, as a caller's store would when its
-  write fails; the caller catches it in its observer and sets its own flag.
+  own field. `seed/2` sets the model-visible messages of a thread with no
+  records yet.
+
+  Events are kept in append order. The `:checkpoint`, `:approval_required` and
+  `:input_required` events project the record they carry into the snapshot, so
+  a caller whose `on_event:` writes every event keeps the snapshot current. A
+  checkpoint or terminal result clears the pending it answered; the event
+  stream still holds the pause. `fail_next/1` makes the next append raise, as a
+  caller's store would when its write fails; the caller catches it in its
+  observer and sets its own flag.
   """
 
   @behaviour AgentCall.Thread
@@ -56,6 +63,12 @@ defmodule AgentCall.ThreadStore do
     end
   end
 
+  @doc "Seeds the thread's model-visible messages."
+  @spec seed(Agent.agent(), [LlmCall.Message.t()]) :: :ok
+  def seed(store, messages) when is_list(messages) do
+    Agent.update(store, &%{&1 | messages: messages})
+  end
+
   @doc "Returns the event records appended to the thread, in order."
   @spec events(Agent.agent()) :: [Event.t()]
   def events(store), do: Agent.get(store, & &1.events)
@@ -80,7 +93,7 @@ defmodule AgentCall.ThreadStore do
   defp take(state, record), do: {:ok, put_record(state, record)}
 
   defp put_record(state, %Checkpoint{transcript: messages} = checkpoint) do
-    %{state | checkpoint: checkpoint, messages: messages}
+    %{state | checkpoint: checkpoint, pending: nil, messages: messages}
   end
 
   defp put_record(state, %Pending{transcript: messages} = pending) do
@@ -88,10 +101,22 @@ defmodule AgentCall.ThreadStore do
   end
 
   defp put_record(state, %Result{transcript: messages} = result) do
-    %{state | result: result, messages: messages}
+    %{state | result: result, pending: nil, messages: messages}
   end
 
   defp put_record(state, %Event{} = event) do
     %{state | events: state.events ++ [event]}
+    |> project(event)
   end
+
+  defp project(state, %Event{type: :checkpoint, data: %{checkpoint: checkpoint}}) do
+    put_record(state, checkpoint)
+  end
+
+  defp project(state, %Event{type: type, data: %{pending: pending}})
+       when type in [:approval_required, :input_required] do
+    put_record(state, pending)
+  end
+
+  defp project(state, _event), do: state
 end
