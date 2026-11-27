@@ -94,18 +94,28 @@ defmodule AgentCall.Checkpoint do
     ArgumentError -> :error
   end
 
-  defp record(%{type: :pending, payload: %Pending{} = pending}), do: accept(pending)
+  defp record(%{type: :pending, payload: %Pending{} = pending}),
+    do: accept(pending, %Pending{})
 
   defp record(%{
          type: :checkpoint,
          payload: %__MODULE__{version: @envelope_version} = checkpoint
        }),
-       do: accept(checkpoint)
+       do: accept(checkpoint, %__MODULE__{})
 
   defp record(_envelope), do: {:error, :invalid}
 
-  defp accept(record) do
-    if portable?(record), do: {:ok, record}, else: {:error, :invalid}
+  defp accept(record, template) do
+    if exact_keys?(record, template) and portable?(record),
+      do: {:ok, record},
+      else: {:error, :invalid}
+  end
+
+  # A struct match checks `__struct__` (and a checkpoint's `version`) only, so a
+  # decoded map can carry those keys without the rest of the record's fields.
+  # Require the record's exact keys so field access cannot raise later.
+  defp exact_keys?(record, template) do
+    Enum.sort(Map.keys(record)) == Enum.sort(Map.keys(template))
   end
 
   # `[:safe]` only refuses terms whose atoms are new; a fun, pid or port whose

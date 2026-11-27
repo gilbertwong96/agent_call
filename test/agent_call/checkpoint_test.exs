@@ -65,6 +65,16 @@ defmodule AgentCall.CheckpointTest do
     assert Checkpoint.load(:not_a_binary) == {:error, :invalid}
   end
 
+  test "a top-level fake struct is not a record" do
+    fake_pending = %{__struct__: Pending}
+    fake_checkpoint = %{__struct__: Checkpoint, version: 1}
+
+    assert Checkpoint.load(envelope(type: :pending, payload: fake_pending)) == {:error, :invalid}
+
+    assert Checkpoint.load(envelope(type: :checkpoint, payload: fake_checkpoint)) ==
+             {:error, :invalid}
+  end
+
   test "a non-portable payload is invalid" do
     # `[:safe]` refuses new atoms, not a fun or pid whose atoms already exist.
     for unsafe <- [fn -> :ok end, self(), %{__struct__: "not_a_module", hook: fn -> :ok end}] do
