@@ -1,0 +1,218 @@
+defmodule AgentCall.CheckpointTest do
+  @moduledoc """
+  The versioned envelope around a pause and a completed tool turn: design §25.3.
+
+  The envelope is a data format, not a store: these tests dump and load the
+  records a caller would persist, and check that an unknown envelope version,
+  a mismatched type and a non-portable payload are refused instead of half-read.
+  """
+
+  use ExUnit.Case, async: true
+
+  alias AgentCall.{Checkpoint, Input, Pending}
+
+  alias Elixir.ToolCall.Approval
+  alias LlmCall.{Content, Message, Request, ToolCall, ToolResult, Usage}
+
+  @inserted_at ~U[2026-11-25 10:00:00Z]
+
+  test "a Pending round-trips through the envelope with every field intact" do
+    pending = approval_pending()
+
+    assert is_binary(Checkpoint.dump(pending))
+    assert {:ok, %Pending{} = loaded} = Checkpoint.load(Checkpoint.dump(pending))
+    assert loaded == pending
+  end
+
+  test "an input Pending round-trips with its caller payload" do
+    pending = input_pending()
+
+    assert {:ok, %Pending{} = loaded} = Checkpoint.load(Checkpoint.dump(pending))
+    assert loaded == pending
+    assert loaded.input.prompt == %{question: "Which region?", options: ["eu", "us"]}
+  end
+
+  test "a Checkpoint round-trips as itself at version 1" do
+    checkpoint = checkpoint()
+
+    assert checkpoint.version == 1
+    assert is_binary(Checkpoint.dump(checkpoint))
+    assert {:ok, %Checkpoint{version: 1} = loaded} = Checkpoint.load(Checkpoint.dump(checkpoint))
+    assert loaded == checkpoint
+  end
+
+  test "an envelope version the release does not know is unsupported" do
+    assert Checkpoint.load(envelope(version: 99, type: :pending, payload: approval_pending())) ==
+             {:error, :unsupported_version}
+
+    assert Checkpoint.load(envelope(version: 99, type: :checkpoint, payload: checkpoint())) ==
+             {:error, :unsupported_version}
+  end
+
+  test "a malformed envelope is invalid" do
+    pending = approval_pending()
+    checkpoint = checkpoint()
+
+    assert Checkpoint.load(envelope(type: :other, payload: pending)) == {:error, :invalid}
+    assert Checkpoint.load(envelope(type: :pending, payload: checkpoint)) == {:error, :invalid}
+    assert Checkpoint.load(envelope(type: :checkpoint, payload: pending)) == {:error, :invalid}
+
+    assert Checkpoint.load(envelope(type: :checkpoint, payload: %{checkpoint | version: 2})) ==
+             {:error, :invalid}
+
+    assert Checkpoint.load(:erlang.term_to_binary(:not_an_envelope)) == {:error, :invalid}
+    assert Checkpoint.load(<<131, 0, 1, 2, 3, 255>>) == {:error, :invalid}
+    assert Checkpoint.load(:not_a_binary) == {:error, :invalid}
+  end
+
+  test "a non-portable payload is invalid" do
+    # `[:safe]` refuses new atoms, not a fun or pid whose atoms already exist.
+    for unsafe <- [fn -> :ok end, self(), %{__struct__: "not_a_module", hook: fn -> :ok end}] do
+      pending = unsafe_pending(unsafe)
+
+      assert Checkpoint.load(envelope(type: :pending, payload: pending)) == {:error, :invalid}
+    end
+  end
+
+  test "the Pending struct fields and defaults are unchanged" do
+    assert fields(%Pending{}) == [
+             :approval,
+             :input,
+             :kind,
+             :last_usage,
+             :remaining,
+             :request,
+             :results,
+             :run_id,
+             :steps,
+             :tool_calls,
+             :transcript,
+             :usage
+           ]
+
+    assert %Pending{
+             kind: nil,
+             request: nil,
+             approval: nil,
+             input: nil,
+             run_id: nil,
+             transcript: [],
+             results: [],
+             remaining: [],
+             steps: 0,
+             tool_calls: 0,
+             usage: nil,
+             last_usage: nil
+           } = %Pending{}
+  end
+
+  test "the Checkpoint struct has exactly the eight public fields" do
+    assert fields(%Checkpoint{}) == [
+             :last_usage,
+             :request,
+             :run_id,
+             :steps,
+             :tool_calls,
+             :transcript,
+             :usage,
+             :version
+           ]
+  end
+
+  defp approval_pending do
+    call = %ToolCall{id: "call_2", name: "gated", arguments: %{"text" => "two"}}
+
+    %Pending{
+      kind: :approval,
+      request: request(),
+      approval: %Approval.Request{
+        id: "approval_1",
+        module: AgentCall.TestTools.Gated,
+        tool: "gated",
+        args: %{"text" => "two"},
+        reason: "needs a human",
+        context: %{ticket: "T-1", labels: ["review", "ops"]},
+        inserted_at: @inserted_at
+      },
+      transcript: [
+        %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+        %Message{role: :assistant, content: [call]}
+      ],
+      results: [
+        %ToolResult{call_id: "call_1", name: "count", content: "one"},
+        nil
+      ],
+      remaining: [call],
+      steps: 1,
+      tool_calls: 1,
+      usage: %Usage{input_tokens: 20, output_tokens: 4, total_tokens: 24},
+      last_usage: %Usage{input_tokens: 10, output_tokens: 2, total_tokens: 12},
+      run_id: "run_pending"
+    }
+  end
+
+  defp input_pending do
+    %Pending{
+      kind: :input,
+      request: request(),
+      input: %Input{
+        source: :policy,
+        target: :turn,
+        prompt: %{question: "Which region?", options: ["eu", "us"]},
+        inserted_at: @inserted_at
+      },
+      transcript: [%Message{role: :user, content: [%Content.Text{text: "ping"}]}],
+      steps: 2,
+      tool_calls: 0,
+      run_id: "run_input"
+    }
+  end
+
+  defp checkpoint do
+    call = %ToolCall{id: "call_3", name: "echo", arguments: %{"text" => "three"}}
+
+    %Checkpoint{
+      version: 1,
+      run_id: "run_checkpoint",
+      request: request(),
+      transcript: [
+        %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+        %Message{role: :assistant, content: [call]},
+        %Message{
+          role: :user,
+          content: [%ToolResult{call_id: "call_3", name: "echo", content: "three"}]
+        }
+      ],
+      steps: 2,
+      tool_calls: 3,
+      usage: %Usage{input_tokens: 20, output_tokens: 4, total_tokens: 24},
+      last_usage: %Usage{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+    }
+  end
+
+  defp request(opts \\ []) do
+    %Request{
+      model: "test",
+      system: "be concise",
+      messages: [%Message{role: :user, content: [%Content.Text{text: "ping"}]}],
+      tools: [AgentCall.TestTools.Echo],
+      params: Keyword.get(opts, :params, %{})
+    }
+  end
+
+  defp unsafe_pending(value) do
+    %Pending{
+      kind: :approval,
+      request: request(params: %{hook: value}),
+      run_id: "run_unsafe"
+    }
+  end
+
+  defp envelope(fields) do
+    :erlang.term_to_binary(Map.merge(%{version: 1}, Map.new(fields)))
+  end
+
+  defp fields(struct) do
+    struct |> Map.from_struct() |> Map.keys() |> Enum.sort()
+  end
+end
