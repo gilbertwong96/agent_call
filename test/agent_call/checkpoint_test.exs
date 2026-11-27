@@ -35,10 +35,24 @@ defmodule AgentCall.CheckpointTest do
   test "a Checkpoint round-trips as itself at version 1" do
     checkpoint = checkpoint()
 
+    assert Checkpoint.version() == 1
     assert checkpoint.version == 1
     assert is_binary(Checkpoint.dump(checkpoint))
     assert {:ok, %Checkpoint{version: 1} = loaded} = Checkpoint.load(Checkpoint.dump(checkpoint))
     assert loaded == checkpoint
+  end
+
+  test "dump stamps the current version on a checkpoint record" do
+    checkpoint = checkpoint()
+
+    for version <- [nil, 2] do
+      hand_built = %{checkpoint | version: version}
+
+      assert {:ok, %Checkpoint{version: 1} = loaded} =
+               Checkpoint.load(Checkpoint.dump(hand_built))
+
+      assert loaded == %{checkpoint | version: 1}
+    end
   end
 
   test "an envelope version the release does not know is unsupported" do
@@ -81,6 +95,19 @@ defmodule AgentCall.CheckpointTest do
       pending = unsafe_pending(unsafe)
 
       assert Checkpoint.load(envelope(type: :pending, payload: pending)) == {:error, :invalid}
+    end
+  end
+
+  test "a port payload is invalid" do
+    assert executable = System.find_executable("cat")
+    port = Port.open({:spawn_executable, executable}, [])
+
+    try do
+      pending = unsafe_pending(port)
+
+      assert Checkpoint.load(envelope(type: :pending, payload: pending)) == {:error, :invalid}
+    after
+      Port.close(port)
     end
   end
 

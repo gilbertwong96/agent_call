@@ -88,6 +88,50 @@ defmodule AgentCall.CheckpointResumeTest do
     assert result.tool_calls == 1
   end
 
+  test "a run with two completed tool turns emits one checkpoint per turn" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}, "call_1")),
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "two"}, "call_2")),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               run_id: "run_two_turns",
+               on_event: observer()
+             )
+
+    events = events()
+
+    assert Enum.map(events, & &1.type) == [
+             :run_started,
+             :step_started,
+             :step_finished,
+             :tool_call_started,
+             :tool_result,
+             :checkpoint,
+             :step_started,
+             :step_finished,
+             :tool_call_started,
+             :tool_result,
+             :checkpoint,
+             :step_started,
+             :step_finished,
+             :finished
+           ]
+
+    assert [
+             %Event{type: :checkpoint, step: 1, data: %{checkpoint: %Checkpoint{} = first}},
+             %Event{type: :checkpoint, step: 2, data: %{checkpoint: %Checkpoint{} = second}}
+           ] = Enum.filter(events, &(&1.type == :checkpoint))
+
+    assert {first.steps, first.tool_calls} == {1, 1}
+    assert {second.steps, second.tool_calls} == {2, 2}
+    assert result.steps == 3
+    assert result.tool_calls == 2
+    assert TestTools.Counter.calls() == 2
+  end
+
   test "a no-tool final answer emits no :checkpoint" do
     TestHTTPServer.put_response(response(Fixtures.openai_chat_text("done")))
 
@@ -164,6 +208,85 @@ defmodule AgentCall.CheckpointResumeTest do
     assert List.last(events).data.halt_reason == :budget
     assert result.tool_calls == 1
     assert TestTools.Counter.calls() == 1
+  end
+
+  test "a checkpoint before a next-turn cancel stop remains the last safe turn" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}, "call_1"))
+    )
+
+    cancel_when = fn
+      %{phase: :tools} -> :cont
+      %{phase: :turn, step: 1} -> :cont
+      %{phase: :turn, step: 2} -> {:cancel, :enough}
+    end
+
+    assert {:exhausted, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               cancel_when: cancel_when,
+               on_event: observer()
+             )
+
+    events = events()
+
+    assert Enum.map(events, & &1.type) == [
+             :run_started,
+             :step_started,
+             :step_finished,
+             :tool_call_started,
+             :tool_result,
+             :checkpoint,
+             :finished
+           ]
+
+    assert [%Event{type: :checkpoint, step: 1, data: %{checkpoint: %Checkpoint{} = checkpoint}}] =
+             Enum.filter(events, &(&1.type == :checkpoint))
+
+    assert checkpoint.steps == 1
+    assert checkpoint.tool_calls == 1
+    assert List.last(events).data.halt_reason == {:cancelled, :enough}
+    assert result.steps == 1
+    assert result.tool_calls == 1
+    assert [_] = TestHTTPServer.requests()
+  end
+
+  test "a checkpoint before a next-turn prompt pause remains the last safe turn" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}, "call_1"))
+    )
+
+    prompt = fn
+      %{phase: :turn, step: 2} -> {:ask, :question}
+      _info -> :cont
+    end
+
+    assert {:pending, %Pending{kind: :input} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               prompt: prompt,
+               on_event: observer()
+             )
+
+    events = events()
+
+    assert Enum.map(events, & &1.type) == [
+             :run_started,
+             :step_started,
+             :step_finished,
+             :tool_call_started,
+             :tool_result,
+             :checkpoint,
+             :input_required,
+             :finished
+           ]
+
+    assert [%Event{type: :checkpoint, step: 1, data: %{checkpoint: %Checkpoint{} = checkpoint}}] =
+             Enum.filter(events, &(&1.type == :checkpoint))
+
+    assert checkpoint.steps == 1
+    assert checkpoint.tool_calls == 1
+    assert pending.steps == 1
+    assert pending.run_id == checkpoint.run_id
+    assert [_] = TestHTTPServer.requests()
   end
 
   test "a stream failure emits no checkpoint for the failed turn and the last one retries it" do
@@ -625,7 +748,12 @@ defmodule AgentCall.CheckpointResumeTest do
       {"empty run_id", %{checkpoint | run_id: ""}},
       {"nil run_id", %{checkpoint | run_id: nil}},
       {"bad request", %{checkpoint | request: :not_a_request}},
+      {"nested fake request", %{checkpoint | request: %{__struct__: LlmCall.Request}}},
+      {"incomplete nested request",
+       %{checkpoint | request: %{__struct__: LlmCall.Request, messages: [], tools: []}}},
       {"non-list transcript", %{checkpoint | transcript: :not_a_list}},
+      {"improper transcript",
+       %{checkpoint | transcript: [%Message{role: :user, content: []} | :tail]}},
       {"bad transcript element", %{checkpoint | transcript: [%{role: :user}]}},
       {"negative steps", %{checkpoint | steps: -1}},
       {"non-integer steps", %{checkpoint | steps: 1.5}},

@@ -315,10 +315,15 @@ defmodule AgentCall do
     end
   end
 
-  defp check_checkpoint_version(%Checkpoint{version: 1}), do: :ok
-
   defp check_checkpoint_version(%Checkpoint{version: version}) do
-    {:error, configuration("Checkpoint.version must be 1, got: #{inspect(version)}")}
+    if version == Checkpoint.version() do
+      :ok
+    else
+      {:error,
+       configuration(
+         "Checkpoint.version must be #{Checkpoint.version()}, got: #{inspect(version)}"
+       )}
+    end
   end
 
   defp check_checkpoint_run_id(%Checkpoint{run_id: run_id})
@@ -330,12 +335,9 @@ defmodule AgentCall do
      configuration("Checkpoint.run_id must be a non-empty string, got: #{inspect(run_id)}")}
   end
 
-  defp check_checkpoint_request(%Checkpoint{request: request})
-       when not is_struct(request, LlmCall.Request) do
-    {:error, configuration("Checkpoint.request is not a %LlmCall.Request{}")}
+  defp check_checkpoint_request(%Checkpoint{request: request}) do
+    check_request_fields("Checkpoint.request", request)
   end
-
-  defp check_checkpoint_request(%Checkpoint{}), do: :ok
 
   defp check_checkpoint_transcript(%Checkpoint{transcript: transcript})
        when not is_list(transcript) do
@@ -343,15 +345,19 @@ defmodule AgentCall do
   end
 
   defp check_checkpoint_transcript(%Checkpoint{transcript: transcript}) do
-    case Enum.find(transcript, &(not is_struct(&1, LlmCall.Message))) do
-      nil ->
-        :ok
+    if proper_list?(transcript) do
+      case Enum.find(transcript, &(not is_struct(&1, LlmCall.Message))) do
+        nil ->
+          :ok
 
-      invalid ->
-        {:error,
-         configuration(
-           "Checkpoint.transcript contains a non-%LlmCall.Message{} element: #{inspect(invalid)}"
-         )}
+        invalid ->
+          {:error,
+           configuration(
+             "Checkpoint.transcript contains a non-%LlmCall.Message{} element: #{inspect(invalid)}"
+           )}
+      end
+    else
+      {:error, configuration("Checkpoint.transcript is not a proper list of %LlmCall.Message{}")}
     end
   end
 
@@ -388,12 +394,29 @@ defmodule AgentCall do
     {:error, configuration("#{name} must be a %LlmCall.Usage{} or nil, got: #{inspect(value)}")}
   end
 
-  defp check_request(%Pending{request: request})
-       when not is_struct(request, LlmCall.Request) do
-    {:error, configuration("Pending.request is not a %LlmCall.Request{}")}
+  defp check_request(%Pending{request: request}) do
+    check_request_fields("Pending.request", request)
   end
 
-  defp check_request(%Pending{}), do: :ok
+  # A struct tag alone is not a request: a decoded or hand-built map can carry
+  # `__struct__` without the fields the loop reads. Require the request's exact
+  # fields and the two lists the loop uses, so `request.tools` and
+  # `request.messages` cannot raise after the event stream started.
+  defp check_request_fields(name, request) do
+    fields = Map.keys(%LlmCall.Request{}) |> Enum.sort()
+
+    if is_struct(request, LlmCall.Request) and
+         Enum.sort(Map.keys(request)) == fields and
+         is_list(request.messages) and is_list(request.tools) do
+      :ok
+    else
+      {:error, configuration("#{name} is not a %LlmCall.Request{} with messages and tools lists")}
+    end
+  end
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | tail]), do: proper_list?(tail)
+  defp proper_list?(_other), do: false
 
   # A library-built run always has an id. A hand-built Pending may leave it nil;
   # `resume/3` generates one for it, and any other malformed value is refused

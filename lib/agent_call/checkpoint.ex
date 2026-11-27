@@ -15,10 +15,13 @@ defmodule AgentCall.Checkpoint do
   payload: struct}`, encoded with `:erlang.term_to_binary/2` and compressed.
   `load/1` decodes it with `[:safe]` and checks the envelope version and type
   before returning the struct. Another envelope version is
-  `{:error, :unsupported_version}`; anything else malformed — a term that is not
-  an envelope, a type that does not match its payload, a `Checkpoint` whose own
-  `version` is not the envelope's, or a payload carrying a fun, pid or port — is
-  `{:error, :invalid}`.
+  `{:error, :unsupported_version}`. `{:error, :invalid}` covers a term that is
+  not an envelope, a type that does not match its payload, a record that is not
+  the exact shape the envelope names (including a `Checkpoint` whose own
+  `version` is not the envelope's), or a payload carrying a fun, pid or port.
+  `load/1` checks the record's top-level shape, not every nested `LlmCall`
+  value; `resume_checkpoint/3` and `resume/3` validate the fields they read
+  before a run starts.
 
   `[:safe]` refuses a binary that would create new atoms or external fun
   references. It still decodes a fun or a process identifier whose atoms already
@@ -32,7 +35,7 @@ defmodule AgentCall.Checkpoint do
 
   alias AgentCall.Pending
 
-  @envelope_version 1
+  @version 1
 
   defstruct [
     :version,
@@ -60,10 +63,15 @@ defmodule AgentCall.Checkpoint do
   Encodes a `Pending` or a `Checkpoint` as a versioned envelope binary.
 
   A `Pending` is a pause checkpoint and a `Checkpoint` is a completed tool turn.
+  The checkpoint's `version` is set to `version/0` while dumping, so a record
+  built by hand with a nil or different version still writes a binary this
+  release loads.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(%Pending{} = pending), do: encode(:pending, pending)
-  def dump(%__MODULE__{} = checkpoint), do: encode(:checkpoint, checkpoint)
+
+  def dump(%__MODULE__{} = checkpoint),
+    do: encode(:checkpoint, %{checkpoint | version: @version})
 
   @doc """
   Decodes an envelope binary.
@@ -75,7 +83,7 @@ defmodule AgentCall.Checkpoint do
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
     case decode(binary) do
-      {:ok, %{version: @envelope_version} = envelope} -> record(envelope)
+      {:ok, %{version: @version} = envelope} -> record(envelope)
       {:ok, %{version: version}} when is_integer(version) -> {:error, :unsupported_version}
       _other -> {:error, :invalid}
     end
@@ -83,8 +91,12 @@ defmodule AgentCall.Checkpoint do
 
   def load(_other), do: {:error, :invalid}
 
+  @doc "The checkpoint record and envelope version this release writes."
+  @spec version() :: pos_integer()
+  def version, do: @version
+
   defp encode(type, payload) do
-    envelope = %{version: @envelope_version, type: type, payload: payload}
+    envelope = %{version: @version, type: type, payload: payload}
     :erlang.term_to_binary(envelope, [:compressed])
   end
 
@@ -99,7 +111,7 @@ defmodule AgentCall.Checkpoint do
 
   defp record(%{
          type: :checkpoint,
-         payload: %__MODULE__{version: @envelope_version} = checkpoint
+         payload: %__MODULE__{version: @version} = checkpoint
        }),
        do: accept(checkpoint, %__MODULE__{})
 

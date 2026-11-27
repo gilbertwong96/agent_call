@@ -271,6 +271,15 @@ defmodule AgentCall.PendingTest do
 
     assert request_message =~ "Pending.request"
 
+    assert {:error, %Error{kind: :configuration, message: fake_request_message}} =
+             AgentCall.resume(
+               TestProvider.for_test(),
+               %{valid | request: %{__struct__: Request}},
+               approval: :granted
+             )
+
+    assert fake_request_message =~ "Pending.request"
+
     assert {:error, %Error{kind: :configuration, message: approval_message}} =
              AgentCall.resume(TestProvider.for_test(), %{valid | approval: :nope},
                approval: :granted

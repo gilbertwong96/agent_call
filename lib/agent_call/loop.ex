@@ -505,7 +505,7 @@ defmodule AgentCall.Loop do
   # policy stop there still leaves this turn resumable.
   defp notify_checkpoint(state, step) do
     checkpoint = %Checkpoint{
-      version: 1,
+      version: Checkpoint.version(),
       run_id: state.config.run_id,
       request: state.request,
       transcript: state.messages,

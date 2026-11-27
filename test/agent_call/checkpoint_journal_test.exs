@@ -183,6 +183,81 @@ defmodule AgentCall.CheckpointJournalTest do
     assert [_, _] = TestHTTPServer.requests()
   end
 
+  test "an input pause is journaled as a Pending and resumes with the answer" do
+    TestHTTPServer.put_response(
+      response(
+        Fixtures.openai_chat_tool_call(
+          "ask",
+          %{"question" => "which env?", "options" => ["staging", "prod"]},
+          "call_1"
+        )
+      )
+    )
+
+    failures = :atomics.new(1, [])
+    {:ok, store} = JournalStore.start_link()
+
+    assert {:pending, %Pending{kind: :input} = pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Ask]),
+               run_id: "run_journal_input",
+               on_event: journal_observer(store, failures)
+             )
+
+    assert %{seq: 1, run_id: "run_journal_input", type: :pending, payload: binary} =
+             JournalStore.latest(store)
+
+    assert {:ok, %Pending{} = loaded} = Checkpoint.load(binary)
+    assert loaded == pending
+
+    TestHTTPServer.reset()
+    TestHTTPServer.put_response(response(Fixtures.openai_chat_text("done")))
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.resume(TestProvider.for_test(), loaded,
+               input: {:answer, "staging"},
+               on_event: journal_observer(store, failures)
+             )
+
+    assert result.steps == 2
+    assert result.tool_calls == 1
+    assert :atomics.get(failures, 1) == 0
+
+    assert %{seq: 2, type: :checkpoint, payload: binary} = JournalStore.latest(store)
+    assert {:ok, %Checkpoint{steps: 1, tool_calls: 1}} = Checkpoint.load(binary)
+  end
+
+  test "a dead store exits in on_event and cancel_when stops at the next boundary" do
+    TestHTTPServer.put_response(
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}, "call_1"))
+    )
+
+    failures = :atomics.new(1, [])
+    {:ok, store} = JournalStore.start_link()
+    :ok = Agent.stop(store)
+
+    cancel_when = fn _info ->
+      if :atomics.get(failures, 1) == 1,
+        do: {:cancel, :checkpoint_store_failed},
+        else: :cont
+    end
+
+    assert {:exhausted, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               run_id: "run_dead_store",
+               on_event: journal_observer(store, failures),
+               cancel_when: cancel_when
+             )
+
+    assert result.run_id == "run_dead_store"
+    assert result.halt_reason == {:cancelled, :checkpoint_store_failed}
+    assert result.steps == 1
+    assert result.tool_calls == 1
+    assert :atomics.get(failures, 1) == 1
+    assert TestTools.Counter.calls() == 1
+    assert [_] = TestHTTPServer.requests()
+    refute Process.alive?(store)
+  end
+
   test "the journal is the caller's Agent; the library adds no store or process" do
     {:ok, store} = JournalStore.start_link()
     assert {:links, [owner]} = Process.info(store, :links)
@@ -231,6 +306,9 @@ defmodule AgentCall.CheckpointJournalTest do
     })
   rescue
     _exception -> :atomics.put(failures, 1, 1)
+  catch
+    :exit, _reason -> :atomics.put(failures, 1, 1)
+    :throw, _value -> :atomics.put(failures, 1, 1)
   end
 
   defp request(tools) do
