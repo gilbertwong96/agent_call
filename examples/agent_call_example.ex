@@ -9,12 +9,12 @@ defmodule AgentCall.Example do
   stops safely when the store fails, while `journal/1` starts and stops its own
   store; `resume_journal/1` loads the latest checkpoint, resumes it with
   `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
-  `resume_thread/1` loads a caller-owned `ThreadStore` snapshot and chooses
-  `run/3`, `resume/3` or `resume_checkpoint/3`, while `thread/1` starts and
-  stops the store it uses; `Research.research/1` is the README's agent tool, an
-  ordinary `ToolCall` module that runs a complete inner agent with
-  `AgentCall.AgentTool.run/4`. The module is compiled, never invoked, so it
-  makes no call on its own.
+  `resume_thread/2` loads a caller-owned `ThreadStore` snapshot, chooses
+  `run/3`, `resume/3` or `resume_checkpoint/3` and forwards the caller's
+  decision to `resume/3`, while `thread/1` starts and stops the store it uses;
+  `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
+  module that runs a complete inner agent with `AgentCall.AgentTool.run/4`. The
+  module is compiled, never invoked, so it makes no call on its own.
   """
 
   defmodule OpenAI do
@@ -313,8 +313,10 @@ defmodule AgentCall.Example do
   @doc """
   Runs one question in a thread, starting and stopping the caller's store.
 
-  `resume_thread/1` is the composable form: the caller keeps the store and
-  passes it back when the thread pauses or after another turn.
+  `resume_thread/2` is the composable form: the caller keeps the store and
+  passes it back with the decision when the thread pauses, or after another
+  turn. The seeded request's `Weather` tool is approval-gated, so this form
+  grants that pause.
   """
   @spec thread(String.t()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
   def thread(question) when is_binary(question) do
@@ -322,7 +324,7 @@ defmodule AgentCall.Example do
 
     try do
       :ok = ThreadStore.seed(store, [user(question)])
-      resume_thread(store)
+      resume_thread(store, approval: :granted)
     after
       Agent.stop(store)
     end
@@ -331,16 +333,21 @@ defmodule AgentCall.Example do
   @doc """
   Loads the caller's thread and runs the matching path.
 
-  A pending wins over a checkpoint: it is the live pause that must be answered,
-  while the checkpoint is the last completed tool turn. Only messages means a
-  fresh run. The observer writes every event to the caller's store and the
-  terminal `Result` is appended after the outcome; the event stream and the
-  result stay separate records.
+  `decision` answers a pause and is forwarded only to `resume/3`: exactly one of
+  `approval:` (`:granted` or `:denied`) for an `:approval` pause, or `input:`
+  (`{:answer, term}` or `{:cancel, term}`) for an `:input` pause. It must match
+  `Pending.kind`; `resume/3` refuses the wrong kind or no decision. A pending
+  wins over a checkpoint: it is the live pause that must be answered, while the
+  checkpoint is the last completed tool turn. Only messages means a fresh run.
+  The observer writes every event to the caller's store and the terminal
+  `Result` is appended after the outcome; the event stream and the result stay
+  separate records.
   """
-  @spec resume_thread(pid()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
-  def resume_thread(store) do
+  @spec resume_thread(pid(), keyword()) ::
+          AgentCall.outcome() | {:error, {:thread_load, term()}}
+  def resume_thread(store, decision \\ []) do
     case ThreadStore.load(store) do
-      {:ok, snapshot} -> run_thread(store, snapshot)
+      {:ok, snapshot} -> run_thread(store, snapshot, decision)
       {:error, reason} -> {:error, {:thread_load, reason}}
     end
   end
@@ -378,7 +385,7 @@ defmodule AgentCall.Example do
   # The observer runs in the loop's process; its return value is ignored.
   defp report(%AgentCall.Event{type: type}), do: IO.inspect(type)
 
-  defp run_thread(store, snapshot) do
+  defp run_thread(store, snapshot, decision) do
     client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
     failure = :atomics.new(1, [])
 
@@ -387,11 +394,15 @@ defmodule AgentCall.Example do
     outcome =
       case snapshot do
         %{pending: %AgentCall.Pending{} = pending} ->
-          AgentCall.resume(client, pending,
-            max_steps: 6,
-            on_event: on_event,
-            context: &thread_context/2,
-            cancel_when: &thread_cancel(&1, failure)
+          AgentCall.resume(
+            client,
+            pending,
+            [
+              max_steps: 6,
+              on_event: on_event,
+              context: &thread_context/2,
+              cancel_when: &thread_cancel(&1, failure)
+            ] ++ decision
           )
 
         %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->

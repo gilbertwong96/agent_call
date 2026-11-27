@@ -2395,7 +2395,15 @@ on_event = fn event -> MyApp.ThreadStore.append(thread_id, event) end
 outcome =
   case snapshot do
     %{pending: %AgentCall.Pending{} = pending} ->
-      AgentCall.resume(client, pending, on_event: on_event, context: context, ...)
+      AgentCall.resume(
+        client,
+        pending,
+        # Exactly one decision, matching `Pending.kind`: approval: or input:.
+        approval: :granted,
+        on_event: on_event,
+        context: context,
+        ...
+      )
 
     %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->
       AgentCall.resume_checkpoint(client, checkpoint, on_event: on_event, context: context, ...)
@@ -2414,6 +2422,11 @@ outcome =
 - `pending` wins over `checkpoint`: the checkpoint is the last completed tool
   turn, while the pending is the live pause that must be answered. A thread with
   both resumes the pending; the next completed tool turn emits a new checkpoint.
+- The pending path carries exactly one decision matching `Pending.kind`:
+  `approval:` (`:granted` or `:denied`) for an approval pause, `input:`
+  (`{:answer, term}` or `{:cancel, term}`) for an input pause. `resume/3`
+  refuses none, both or the wrong kind; the checkpoint and messages paths take
+  no decision.
 - No pending and a checkpoint means `resume_checkpoint/3`; the completed tools
   are not re-run.
 - Only messages means a fresh `run/3` with the thread's model-visible messages;
@@ -2434,9 +2447,10 @@ outcome =
 
 `examples/agent_call_example.ex` contains a small caller-owned adapter (an
 `Agent`) implementing `AgentCall.Thread`, with `thread/1` that starts and stops
-its own store and `resume_thread/1` that takes the caller's store, plus the
-`run`/`resume`/`resume_checkpoint` selection above. `test/support/` contains a
-test-only adapter and an integration test:
+its own store and `resume_thread/2` that takes the caller's store and forwards
+the decision to `resume/3`, plus the `run`/`resume`/`resume_checkpoint`
+selection above. `test/support/` contains a test-only adapter and an
+integration test:
 
 - fresh run from messages;
 - pending → `resume/3`;

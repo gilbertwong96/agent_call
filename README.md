@@ -507,10 +507,15 @@ The caller loads the snapshot and chooses one of three paths:
 on_event = fn event -> MyApp.ThreadStore.append(thread_id, event) end
 context = &MyApp.Threads.fit/2
 
+# The decision answers the pause and must match `Pending.kind`: `approval:`
+# (`:granted` or `:denied`) for an approval pause, `input:` (`{:answer, term}`
+# or `{:cancel, term}`) for an input pause.
+decision = [approval: :granted]
+
 outcome =
   case snapshot do
     %{pending: %AgentCall.Pending{} = pending} ->
-      AgentCall.resume(client, pending, on_event: on_event, context: context)
+      AgentCall.resume(client, pending, [on_event: on_event, context: context] ++ decision)
 
     %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->
       AgentCall.resume_checkpoint(client, checkpoint, on_event: on_event, context: context)
@@ -528,6 +533,8 @@ outcome =
 A pending wins over a checkpoint: the pending is the live pause that must be
 answered, while the checkpoint is the last completed tool turn. A thread with
 both resumes the pending; the next completed tool turn emits a new checkpoint.
+A pending resume carries exactly one decision matching `Pending.kind`; the
+checkpoint and messages paths take none.
 With no pending, a checkpoint resumes at the next turn and does not re-run a
 completed tool. Only messages means a fresh `run/3` from the loaded messages;
 the caller supplies the system prompt, tools and run options. Re-supply the
@@ -589,7 +596,9 @@ The run stops at its next safe boundary and returns `{:exhausted, result}` with
 persisted checkpoint remains the resume point; a turn whose checkpoint was not
 acknowledged is replayed. A failed pause append cannot be cancelled this way:
 the run has already returned that `Pending`, so persist or retry it before
-dropping it. The library adds no thread-specific error kind or outcome.
+dropping it. A failed `:finished` append cannot be cancelled either: it is the
+last event and no boundary follows, so the run returns its outcome as-is. The
+library adds no thread-specific error kind or outcome.
 
 `context:` remains the only context seam. A thread-aware policy sees the loaded
 messages and may trim, summarize or replace them; the library never loads or
@@ -601,8 +610,8 @@ context = fn messages, _info -> {:cont, Enum.take(messages, -20)} end
 
 The compiled example has a caller-owned `Agent` store implementing the
 behaviour. Its `thread/1` starts and stops the store it uses, and its
-`resume_thread/1` takes a store the caller keeps; neither adds a library process
-or schema.
+`resume_thread/2` takes a store the caller keeps and the decision to forward to
+`resume/3`; neither adds a library process or schema.
 
 ### Agents as tools
 
