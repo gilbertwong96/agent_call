@@ -465,6 +465,145 @@ is replayed, because the store never acknowledged it. There is no
 `AgentCall.Journal` behaviour, store, ETS table or process in the library;
 `MyApp.Journal` is your adapter, and its failure policy is yours.
 
+### Thread and context
+
+The journal answers where a completed turn resumes; a thread answers what the
+whole conversation is. `AgentCall.Thread` is a behaviour, not a store: the
+caller owns the thread records, the model-visible messages and the store that
+persists them. The library never calls `load/1` or `append/2` and ships no
+thread store, process, ETS table, schema or application config.
+
+```elixir
+defmodule MyApp.ThreadStore do
+  @behaviour AgentCall.Thread
+
+  @impl true
+  def load(thread_id), do: MyApp.Store.load_thread(thread_id)
+
+  @impl true
+  def append(thread_id, record), do: MyApp.Store.append_thread(thread_id, record)
+end
+```
+
+`load/1` returns `{:ok, snapshot}` or `{:error, reason}`. The snapshot has four
+fields:
+
+| Field | Meaning |
+| --- | --- |
+| `messages` | The model-visible messages the next request starts from. |
+| `checkpoint` | The last completed tool turn, or `nil`; see [Checkpoint and journal](#checkpoint-and-journal). |
+| `pending` | The live approval/input pause, or `nil`. |
+| `result` | The last terminal `Result`, or `nil`. |
+
+`append/2` receives a `%AgentCall.Checkpoint{}`, `%AgentCall.Pending{}`,
+`%AgentCall.Result{}` or `%AgentCall.Event{}`; the store decides what to index,
+retain and query. `thread_id` is the caller's opaque key; the run's `run_id`
+travels on the records. A failed `load/1` leaves the run's start to the caller.
+
+The caller loads the snapshot and chooses one of three paths:
+
+```elixir
+{:ok, snapshot} = MyApp.ThreadStore.load(thread_id)
+on_event = fn event -> MyApp.ThreadStore.append(thread_id, event) end
+context = &MyApp.Threads.fit/2
+
+outcome =
+  case snapshot do
+    %{pending: %AgentCall.Pending{} = pending} ->
+      AgentCall.resume(client, pending, on_event: on_event, context: context)
+
+    %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->
+      AgentCall.resume_checkpoint(client, checkpoint, on_event: on_event, context: context)
+
+    %{messages: messages} ->
+      AgentCall.run(
+        client,
+        %LlmCall.Request{model: "gpt-4o", messages: messages, tools: tools},
+        on_event: on_event,
+        context: context
+      )
+  end
+```
+
+A pending wins over a checkpoint: the pending is the live pause that must be
+answered, while the checkpoint is the last completed tool turn. A thread with
+both resumes the pending; the next completed tool turn emits a new checkpoint.
+With no pending, a checkpoint resumes at the next turn and does not re-run a
+completed tool. Only messages means a fresh `run/3` from the loaded messages;
+the caller supplies the system prompt, tools and run options. Re-supply the
+observer, `context:` and `cancel_when:` on every run and resume: they are
+policies, not data in the records.
+
+The terminal `Result` is appended after the outcome. The event stream and the
+result are separate records; the `:finished` event is not a full `Result`:
+
+```elixir
+case outcome do
+  {status, %AgentCall.Result{} = result} when status in [:ok, :exhausted] ->
+    MyApp.ThreadStore.append(thread_id, result)
+
+  _other ->
+    :ok
+end
+```
+
+A pause arrives through the `:approval_required` or `:input_required` event, so
+the observer above already appended its `Pending` when it appended every event.
+If the store keeps only records, extract `checkpoint`/`pending` from the event
+data instead; the observer must be re-supplied to the resumed run either way.
+
+A store write runs synchronously in `on_event:`. Handle the behaviour's
+`{:error, reason}` return and catch a raise, throw or exit from a store that
+fails differently, set a caller flag, and let the existing `cancel_when:` stop
+at the next safe boundary:
+
+```elixir
+failure = :atomics.new(1, [])
+
+append = fn record ->
+  try do
+    case MyApp.ThreadStore.append(thread_id, record) do
+      :ok -> :ok
+      {:error, _reason} -> :atomics.put(failure, 1, 1)
+    end
+  rescue
+    _exception -> :atomics.put(failure, 1, 1)
+  catch
+    :exit, _reason -> :atomics.put(failure, 1, 1)
+    :throw, _value -> :atomics.put(failure, 1, 1)
+  end
+end
+
+cancel_when = fn _info ->
+  if :atomics.get(failure, 1) == 1,
+    do: {:cancel, :thread_store_failed},
+    else: :cont
+end
+
+# `append` is the `on_event:` for run/3, resume/3 or resume_checkpoint/3.
+AgentCall.run(client, request, on_event: append, cancel_when: cancel_when)
+```
+
+The run stops at its next safe boundary and returns `{:exhausted, result}` with
+`halt_reason: {:cancelled, :thread_store_failed}`. The last successfully
+persisted checkpoint remains the resume point; a turn whose checkpoint was not
+acknowledged is replayed. A failed pause append cannot be cancelled this way:
+the run has already returned that `Pending`, so persist or retry it before
+dropping it. The library adds no thread-specific error kind or outcome.
+
+`context:` remains the only context seam. A thread-aware policy sees the loaded
+messages and may trim, summarize or replace them; the library never loads or
+trims a thread implicitly:
+
+```elixir
+context = fn messages, _info -> {:cont, Enum.take(messages, -20)} end
+```
+
+The compiled example has a caller-owned `Agent` store implementing the
+behaviour. Its `thread/1` starts and stops the store it uses, and its
+`resume_thread/1` takes a store the caller keeps; neither adds a library process
+or schema.
+
 ### Agents as tools
 
 `AgentCall.AgentTool.run/4` runs a complete inner agent and returns its final

@@ -23,7 +23,7 @@ Current release line: `0.1.0` (prepared; not yet published).
   including the outer-loop integration and the release docs.
 - The checkpoint/journal seam is implemented per design §25; it is part of
   0.1.0.
-- The caller-owned thread/context adapter is in progress per design §26; it is
+- The caller-owned thread/context adapter is implemented per design §26; it is
   part of 0.1.0.
 - Not published to Hex yet.
 
@@ -251,9 +251,11 @@ Design §26. Part of the first release; the package stays `0.1.0`.
 
 | # | Slice | Gate |
 | --- | --- | --- |
-| 1 | **Behaviour and types.** `AgentCall.Thread` with `load/1`/`append/2`; snapshot/record types; test adapter. | Compiler; empty/populated snapshot; append all record kinds. |
+| 1 | **Behaviour and types.** `AgentCall.Thread` with `load/1`/`append/2`; snapshot/thread_record types; test adapter. | Compiler; empty/populated snapshot; append all record kinds. |
 | 2 | **Example adapter and integration.** Pending→`resume/3`, checkpoint→`resume_checkpoint/3`, messages→`run/3`; on_event append; context; store failure/cancel; result. | Three paths; no completed-tool re-run; no library process/table; last checkpoint resumes. |
 | 3 | **Docs and release.** README/CHANGELOG/example/design/roadmap; gate. | `mix ci`, docs, `mix hex.build`; no publish. |
+
+All three slices are delivered; the table stays as the delivery record.
 
 ## 16. Definition of done for the 0.1.0 thread adapter
 

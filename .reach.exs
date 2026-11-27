@@ -12,7 +12,8 @@
       "AgentCall.Error",
       "AgentCall.Event",
       "AgentCall.Context",
-      "AgentCall.Input"
+      "AgentCall.Input",
+      "AgentCall.Thread"
     ]
   ]
 ]

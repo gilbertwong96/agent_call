@@ -45,6 +45,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   returns. The library adds no `AgentCall.Journal` behaviour, store, ETS table or
   process; a failed store write is caught by the caller and its `cancel_when:`
   stops the run at the next safe boundary.
+- `AgentCall.Thread`: the caller-owned thread contract. `load/1` returns the
+  thread snapshot (`messages` and the latest `checkpoint`/`pending`/`result`) and
+  `append/2` accepts a `Checkpoint`, `Pending`, `Result` or `Event`; `thread_id`
+  is the caller's opaque key. The library calls neither callback and ships no
+  store, process, table or schema. The guide resumes a pending before a
+  checkpoint, appends the terminal `Result` after the outcome, and catches a
+  store failure for the existing `cancel_when:`.
 - `AgentCall.Input` and `use AgentCall.Input`: the input-pause payload and the
   marker for model-initiated input tools. Every tool a marked module declares is
   an input tool: its schema reaches the model through `ToolCall.describe/2`, but
@@ -117,8 +124,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kind, message}}`. No process, store, schema or nested-`Pending` propagation.
 - Public data and types: `AgentCall.Result`, `AgentCall.Pending`,
   `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
-  `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input` and
-  `AgentCall.AgentTool`.
+  `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
+  `AgentCall.AgentTool` and `AgentCall.Thread`.
 
 ### Notes
 
@@ -131,6 +138,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The package version is `0.1.0`; the P0 runtime controls and the
   checkpoint/journal seam are part of this first release. No later package
   version is published or implied.
-- The journal remains external: no process, store, ETS table or application
-  config. A persisted record is guaranteed to load in the release that wrote it;
-  cross-version resume is not promised while the package is `0.x`.
+- The journal and thread store remain external: no process, store, ETS table or
+  application config. A persisted record is guaranteed to load in the release
+  that wrote it; cross-version resume is not promised while the package is
+  `0.x`.

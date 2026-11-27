@@ -9,9 +9,12 @@ defmodule AgentCall.Example do
   stops safely when the store fails, while `journal/1` starts and stops its own
   store; `resume_journal/1` loads the latest checkpoint, resumes it with
   `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
-  `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
-  module that runs a complete inner agent with `AgentCall.AgentTool.run/4`.
-  The module is compiled, never invoked, so it makes no call on its own.
+  `resume_thread/1` loads a caller-owned `ThreadStore` snapshot and chooses
+  `run/3`, `resume/3` or `resume_checkpoint/3`, while `thread/1` starts and
+  stops the store it uses; `Research.research/1` is the README's agent tool, an
+  ordinary `ToolCall` module that runs a complete inner agent with
+  `AgentCall.AgentTool.run/4`. The module is compiled, never invoked, so it
+  makes no call on its own.
   """
 
   defmodule OpenAI do
@@ -105,6 +108,90 @@ defmodule AgentCall.Example do
       |> Enum.reverse()
       |> Enum.find(&(&1.type == :checkpoint))
     end
+  end
+
+  defmodule ThreadStore do
+    @moduledoc """
+    The README's caller-owned thread store: a plain `Agent` implementing the
+    `AgentCall.Thread` behaviour.
+
+    This is caller code, not library code. `load/1` returns the snapshot and
+    `append/2` stores the record; checkpoint and pause events project into the
+    snapshot, so the next `load/1` can choose the resume path. A dead store
+    returns `{:error, reason}` instead of exiting, so the caller sees one
+    failure shape; a store that raises or exits is still caught by the caller.
+    """
+
+    @behaviour AgentCall.Thread
+
+    alias AgentCall.{Checkpoint, Event, Pending, Result}
+
+    @doc "Starts the caller's thread store, empty."
+    @spec start_link() :: Agent.on_start()
+    def start_link do
+      Agent.start_link(fn ->
+        %{messages: [], checkpoint: nil, pending: nil, result: nil, events: []}
+      end)
+    end
+
+    @impl AgentCall.Thread
+    @spec load(Agent.agent()) :: {:ok, AgentCall.Thread.snapshot()} | {:error, term()}
+    def load(store) do
+      {:ok, Agent.get(store, &snapshot/1)}
+    catch
+      :exit, reason -> {:error, reason}
+    end
+
+    @impl AgentCall.Thread
+    @spec append(Agent.agent(), AgentCall.Thread.thread_record()) :: :ok | {:error, term()}
+    def append(store, record) do
+      Agent.update(store, &put_record(&1, record))
+    catch
+      :exit, reason -> {:error, reason}
+    end
+
+    @doc "Seeds the thread's model-visible messages before its first run."
+    @spec seed(Agent.agent(), [LlmCall.Message.t()]) :: :ok
+    def seed(store, messages) when is_list(messages) do
+      Agent.update(store, &%{&1 | messages: messages})
+    end
+
+    defp snapshot(state) do
+      %{
+        messages: state.messages,
+        checkpoint: state.checkpoint,
+        pending: state.pending,
+        result: state.result
+      }
+    end
+
+    defp put_record(state, %Checkpoint{transcript: messages} = checkpoint) do
+      %{state | checkpoint: checkpoint, pending: nil, messages: messages}
+    end
+
+    defp put_record(state, %Pending{transcript: messages} = pending) do
+      %{state | pending: pending, messages: messages}
+    end
+
+    defp put_record(state, %Result{transcript: messages} = result) do
+      %{state | result: result, pending: nil, messages: messages}
+    end
+
+    defp put_record(state, %Event{} = event) do
+      %{state | events: state.events ++ [event]}
+      |> project(event)
+    end
+
+    defp project(state, %Event{type: :checkpoint, data: %{checkpoint: checkpoint}}) do
+      put_record(state, checkpoint)
+    end
+
+    defp project(state, %Event{type: type, data: %{pending: pending}})
+         when type in [:approval_required, :input_required] do
+      put_record(state, pending)
+    end
+
+    defp project(state, _event), do: state
   end
 
   defmodule Research do
@@ -224,6 +311,41 @@ defmodule AgentCall.Example do
   end
 
   @doc """
+  Runs one question in a thread, starting and stopping the caller's store.
+
+  `resume_thread/1` is the composable form: the caller keeps the store and
+  passes it back when the thread pauses or after another turn.
+  """
+  @spec thread(String.t()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
+  def thread(question) when is_binary(question) do
+    {:ok, store} = ThreadStore.start_link()
+
+    try do
+      :ok = ThreadStore.seed(store, [user(question)])
+      resume_thread(store)
+    after
+      Agent.stop(store)
+    end
+  end
+
+  @doc """
+  Loads the caller's thread and runs the matching path.
+
+  A pending wins over a checkpoint: it is the live pause that must be answered,
+  while the checkpoint is the last completed tool turn. Only messages means a
+  fresh run. The observer writes every event to the caller's store and the
+  terminal `Result` is appended after the outcome; the event stream and the
+  result stay separate records.
+  """
+  @spec resume_thread(pid()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
+  def resume_thread(store) do
+    case ThreadStore.load(store) do
+      {:ok, snapshot} -> run_thread(store, snapshot)
+      {:error, reason} -> {:error, {:thread_load, reason}}
+    end
+  end
+
+  @doc """
   Finishes a pause with the caller's decision: approval or input.
   """
   @spec resume(
@@ -255,6 +377,89 @@ defmodule AgentCall.Example do
 
   # The observer runs in the loop's process; its return value is ignored.
   defp report(%AgentCall.Event{type: type}), do: IO.inspect(type)
+
+  defp run_thread(store, snapshot) do
+    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    failure = :atomics.new(1, [])
+
+    on_event = fn event -> thread_write(store, event, failure) end
+
+    outcome =
+      case snapshot do
+        %{pending: %AgentCall.Pending{} = pending} ->
+          AgentCall.resume(client, pending,
+            max_steps: 6,
+            on_event: on_event,
+            context: &thread_context/2,
+            cancel_when: &thread_cancel(&1, failure)
+          )
+
+        %{checkpoint: %AgentCall.Checkpoint{} = checkpoint} ->
+          AgentCall.resume_checkpoint(client, checkpoint,
+            max_steps: 6,
+            on_event: on_event,
+            context: &thread_context/2,
+            cancel_when: &thread_cancel(&1, failure)
+          )
+
+        %{messages: messages} ->
+          AgentCall.run(client, thread_request(messages),
+            max_steps: 6,
+            on_event: on_event,
+            context: &thread_context/2,
+            cancel_when: &thread_cancel(&1, failure)
+          )
+      end
+
+    thread_outcome(outcome, store, failure)
+  end
+
+  # The event stream is appended as it happens; the store projects the
+  # checkpoint and pending records into the snapshot. A failed write sets the
+  # caller's flag, which `cancel_when:` turns into a safe stop at the next
+  # boundary. The `{:error, reason}` branch is the behaviour's failure shape;
+  # the catch also covers a store that raises, throws or exits.
+  defp thread_write(store, record, failure) do
+    case ThreadStore.append(store, record) do
+      :ok -> :ok
+      {:error, _reason} -> :atomics.put(failure, 1, 1)
+    end
+  rescue
+    _exception -> :atomics.put(failure, 1, 1)
+  catch
+    :exit, _reason -> :atomics.put(failure, 1, 1)
+    :throw, _value -> :atomics.put(failure, 1, 1)
+  end
+
+  defp thread_cancel(_info, failure) do
+    if :atomics.get(failure, 1) == 1,
+      do: {:cancel, :thread_store_failed},
+      else: :cont
+  end
+
+  # A thread-aware context policy sees the loaded messages and decides what the
+  # model sees; the library never trims or loads a thread implicitly.
+  defp thread_context(messages, _info), do: {:cont, Enum.take(messages, -20)}
+
+  # The terminal record is the caller's `Result`; the `:finished` event data is
+  # not the full result. A failed result append cannot be cancelled: the run has
+  # already finished. A pending arrives through its approval/input event, so the
+  # observer above already persisted it.
+  defp thread_outcome({status, %AgentCall.Result{} = result}, store, failure)
+       when status in [:ok, :exhausted] do
+    thread_write(store, result, failure)
+    {status, result}
+  end
+
+  defp thread_outcome(outcome, _store, _failure), do: outcome
+
+  defp thread_request(messages) do
+    %LlmCall.Request{model: "gpt-4o", messages: messages, tools: [Weather]}
+  end
+
+  defp user(text) do
+    %LlmCall.Message{role: :user, content: [%LlmCall.Content.Text{text: text}]}
+  end
 
   # The cancel policy runs before a model turn and before a tool batch. This
   # example never cancels; `{:cancel, reason}` would end with

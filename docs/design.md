@@ -2336,8 +2336,9 @@ guide/example storage; and the exact error messages for a malformed checkpoint.
 
 ## 26. Thread and context adapter (0.1.0)
 
-Status: first-release extension, approved 2026-11-27. Part of `0.1.0`; no version
-bump and no publish. This section extends §9, §15–§21 and §25.
+Status: first-release extension, approved 2026-11-27 and implemented in
+`0.1.0`; no version bump and no publish. This section extends §9, §15–§21 and
+§25.
 
 ### 26.1 Intent
 
@@ -2351,7 +2352,7 @@ table or schema.
 
 ```elixir
 defmodule AgentCall.Thread do
-  @type record ::
+  @type thread_record ::
           AgentCall.Checkpoint.t()
           | AgentCall.Pending.t()
           | AgentCall.Result.t()
@@ -2365,7 +2366,7 @@ defmodule AgentCall.Thread do
         }
 
   @callback load(thread_id :: term()) :: {:ok, snapshot()} | {:error, term()}
-  @callback append(thread_id :: term(), record()) :: :ok | {:error, term()}
+  @callback append(thread_id :: term(), thread_record()) :: :ok | {:error, term()}
 end
 ```
 
@@ -2378,7 +2379,7 @@ end
   how to index, retain and query them.
 - The behaviour is a contract, not an implementation: there is no
   `AgentCall.Thread` store, GenServer, table or default adapter. The library
-  never calls `load/2` or `append/2`; the caller does, in its `on_event:` and
+  never calls `load/1` or `append/2`; the caller does, in its `on_event:` and
   between runs.
 - `thread_id` is the caller's opaque key (`term()`); no library-generated id is
   added. The run's `run_id` travels on the `Checkpoint`/`Pending`/`Result`.
@@ -2431,10 +2432,11 @@ outcome =
 
 ### 26.4 Example adapter and guide
 
-`examples/` contains a small caller-owned adapter (an `Agent`, file or map
-store) implementing `AgentCall.Thread`, plus the `run`/`resume`/`resume_checkpoint`
-selection above. `test/support/` contains a test-only adapter and an integration
-test:
+`examples/agent_call_example.ex` contains a small caller-owned adapter (an
+`Agent`) implementing `AgentCall.Thread`, with `thread/1` that starts and stops
+its own store and `resume_thread/1` that takes the caller's store, plus the
+`run`/`resume`/`resume_checkpoint` selection above. `test/support/` contains a
+test-only adapter and an integration test:
 
 - fresh run from messages;
 - pending → `resume/3`;
@@ -2444,9 +2446,9 @@ test:
 - the terminal result appended after the outcome;
 - no library process, table or schema.
 
-The README gains a short “Thread and context” section pointing at the behaviour,
-the selection rule and the example. The design and roadmap carry the contract;
-the CHANGELOG records it in the 0.1.0 entry.
+The README's “Thread and context” section documents the behaviour, the
+selection rule and the example. The design and roadmap carry the contract; the
+CHANGELOG records it in the 0.1.0 entry.
 
 ### 26.5 Boundaries
 
@@ -2459,8 +2461,8 @@ the CHANGELOG records it in the 0.1.0 entry.
 - No second context API: `context:` remains the only context seam.
 - No new outcome, error kind or event type; the thread contract reuses
   `Checkpoint`, `Pending`, `Result` and `Event`.
-- The library never calls `AgentCall.Thread.load/1` or `append/2`; the behaviour
-  is a compile-time contract for the caller.
+- The library never calls the `AgentCall.Thread` `load/1` or `append/2`
+  callbacks; the behaviour is a compile-time contract for the caller.
 - The first release stays `0.1.0`; no publish.
 
 ### 26.6 Testing
@@ -2472,7 +2474,8 @@ the CHANGELOG records it in the 0.1.0 entry.
   asserts the on_event appends, the terminal result, the thread-aware context,
   the store failure + `cancel_when` stop, the last-checkpoint resume, and no
   completed-tool re-run.
-- The example adapter compiles; no library module starts a process or table.
+- The example adapter compiles and is never invoked; no library module starts a
+  process or table.
 - The full suite and `mix ci`; docs and `mix hex.build` at `0.1.0`; no publish.
 
 ### 26.7 Decisions
