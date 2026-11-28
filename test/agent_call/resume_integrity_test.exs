@@ -12,6 +12,9 @@ defmodule AgentCall.ResumeIntegrityTest do
 
   defp call(id, name, arguments), do: %LlmCall.ToolCall{id: id, name: name, arguments: arguments}
 
+  defp tool_spec(name \\ "echo"),
+    do: %LlmCall.ToolSpec{name: name, description: "x", parameters: %{}}
+
   defp result(call, content) do
     %LlmCall.ToolResult{call_id: call.id, name: call.name, content: content, is_error: false}
   end
@@ -588,7 +591,7 @@ defmodule AgentCall.ResumeIntegrityTest do
       pending
       | input: %{
           pending.input
-          | spec: %LlmCall.ToolSpec{name: "other", description: "x", parameters: %{}}
+          | spec: tool_spec("other")
         }
     }
 
@@ -600,9 +603,11 @@ defmodule AgentCall.ResumeIntegrityTest do
   end
 
   test "resume rejects a tool input with invalid spec or inserted_at" do
+    base = tool_input(:model)
+
     bad_pending = [
-      %{tool_input(:model) | input: %{tool_input(:model).input | spec: :bad}},
-      %{tool_input(:model) | input: %{tool_input(:model).input | inserted_at: :bad}}
+      %{base | input: %{base.input | spec: :bad}},
+      %{base | input: %{base.input | spec: tool_spec(), inserted_at: :bad}}
     ]
 
     for pending <- bad_pending do
@@ -632,7 +637,7 @@ defmodule AgentCall.ResumeIntegrityTest do
       pending
       | input: %{
           pending.input
-          | spec: %LlmCall.ToolSpec{name: "echo", description: "x", parameters: %{}}
+          | spec: tool_spec()
         }
     }
 
@@ -674,6 +679,42 @@ defmodule AgentCall.ResumeIntegrityTest do
 
   test "resume accepts a tool input source :model" do
     pending = tool_input(:model)
+    pending = %{pending | input: %{pending.input | spec: tool_spec()}}
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :accepted}}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume rejects a model input without spec" do
+    pending = tool_input(:model)
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume rejects a model input with a prompt payload" do
+    pending = tool_input(:model)
+
+    pending = %{
+      pending
+      | input: %{pending.input | spec: tool_spec(), prompt: %{question: "why?"}}
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume accepts a policy input with nil spec and prompt" do
+    pending = tool_input(:policy)
 
     assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :accepted}}} =
              AgentCall.resume(%LlmCall.Client{}, pending,

@@ -753,13 +753,15 @@ defmodule AgentCall do
            target: {:tool, _call},
            call: paused,
            spec: spec,
+           prompt: prompt,
            inserted_at: inserted_at
          },
          remaining: [head | _]
        }) do
     with :ok <- check_input_source(source),
          :ok <- check_head(paused, head),
-         :ok <- check_input_spec(spec, paused) do
+         :ok <- check_input_spec(spec, paused),
+         :ok <- check_input_source_consistency(source, spec, prompt) do
       check_input_time(inserted_at)
     end
   end
@@ -771,6 +773,17 @@ defmodule AgentCall do
          "got: #{inspect(target)}"
      )}
   end
+
+  defp check_input_source_consistency(:model, nil, _prompt) do
+    {:error, configuration("Pending.input.spec is required for a model input pause")}
+  end
+
+  defp check_input_source_consistency(:model, _spec, prompt) when not is_nil(prompt) do
+    {:error, configuration("Pending.input.prompt must be nil for a model input pause")}
+  end
+
+  defp check_input_source_consistency(:model, _spec, _prompt), do: :ok
+  defp check_input_source_consistency(:policy, _spec, _prompt), do: :ok
 
   defp check_input_spec(nil, _call), do: :ok
 

@@ -10,7 +10,10 @@ defmodule AgentCall.Input do
   A model-initiated pause carries the `call` and its derived `spec`, so a UI can
   render the question without a second description; the caller's answer becomes
   that call's result. A policy pause carries the caller's `prompt` payload
-  instead: the call and spec on a tool target, neither on a turn target.
+  instead: the call and spec on a tool target, neither on a turn target. A
+  model-source tool input therefore requires a spec and a nil prompt; a
+  policy-source input may omit the spec (an undeclared tool) and carries the
+  prompt payload.
   `inserted_at` records when the pause was built.
 
   A `prompt:` policy returns `:cont` to continue the turn, or `{:ask, payload}`
