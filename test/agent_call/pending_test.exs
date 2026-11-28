@@ -252,7 +252,8 @@ defmodule AgentCall.PendingTest do
       id: "approval_1",
       module: TestTools.Echo,
       tool: "echo",
-      args: %{}
+      args: %{},
+      inserted_at: DateTime.utc_now()
     }
 
     valid = %Pending{

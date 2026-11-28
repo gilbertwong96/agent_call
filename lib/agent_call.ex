@@ -758,9 +758,9 @@ defmodule AgentCall do
          remaining: [head | _]
        }) do
     with :ok <- check_input_source(source),
-         :ok <- check_input_spec(spec),
-         :ok <- check_input_time(inserted_at) do
-      check_head(paused, head)
+         :ok <- check_head(paused, head),
+         :ok <- check_input_spec(spec, paused) do
+      check_input_time(inserted_at)
     end
   end
 
@@ -772,10 +772,24 @@ defmodule AgentCall do
      )}
   end
 
-  defp check_input_spec(nil), do: :ok
-  defp check_input_spec(%LlmCall.ToolSpec{}), do: :ok
+  defp check_input_spec(nil, _call), do: :ok
 
-  defp check_input_spec(spec) do
+  defp check_input_spec(
+         %LlmCall.ToolSpec{name: spec_name},
+         %LlmCall.ToolCall{name: call_name}
+       ) do
+    if spec_name == call_name do
+      :ok
+    else
+      {:error,
+       configuration(
+         "Pending.input.spec must describe the paused call name, got: " <>
+           "#{inspect(spec_name)} for #{inspect(call_name)}"
+       )}
+    end
+  end
+
+  defp check_input_spec(spec, _call) do
     {:error,
      configuration(
        "Pending.input.spec must be a %LlmCall.ToolSpec{} or nil, got: #{inspect(spec)}"

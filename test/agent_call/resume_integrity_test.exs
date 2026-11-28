@@ -23,7 +23,8 @@ defmodule AgentCall.ResumeIntegrityTest do
       id: "approval_1",
       module: AgentCall.TestTools.Echo,
       tool: call.name,
-      args: call.arguments
+      args: call.arguments,
+      inserted_at: DateTime.utc_now()
     }
   end
 
@@ -494,6 +495,59 @@ defmodule AgentCall.ResumeIntegrityTest do
     end
   end
 
+  test "Checkpoint.load rejects invalid Approval.Request id/module/inserted_at" do
+    bad_approvals = [
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | id: :bad},
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | module: "bad"},
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | inserted_at: :bad}
+    ]
+
+    for approval <- bad_approvals do
+      pending = pending(approval: approval)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :pending, payload: pending})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "resume rejects invalid Approval.Request id/module/inserted_at" do
+    bad_approvals = [
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | id: :bad},
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | module: "bad"},
+      %{approval(call("call_1", "echo", %{"text" => "hi"})) | inserted_at: :bad}
+    ]
+
+    for approval <- bad_approvals do
+      pending = pending(approval: approval)
+
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.resume(%LlmCall.Client{}, pending,
+                 approval: :granted,
+                 context: fn _messages, _info -> {:stop, :accepted} end
+               )
+    end
+  end
+
+  test "resume rejects a tool input spec that names another call" do
+    pending = tool_input(:model)
+
+    pending = %{
+      pending
+      | input: %{
+          pending.input
+          | spec: %LlmCall.ToolSpec{name: "other", description: "x", parameters: %{}}
+        }
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
   test "resume rejects a tool input with invalid spec or inserted_at" do
     bad_pending = [
       %{tool_input(:model) | input: %{tool_input(:model).input | spec: :bad}},
@@ -527,7 +581,7 @@ defmodule AgentCall.ResumeIntegrityTest do
       pending
       | input: %{
           pending.input
-          | spec: %LlmCall.ToolSpec{name: "x", description: "x", parameters: %{}}
+          | spec: %LlmCall.ToolSpec{name: "echo", description: "x", parameters: %{}}
         }
     }
 

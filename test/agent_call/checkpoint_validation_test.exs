@@ -12,7 +12,13 @@ defmodule AgentCall.CheckpointValidationTest do
   defp response(fixture), do: {:ok, %{status: 200, headers: [], body: fixture}}
 
   defp approval,
-    do: %Approval.Request{id: "approval_1", module: __MODULE__, tool: "count", args: %{}}
+    do: %Approval.Request{
+      id: "approval_1",
+      module: __MODULE__,
+      tool: "count",
+      args: %{},
+      inserted_at: DateTime.utc_now()
+    }
 
   defp head, do: %LlmCall.ToolCall{id: "call_1", name: "count", arguments: %{}}
 
