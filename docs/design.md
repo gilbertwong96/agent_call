@@ -916,6 +916,7 @@ threads (`strict:`), not `tool_call` run options; run options live in
 
 | Situation | Behaviour |
 | --- | --- |
+| The `run/3` request's exact shape, `messages` or `tools` is malformed | `{:error, %Error{kind: :configuration}}` before `:run_started`; no request. |
 | Context policy returns `{:cont, messages}` with a different list | Send the new list; emit `:context_updated`; the transcript becomes the model-visible context. |
 | Context policy returns `{:stop, reason}` | `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no request is made. `response` is `nil` if no turn ran. |
 | Context policy raises or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |
@@ -932,7 +933,7 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | `cancel_when:` returns `{:cancel, reason}` at `:turn` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; no request and no tool. `response`/`stop_reason` are nil before the first turn and the last turn's after one. |
 | `cancel_when:` returns `{:cancel, reason}` at `:tools` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; the assistant turn is in the transcript and no call runs. The check is before the budget guard, so a cancel wins over an equally due `:budget` stop. |
 | `cancel_when:` raises, throws, exits or returns a bad shape | `{:error, %Error{kind: :configuration}}`; no crash and no request/tool at that boundary. |
-| A tool-target pause resumes with a `Pending` whose `results` slots, `remaining` or `run_id` are malformed | `:configuration` error before any call runs. A nil `run_id` is normalized to a generated id. |
+| A tool-target pause resumes with a `Pending` whose top-level shape, `results` slots, `remaining`, `run_id` or usage values are malformed | `:configuration` error before any call runs. A nil `run_id` is normalized to a generated id. The slots and remaining calls must describe the paused turn in call order. |
 | A parallel tool task exits abnormally | The started span may have no stop; the run records the exit as `{:error, %Error{kind: :tool}}` and does not fabricate a result. |
 | A telemetry handler raises | `:telemetry` catches it; the run's outcome and events are unchanged. |
 | Tool raises or exits | Rescued (or caught on exit), recorded as an `is_error` result naming the exception. A loop that dies on one bad tool is not worth its API. |
@@ -2154,7 +2155,8 @@ The envelope:
 `:erlang.binary_to_term(binary, [:safe])`, checks the envelope version and type,
 and returns the struct. A `Pending`/`Checkpoint` whose payload is not
 serializable/portable (a fun, pid, port or reference) fails `load/1`, as does a
-nested struct with missing or extra fields; the input/prompt
+nested struct with missing or extra fields or a `Usage` field that is not `nil`
+or a non-negative integer; the input/prompt
 payload contract already requires serializable data. There is no JSON or map
 codec: the record contains `LlmCall`/`ToolCall` structs, and a full external codec
 would be a larger surface than the seam needs. A persisted record is guaranteed

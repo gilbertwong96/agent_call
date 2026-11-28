@@ -127,6 +127,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
   `AgentCall.AgentTool` and `AgentCall.Thread`.
 
+### Fixed
+
+- Resume records are checked before a run: a malformed top-level `Pending`,
+  positional results/remaining mismatch, and a `Usage` field that is not `nil`
+  or a non-negative integer are `:configuration` errors. A malformed `run/3`
+  request is rejected the same way instead of crashing in the loop.
+
 ### Notes
 
 - This is the first release; there is no earlier published `Pending` to remain

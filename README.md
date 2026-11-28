@@ -339,9 +339,10 @@ binary = AgentCall.Checkpoint.dump(checkpoint)
 ```
 
 `load/1` validates the record recursively and returns `{:error, :invalid}` for
-a malformed envelope, a malformed nested struct or a non-portable payload (a
-fun, pid, port or reference); `{:error, :unsupported_version}` is for an
-envelope this release does not know. A record is guaranteed to load in the release that wrote
+a malformed envelope, a malformed nested struct, a `Usage` field that is not
+`nil` or a non-negative integer, or a non-portable payload (a fun, pid, port or
+reference); `{:error, :unsupported_version}` is for an envelope this release
+does not know. A record is guaranteed to load in the release that wrote
 it; cross-version resumption is not promised while the package is `0.x`.
 
 The journal is the caller's append-only log, not a library feature. Append the
