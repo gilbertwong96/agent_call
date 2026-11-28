@@ -263,7 +263,7 @@ defmodule AgentCall.Dispatch do
   end
 
   def render(%LlmCall.ToolCall{} = call, {:ok, value}, %Options{} = config) do
-    case formatted(config.format_result, call, value) do
+    case formatted(config.format_result, call, value, config.max_result_bytes) do
       {:ok, content} ->
         {:ok, result(call, renderable(content, config.max_result_bytes), false)}
 
@@ -287,7 +287,7 @@ defmodule AgentCall.Dispatch do
   """
   @spec render_value(term(), Options.t()) :: {:ok, String.t()} | {:error, Error.t()}
   def render_value(value, %Options{} = config) do
-    case format(config.format_result, value, "the input answer") do
+    case format(config.format_result, value, "the input answer", config.max_result_bytes) do
       {:ok, content} ->
         {:ok, renderable(content, config.max_result_bytes)}
 
@@ -309,24 +309,44 @@ defmodule AgentCall.Dispatch do
     result(call, content, true)
   end
 
-  defp formatted(format_result, %LlmCall.ToolCall{name: name}, value) do
-    format(format_result, value, inspect(name))
+  defp formatted(format_result, %LlmCall.ToolCall{name: name}, value, max_result_bytes) do
+    format(format_result, value, inspect(name), max_result_bytes)
   end
 
-  defp format(format_result, value, subject) do
-    case format_result.(value) do
+  # `format_result/2` is given one byte more than the cap so a renderer that
+  # stops at its budget still reports whether the value fit: the extra byte is
+  # what `truncate/2` sees before it cuts and marks. A 1-arity renderer keeps
+  # rendering the whole value, and the result is truncated afterwards as before.
+  defp format(format_result, value, subject, max_result_bytes) do
+    name = "format_result/#{format_arity(format_result)}"
+
+    case call_format(format_result, value, max_result_bytes + 1) do
       content when is_binary(content) ->
         {:ok, content}
 
       other ->
-        {:error, "format_result/1 must return a binary for #{subject}, got: #{inspect(other)}"}
+        {:error, "#{name} must return a binary for #{subject}, got: #{inspect(other)}"}
     end
   rescue
     exception ->
-      {:error, "format_result/1 raised for #{subject}: #{Exception.message(exception)}"}
+      {:error,
+       "format_result/#{format_arity(format_result)} raised for #{subject}: " <>
+         Exception.message(exception)}
   catch
     kind, value ->
-      {:error, "format_result/1 #{kind} for #{subject}: #{inspect(value)}"}
+      {:error,
+       "format_result/#{format_arity(format_result)} #{kind} for #{subject}: #{inspect(value)}"}
+  end
+
+  defp format_arity(format_result) when is_function(format_result, 2), do: 2
+  defp format_arity(_format_result), do: 1
+
+  defp call_format(format_result, value, max_result_bytes) do
+    if format_arity(format_result) == 2 do
+      format_result.(value, max_result_bytes)
+    else
+      format_result.(value)
+    end
   end
 
   defp collect([], _tools, _config, _step, _prompt_context, results, _tool_opts),
@@ -570,16 +590,28 @@ defmodule AgentCall.Dispatch do
   end
 
   # Cutting at a byte offset can split a multi-byte code point; back off until
-  # the prefix is valid UTF-8, which every codec's JSON encoder requires.
+  # the prefix is valid UTF-8, which every codec's JSON encoder requires. Only
+  # the bytes at the cut decide that: the prefix before them was already valid,
+  # and a UTF-8 sequence is at most four bytes, so at most three bytes are
+  # dropped. Validating the whole prefix instead is O(cap) per attempt, which is
+  # measurable once `max_result_bytes:` is in the megabytes.
   defp valid_prefix(content, max_result_bytes) do
-    prefix = binary_part(content, 0, max_result_bytes)
+    binary_part(content, 0, whole_code_points(content, max_result_bytes))
+  end
 
-    if String.valid?(prefix) do
-      prefix
+  defp whole_code_points(_content, length) when length <= 0, do: 0
+
+  # The prefix ends on a whole code point when the byte after it starts one. A
+  # sequence is at most four bytes, so at most three are dropped.
+  defp whole_code_points(content, length) do
+    if continue_byte?(:binary.at(content, length)) do
+      whole_code_points(content, length - 1)
     else
-      valid_prefix(content, max_result_bytes - 1)
+      length
     end
   end
+
+  defp continue_byte?(byte), do: Bitwise.band(byte, 0xC0) == 0x80
 
   defp missing_runner(name) do
     "#{inspect(name)} is declared as a %LlmCall.ToolSpec{} with no runner module; " <>

@@ -12,7 +12,7 @@ defmodule AgentCall.OptionsTest do
       assert options.stream == false
       assert options.tool_opts == []
       assert options.max_result_bytes == 8_192
-      assert is_function(options.format_result, 1)
+      assert is_function(options.format_result, 2)
       assert is_nil(options.on_event)
       assert is_nil(options.context)
       assert is_nil(options.prompt)

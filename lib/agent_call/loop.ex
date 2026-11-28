@@ -63,7 +63,7 @@ defmodule AgentCall.Loop do
       step: 1,
       steps: 0,
       tool_calls: 0,
-      usages: [],
+      usage: nil,
       last_usage: nil,
       last_response: nil
     })
@@ -98,7 +98,7 @@ defmodule AgentCall.Loop do
       step: pending.steps,
       steps: pending.steps,
       tool_calls: pending.tool_calls,
-      usages: [pending.usage],
+      usage: pending.usage,
       last_usage: pending.last_usage,
       last_response: nil
     }
@@ -133,7 +133,7 @@ defmodule AgentCall.Loop do
       step: checkpoint.steps + 1,
       steps: checkpoint.steps,
       tool_calls: checkpoint.tool_calls,
-      usages: [checkpoint.usage],
+      usage: checkpoint.usage,
       last_usage: checkpoint.last_usage,
       last_response: nil
     })
@@ -255,6 +255,10 @@ defmodule AgentCall.Loop do
     }
   end
 
+  # The context is built only when a `prompt:` policy exists: it carries the
+  # whole transcript, and a parallel batch copies it into every worker task.
+  defp tool_prompt_context(%{config: %{prompt: nil}}), do: nil
+
   defp tool_prompt_context(state) do
     %{
       step: state.step,
@@ -288,7 +292,7 @@ defmodule AgentCall.Loop do
 
         state = %{
           state
-          | usages: [response.usage | state.usages],
+          | usage: Usage.add(state.usage, response.usage),
             last_usage: response.usage,
             last_response: response,
             steps: state.steps + 1
@@ -515,7 +519,7 @@ defmodule AgentCall.Loop do
       transcript: state.messages,
       steps: state.steps,
       tool_calls: state.tool_calls,
-      usage: Usage.sum(state.usages),
+      usage: state.usage,
       last_usage: state.last_usage
     }
 
@@ -612,7 +616,7 @@ defmodule AgentCall.Loop do
         run_id: state.config.run_id,
         steps: state.steps,
         tool_calls: state.tool_calls + produced_count,
-        usage: Usage.sum(state.usages),
+        usage: state.usage,
         last_usage: state.last_usage
     }
   end
@@ -632,7 +636,7 @@ defmodule AgentCall.Loop do
       run_id: state.config.run_id,
       response: response,
       transcript: transcript,
-      usage: Usage.sum(state.usages),
+      usage: state.usage,
       steps: state.steps,
       tool_calls: state.tool_calls,
       stop_reason: stop_reason(response),

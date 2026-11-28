@@ -228,12 +228,66 @@ defmodule AgentCall do
   A binary is rendered verbatim; everything else is inspected without printable
   or collection limits, because a truncated map is a different bug than a large
   one.
+
+  `max_bytes` bounds the rendering instead of building a string that would be
+  immediately truncated. A collection is rendered with at most `max_bytes`
+  entries, and a rendering that elided any is necessarily over the budget —
+  every entry renders to at least one byte — so a value that fits is never
+  elided. The bound is approximate in the other direction: `inspect/2` counts
+  entries, not bytes, so one large entry can overrun it, and the returned text
+  is cut to `max_bytes` on a code-point boundary.
+
+  `:infinity` keeps the unbounded rendering.
+  """
+  @spec default_format(term(), non_neg_integer() | :infinity) :: String.t()
+  def default_format(value, :infinity) when is_binary(value), do: value
+  def default_format(value, :infinity), do: uninspect(value)
+
+  def default_format(value, max_bytes) when is_binary(value) do
+    binary_prefix(value, max_bytes)
+  end
+
+  def default_format(value, max_bytes) when is_integer(max_bytes) and max_bytes > 0 do
+    # `limit` counts *entries*, not bytes, so a container of large entries can
+    # still overrun the budget in one element; the rendered text is cut to it
+    # here. The entry limit is the budget itself and no smaller: every entry
+    # renders to at least one byte, so a rendering that elided anything is
+    # necessarily over budget. A smaller limit would elide a value that fits.
+    value
+    |> uninspect(limit: max_bytes, printable_limit: max_bytes)
+    |> binary_prefix(max_bytes)
+  end
+
+  @doc """
+  Renders a tool's return value without a byte budget.
+
+  Equivalent to `default_format(value, :infinity)`.
   """
   @spec default_format(term()) :: String.t()
-  def default_format(value) when is_binary(value), do: value
+  def default_format(value), do: default_format(value, :infinity)
 
-  def default_format(value) do
-    inspect(value, printable_limit: :infinity, limit: :infinity)
+  defp uninspect(value, opts \\ [])
+
+  defp uninspect(value, opts) do
+    inspect(value, [printable_limit: :infinity, limit: :infinity] ++ opts)
+  end
+
+  defp binary_prefix(value, max_bytes) when byte_size(value) <= max_bytes, do: value
+
+  defp binary_prefix(value, max_bytes) do
+    value
+    |> binary_part(0, max_bytes)
+    |> utf8_prefix()
+  end
+
+  # An inspected binding is ASCII but a string in the value is not, so a cut can
+  # land inside a code point; back off to the last whole one.
+  defp utf8_prefix(prefix) do
+    if String.valid?(prefix) do
+      prefix
+    else
+      utf8_prefix(binary_part(prefix, 0, byte_size(prefix) - 1))
+    end
   end
 
   # Validation has already run, so this is the first event of every accepted

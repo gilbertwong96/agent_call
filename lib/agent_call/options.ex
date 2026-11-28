@@ -42,7 +42,7 @@ defmodule AgentCall.Options do
             stream: false,
             tool_opts: [],
             max_result_bytes: 8_192,
-            format_result: &AgentCall.default_format/1,
+            format_result: &AgentCall.default_format/2,
             on_event: nil,
             context: nil,
             prompt: nil,
@@ -62,7 +62,7 @@ defmodule AgentCall.Options do
           stream: boolean(),
           tool_opts: keyword(),
           max_result_bytes: non_neg_integer(),
-          format_result: (term() -> String.t()),
+          format_result: (term() -> String.t()) | (term(), non_neg_integer() -> String.t()),
           on_event: (AgentCall.Event.t() -> any()) | nil,
           context:
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
@@ -195,9 +195,11 @@ defmodule AgentCall.Options do
   end
 
   defp validate_value(:format_result, value) when is_function(value, 1), do: :ok
+  defp validate_value(:format_result, value) when is_function(value, 2), do: :ok
 
   defp validate_value(:format_result, value) do
-    {:error, configuration("format_result: must be a 1-arity function, got: #{inspect(value)}")}
+    {:error,
+     configuration("format_result: must be a 1- or 2-arity function, got: #{inspect(value)}")}
   end
 
   defp validate_value(:on_event, value) when is_nil(value) or is_function(value, 1), do: :ok

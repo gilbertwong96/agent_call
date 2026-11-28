@@ -482,6 +482,96 @@ defmodule AgentCall.DispatchTest do
     assert [_request] = TestHTTPServer.requests()
   end
 
+  describe "render/3 formatting budget" do
+    test "a 2-arity format_result receives the byte budget instead of the raw value" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      parent = self()
+
+      config =
+        options(
+          max_result_bytes: 64,
+          format_result: fn value, max ->
+            send(parent, {:budget, max})
+            inspect(value, limit: max)
+          end
+        )
+
+      big = Map.new(1..100_000, &{&1, &1})
+
+      assert {:ok, result} = Dispatch.render(call, {:ok, big}, config)
+      # The cap is 64; the renderer gets one more byte so a render that stopped
+      # at its budget is still recognisable as over-length and gets the marker.
+      assert_received {:budget, 65}
+      assert byte_size(result.content) <= 64 + byte_size("\n[truncated]")
+      assert result.content =~ "[truncated]"
+    end
+
+    test "the default formatter bounds its own collection walk" do
+      big = Map.new(1..100_000, &{&1, &1})
+      unbounded = AgentCall.default_format(big)
+      bounded = AgentCall.default_format(big, 8_192)
+
+      # `limit: :infinity` renders every pair; the cap stops the walk, so the
+      # result is delivered without building megabytes the caller never sees.
+      assert byte_size(bounded) < 64 * 1024
+      assert byte_size(unbounded) > 1_000_000
+    end
+
+    test "a bounded render of a huge value returns the cap, not the whole value" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options([])
+
+      assert {:ok, result} =
+               Dispatch.render(call, {:ok, Map.new(1..100_000, &{&1, &1})}, config)
+
+      assert byte_size(result.content) <= 8_192 + byte_size("\n[truncated]")
+      assert result.content =~ "[truncated]"
+    end
+
+    test "a large binary is still reported exactly up to the cap, then marked" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options(max_result_bytes: 32)
+
+      assert {:ok, exact} = Dispatch.render(call, {:ok, String.duplicate("a", 32)}, config)
+      assert exact.content == String.duplicate("a", 32)
+
+      assert {:ok, cut} = Dispatch.render(call, {:ok, String.duplicate("a", 33)}, config)
+      assert cut.content == String.duplicate("a", 32) <> "\n[truncated]"
+    end
+
+    test "a truncated result is cut on a code-point boundary" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options(max_result_bytes: 64)
+
+      # A 4-byte code point straddling the cap: the result must be valid UTF-8,
+      # so the prefix stops at the last whole code point, exactly as if the
+      # whole prefix had been validated.
+      value = String.duplicate("a", 61) <> String.duplicate("\u{1F600}", 8)
+
+      assert {:ok, result} = Dispatch.render(call, {:ok, value}, config)
+      assert result.content == String.duplicate("a", 61) <> "\n[truncated]"
+      assert String.valid?(result.content)
+    end
+
+    test "capping a large max_result_bytes validates only the bytes at the cut" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      cap = 4 * 1024 * 1024
+      huge = String.duplicate("\u{1F600}", 2_000_000)
+      config = options(max_result_bytes: cap, format_result: fn _value -> huge end)
+
+      {microseconds, {:ok, result}} =
+        :timer.tc(fn -> Dispatch.render(call, {:ok, :value}, config) end)
+
+      assert String.valid?(result.content)
+      assert byte_size(result.content) <= cap + byte_size("\n[truncated]")
+
+      # Only the code point at the cut decides whether the prefix is valid, so a
+      # 4 MiB cap costs the same as a small one. Validating the whole prefix
+      # instead takes milliseconds on its own.
+      assert microseconds < 2_000
+    end
+  end
+
   defp tool_map(entries) do
     {:ok, tools} = Dispatch.map(entries)
     tools

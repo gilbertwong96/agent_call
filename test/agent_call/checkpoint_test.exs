@@ -55,6 +55,49 @@ defmodule AgentCall.CheckpointTest do
     end
   end
 
+  describe "compression" do
+    test "a text-only record is written compressed" do
+      binary = Checkpoint.dump(checkpoint())
+      plain = :erlang.term_to_binary(envelope_for(:checkpoint, checkpoint()))
+
+      assert byte_size(binary) < div(byte_size(plain), 2)
+      assert {:ok, %Checkpoint{} = loaded} = Checkpoint.load(binary)
+      assert loaded == checkpoint()
+    end
+
+    test "a record carrying a base64 media source is written without compression" do
+      checkpoint = checkpoint_with_image()
+      binary = Checkpoint.dump(checkpoint)
+      plain = :erlang.term_to_binary(envelope_for(:checkpoint, checkpoint))
+
+      # Compressing an already-transparent base64 payload spends seconds to save
+      # a fraction; the record is written as-is instead.
+      assert byte_size(binary) == byte_size(plain)
+      assert {:ok, %Checkpoint{} = loaded} = Checkpoint.load(binary)
+      assert loaded == checkpoint
+    end
+
+    test "dump/2 takes an explicit compression level" do
+      checkpoint = checkpoint()
+
+      plain = Checkpoint.dump(checkpoint, compress: false)
+      best = Checkpoint.dump(checkpoint, compress: 9)
+
+      assert byte_size(plain) > byte_size(best)
+      assert {:ok, ^checkpoint} = Checkpoint.load(plain)
+      assert {:ok, ^checkpoint} = Checkpoint.load(best)
+    end
+
+    test "both encodings load as the same record" do
+      for record <- [checkpoint(), approval_pending(), input_pending()] do
+        for opts <- [[], [compress: false], [compress: 1]] do
+          assert {:ok, loaded} = Checkpoint.load(Checkpoint.dump(record, opts))
+          assert loaded == record
+        end
+      end
+    end
+  end
+
   test "an envelope version the release does not know is unsupported" do
     assert Checkpoint.load(envelope(version: 99, type: :pending, payload: approval_pending())) ==
              {:error, :unsupported_version}
@@ -227,11 +270,35 @@ defmodule AgentCall.CheckpointTest do
     }
   end
 
+  defp checkpoint_with_image do
+    image = %Content.Image{source: {:base64, Base.encode64(:binary.copy(<<7>>, 1_000))}}
+    messages = [%Message{role: :user, content: [%Content.Text{text: "look"}, image]}]
+
+    %Checkpoint{
+      version: 1,
+      run_id: "run_image",
+      request: request(messages: messages),
+      transcript: messages,
+      steps: 1,
+      tool_calls: 0
+    }
+  end
+
+  defp envelope_for(type, payload) do
+    payload =
+      if type == :checkpoint, do: %{payload | version: Checkpoint.version()}, else: payload
+
+    %{version: Checkpoint.version(), type: type, payload: payload}
+  end
+
   defp request(opts \\ []) do
     %Request{
       model: "test",
       system: "be concise",
-      messages: [%Message{role: :user, content: [%Content.Text{text: "ping"}]}],
+      messages:
+        Keyword.get(opts, :messages, [
+          %Message{role: :user, content: [%Content.Text{text: "ping"}]}
+        ]),
       tools: [AgentCall.TestTools.Echo],
       params: Keyword.get(opts, :params, %{})
     }

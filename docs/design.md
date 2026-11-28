@@ -383,7 +383,7 @@ tools the model may call are the tools this loop can run. There is no second
 | `stream:` | `false` | Run each turn over `LlmCall.stream/3` and assemble internally. |
 | `tool_opts:` | `[]` | Passed to `ToolCall.run/4`: `timeout:`, `audit:`, `task_supervisor:`, `validate_result:`, `context:`, `approval:`. |
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
-| `format_result:` | `&__MODULE__.default_format/1` | `(term() -> String.t())` for a tool's return value. |
+| `format_result:` | `&__MODULE__.default_format/2` | `(term() -> String.t())` or `(term(), non_neg_integer() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
 | `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; see §9.7. |
 | `prompt:` | `nil` | `(AgentCall.Input.info() -> :cont \| {:ask, term()})`, caller/policy prompts at the turn or tool boundary; see §22. |
@@ -392,7 +392,7 @@ tools the model may call are the tools this loop can run. There is no second
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
 reject it as a `:validation` error attributed to the provider, which reads as the
 wrong thing. `max_steps:` and `max_concurrency:` must be positive integers,
-`max_result_bytes:` a non-negative one, `format_result:` a 1-arity function,
+`max_result_bytes:` a non-negative one, `format_result:` a 1- or 2-arity function,
 `on_event:` a 1-arity function or `nil`, `cancel_when:` a 1-arity function or
 `nil`, `run_id:` a non-empty string or `nil`, and `stream:` a boolean; anything
 else is a `:configuration` error. `context:` must be a 2-arity function or
@@ -408,8 +408,23 @@ auto-approve every call and never see a `Pending`. `resume/3` overrides
 
 `format_result:` must return a binary. A renderer that returns anything else is a
 broken dispatcher, so it is a `:tool` error rather than a silently inspected
-value. `default_format/1` renders a binary verbatim and inspects everything else
+value. A renderer that raises, throws or exits is the same error: it cannot kill
+the run after the tool's side effect.
+
+`default_format/1` renders a binary verbatim and inspects everything else
 without printable limits — a truncated map is a different bug than a large one.
+
+A 2-arity renderer additionally receives a byte budget: `max_result_bytes:` plus
+one, so a renderer that stops at its budget still produces one byte past the cap
+and the result keeps its truncation marker. The entry limit `inspect/2` takes
+counts collection *entries*, so the bound is exact only in the direction that
+matters — every entry renders to at least one byte, so a rendering that elided
+anything is necessarily over budget and a value that fits is never elided. One
+large entry can still overrun it, and the result is then cut and marked as
+usual. `default_format/2` is that bounded renderer, and it is the default.
+
+The 1-arity form remains for a renderer that owns its own budget; it renders the
+whole value and the result is truncated afterwards.
 
 ### 9.2 `Result`
 
@@ -1331,9 +1346,10 @@ The rest is the builder's:
 - Internal module names and boundaries: loop, dispatch, renderer, accumulator.
 - The exact wording of truncation, missing-runner, invalid-argument and
   hallucinated-name content.
-- `default_format/1` beyond its two pinned rules: binaries verbatim (empty and
-  whitespace-only handled per §12), everything else inspected without printable
-  limits.
+- `default_format/1` and `default_format/2` beyond their pinned rules: binaries
+  verbatim (empty and whitespace-only handled per §12), everything else inspected
+  without printable limits, and `default_format/2` bounding its collection walk
+  by the byte budget.
 - Test strategy details beyond the required cases: the fixture server shape, the
   stub tool modules (ok, error, raise, pending, invalid arguments, empty,
   oversized), and fixture layout.
@@ -2145,13 +2161,15 @@ The envelope:
 
 ```elixir
 @spec dump(AgentCall.Pending.t() | AgentCall.Checkpoint.t()) :: binary()
+@spec dump(AgentCall.Pending.t() | AgentCall.Checkpoint.t(), keyword()) :: binary()
 @spec load(binary()) ::
         {:ok, AgentCall.Pending.t() | AgentCall.Checkpoint.t()}
         | {:error, :invalid | :unsupported_version}
 ```
 
 `dump/1` wraps `%{version: 1, type: :pending | :checkpoint, payload: term}` with
-`:erlang.term_to_binary/2` (compressed); `load/1` uses
+`:erlang.term_to_binary/2`; `dump/2` takes `compress:` to choose the encoding.
+`load/1` uses
 `:erlang.binary_to_term(binary, [:safe])`, checks the envelope version and type,
 and returns the struct. A `Pending`/`Checkpoint` whose payload is not
 serializable/portable (a fun, pid, port or reference) fails `load/1`, as does a
@@ -2171,6 +2189,16 @@ codec: the record contains `LlmCall`/`ToolCall` structs, and a full external cod
 would be a larger surface than the seam needs. A persisted record is guaranteed
 to load and resume within the release that wrote it; cross-version resumption is
 not promised while `0.x`.
+
+Compression is chosen per record, because the two kinds of payload have opposite
+economics. A text transcript deflates by two orders of magnitude for well under
+a millisecond, so it is compressed. A transcript carrying a media source
+(`Content.Image`, `Content.File`, `Content.Video`) is base64 over bytes the
+provider already compressed: deflating a 2.6 MB record costs ~66 ms and saves
+~23%, and a run that checkpoints every turn pays that on every turn. Such a
+record is written uncompressed, in ~0.2 ms. `dump/2`'s `compress:` overrides the
+choice: `:auto` (the default), `false`, `true`, or a zlib level `1..9`. The
+choice is not recorded in the envelope, so `load/1` reads either encoding.
 
 ### 25.4 Checkpoint event
 

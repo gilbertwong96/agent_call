@@ -28,7 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `AgentCall.Checkpoint` and the versioned envelope: the state after a completed
   tool turn (`version`, `run_id`, `request`, `transcript`, `steps`, `tool_calls`,
   `usage`, `last_usage`). `Checkpoint.dump/1` wraps a `Checkpoint` or a `Pending`
-  in a compressed versioned binary; `load/1` uses a `:safe` decode and checks the
+  in a versioned binary; `load/1` uses a `:safe` decode and checks the
   envelope version, type and portable payload. Another version is
   `{:error, :unsupported_version}` and anything else malformed is
   `{:error, :invalid}`. Cross-version resume is not promised while the package
@@ -109,6 +109,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   thinking instead of at their provider position.
 - `tool_opts:`, `max_result_bytes:` and `format_result:` for dispatch and result
   rendering, plus `codec:` and `headers:` forwarded to `llm_call`.
+  `format_result:` accepts a two-arity renderer that also receives the byte
+  budget, and `AgentCall.default_format/2` is the default: it bounds its own
+  collection walk instead of rendering a value that would be truncated.
+- `Checkpoint.dump/2` with `compress:`, and a per-record compression default:
+  a text transcript is written compressed, a transcript carrying an image, file
+  or video source is written uncompressed, because deflating base64 media costs
+  proportional time for a fraction of the bytes.
 - `AgentCall.AgentTool.run/4`: runs a complete inner agent from an ordinary
   `ToolCall` module and returns its final text as the outer tool result. `input`
   is a string or a message list; the helper copies the request and never mutates

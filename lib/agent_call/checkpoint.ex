@@ -12,7 +12,7 @@ defmodule AgentCall.Checkpoint do
 
   `dump/1` writes a `%AgentCall.Pending{}` or a `%AgentCall.Checkpoint{}` as a
   versioned binary envelope, `%{version: 1, type: :pending | :checkpoint,
-  payload: struct}`, encoded with `:erlang.term_to_binary/2` and compressed.
+  payload: struct}`, encoded with `:erlang.term_to_binary/2`.
   `load/1` decodes it with `[:safe]` and checks the envelope version and type
   before returning the struct. Another envelope version is
   `{:error, :unsupported_version}`. `{:error, :invalid}` covers a term that is
@@ -22,6 +22,16 @@ defmodule AgentCall.Checkpoint do
   reference. `load/1` validates the record recursively, including every nested
   struct; `resume_checkpoint/3` and `resume/3` repeat the check for hand-built
   records before a run starts.
+
+  Compression is decided per record. A transcript that carries a media source
+  (`Content.Image`, `Content.File`, `Content.Video`) is already-transparent
+  base64, and deflating it costs time proportional to the payload while saving
+  under a quarter of the bytes; such a record is written uncompressed, quickly.
+  A text-only record deflates well and is written compressed, which is what a
+  long transcript needs. `dump/2` takes `compress:` to force either choice or
+  name a zlib level (0-9); `compress: 0` writes uncompressed, and any other
+  level compresses at that level. Both encodings load through `load/1` because
+  the envelope does not record the choice.
 
   `[:safe]` refuses a binary that would create new atoms or external fun
   references. It still decodes a fun or a process identifier whose atoms already
@@ -88,13 +98,51 @@ defmodule AgentCall.Checkpoint do
   value raises `ArgumentError`; it would otherwise write a binary `load/1`
   rejects. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
   adapter decides which identifier it needs.
+
+  See `dump/2` for the compressed and uncompressed choices.
   """
   @spec dump(Pending.t() | t()) :: binary()
-  def dump(record) do
+  def dump(record), do: dump(record, [])
+
+  @doc """
+  Encodes a record like `dump/1`, with an explicit compression decision.
+
+  `compress:` is `:auto` (the default, see the module doc), `false` for
+  uncompressed, `true` for the default zlib level, or a zlib level `1..9`. Any
+  other value raises `ArgumentError`, as does an unknown option. A record that
+  fails validation raises before the compression level matters.
+
+  The level is not stored in the envelope: `load/1` reads both encodings.
+  """
+  @spec dump(Pending.t() | t(), keyword()) :: binary()
+  def dump(record, opts) when is_list(opts) do
+    compress = compression(opts)
+
     case validate(record) do
-      :ok -> encode(record)
+      :ok -> encode(record, compress)
       {:error, reason} -> raise ArgumentError, "invalid checkpoint record: #{inspect(reason)}"
     end
+  end
+
+  @compress_options [:compress]
+  @zlib_levels 1..9
+
+  defp compression(opts) do
+    case Keyword.keys(opts) -- @compress_options do
+      [] -> compression_level(Keyword.get(opts, :compress, :auto))
+      [key | _] -> raise ArgumentError, "unknown dump option: #{inspect(key)}"
+    end
+  end
+
+  defp compression_level(:auto), do: :auto
+  defp compression_level(false), do: :none
+  defp compression_level(true), do: :default
+  defp compression_level(level) when level in @zlib_levels, do: level
+
+  defp compression_level(other) do
+    raise ArgumentError,
+          "compress: must be :auto, false (uncompressed), true or a zlib level 1-9, " <>
+            "got: #{inspect(other)}"
   end
 
   @doc """
@@ -489,15 +537,47 @@ defmodule AgentCall.Checkpoint do
 
   defp shape_list(_improper, _portable?), do: {:error, :improper_list}
 
-  defp encode(%Pending{} = pending), do: encode_envelope(:pending, pending)
+  defp encode(%Pending{} = pending, compress), do: encode_envelope(:pending, pending, compress)
 
-  defp encode(%__MODULE__{} = checkpoint),
-    do: encode_envelope(:checkpoint, %{checkpoint | version: @version})
+  defp encode(%__MODULE__{} = checkpoint, compress),
+    do: encode_envelope(:checkpoint, %{checkpoint | version: @version}, compress)
 
-  defp encode_envelope(type, payload) do
+  defp encode_envelope(type, payload, compress) do
     envelope = %{version: @version, type: type, payload: payload}
-    :erlang.term_to_binary(envelope, [:compressed])
+    :erlang.term_to_binary(envelope, term_options(compress, payload))
   end
+
+  # A media source is base64 over already-compressed bytes: deflating it spends
+  # time proportional to the payload for a small saving, so it is written as-is.
+  # Everything else is text and deflates; the default term encoding is zlib's
+  # level 6.
+  defp term_options(:auto, payload) do
+    if media_source?(payload), do: [], else: [:compressed]
+  end
+
+  defp term_options(:none, _payload), do: []
+  defp term_options(:default, _payload), do: [:compressed]
+  defp term_options(level, _payload), do: [{:compressed, level}]
+
+  defp media_source?(%LlmCall.Content.Image{}), do: true
+  defp media_source?(%LlmCall.Content.File{}), do: true
+  defp media_source?(%LlmCall.Content.Video{}), do: true
+  defp media_source?(%LlmCall.Message{content: content}), do: media_source?(content)
+
+  defp media_source?(%LlmCall.Request{} = request),
+    do: media_source?(request.messages) or media_source?(request.system)
+
+  defp media_source?(%Pending{input: input, request: request, transcript: transcript}),
+    do: media_source?(input) or media_source?(request) or media_source?(transcript)
+
+  defp media_source?(%__MODULE__{request: request, transcript: transcript}),
+    do: media_source?(request) or media_source?(transcript)
+
+  defp media_source?(list) when is_list(list), do: Enum.any?(list, &media_source?/1)
+
+  # A caller payload on a policy pause is opaque: a record that carries one is
+  # treated as text, since nothing here can know what it holds.
+  defp media_source?(_other), do: false
 
   defp envelope_version(%{version: @version}), do: :ok
 

@@ -359,6 +359,24 @@ Three options extend the same loop without a new outcome:
   `Result`, `Pending` and every `Event`, and is the `run_id` in telemetry
   metadata. `resume/3` keeps the `Pending`'s id; it does not take `run_id:`.
 
+- `format_result:` renders a tool's return value as the text the model sees,
+  capped by `max_result_bytes:` (default 8 KiB). The default is
+  `AgentCall.default_format/2`, a two-arity renderer that also receives the
+  byte budget and bounds its own walk instead of building a string that would be
+  truncated. A one-arity renderer is still accepted and renders the whole value;
+  the result is truncated afterwards either way. Both forms must return a
+  binary: a renderer that returns something else, raises, throws or exits after
+  the tool ran is a `:tool` error rather than a silent `inspect/1`.
+
+  ```elixir
+  AgentCall.run(client, request, max_result_bytes: 4_096)
+
+  # A renderer that knows the budget: emit JSON up to the cap, not 40 MB of it.
+  AgentCall.run(client, request,
+    format_result: fn value, max_bytes -> MyApp.JSON.render(value, max_bytes) end
+  )
+  ```
+
 Telemetry is additive and needs no handler. The library emits
 `[:agent_call, :run | :turn | :tool | :stream, :start | :stop | :exception]`
 spans with `run_id`, step and shape metadata; a tool stop adds `outcome: :ok |
@@ -397,6 +415,12 @@ versioned binary envelope; `load/1` checks the version, type and payload:
 binary = AgentCall.Checkpoint.dump(checkpoint)
 {:ok, ^checkpoint} = AgentCall.Checkpoint.load(binary)
 ```
+
+`dump/1` compresses a text transcript and writes a transcript carrying an image,
+file or video source uncompressed: base64 media is already transparent to
+deflate, where compressing it costs hundreds of milliseconds per checkpoint to
+save a fraction. `dump/2` takes `compress:` (`:auto`, `false`, `true` or a zlib
+level `1..9`) to decide for a specific record.
 
 `load/1` validates the record recursively and returns `{:error, :invalid}` for
 a malformed envelope, a malformed nested struct, a `Usage` field that is not
