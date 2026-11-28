@@ -152,7 +152,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tool result; it drops to a clean user turn or keeps the whole transcript. A
   runtime regression test covers the policy. The example thread and Research
   flows also accept an injected client; runtime tests exercise both against a
-  fixture provider.
+  fixture provider. The same tests cover `resume_thread/3` caller decisions and
+  `Research.research/2` inner `:error` / `:exhausted` mapping.
 
 ### Notes
 
