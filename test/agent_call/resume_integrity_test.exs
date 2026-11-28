@@ -495,6 +495,57 @@ defmodule AgentCall.ResumeIntegrityTest do
     end
   end
 
+  test "Checkpoint.load rejects Approval.Request with nil tool/args" do
+    call = call("call_1", nil, nil)
+
+    approval = %Approval.Request{
+      id: "approval_1",
+      module: AgentCall.TestTools.Echo,
+      tool: nil,
+      args: nil,
+      inserted_at: DateTime.utc_now()
+    }
+
+    pending =
+      pending(
+        approval: approval,
+        transcript: [assistant([call])],
+        results: [nil],
+        remaining: [call]
+      )
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :pending, payload: pending})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
+  test "resume rejects Approval.Request with nil tool/args" do
+    call = call("call_1", nil, nil)
+
+    approval = %Approval.Request{
+      id: "approval_1",
+      module: AgentCall.TestTools.Echo,
+      tool: nil,
+      args: nil,
+      inserted_at: DateTime.utc_now()
+    }
+
+    pending =
+      pending(
+        approval: approval,
+        transcript: [assistant([call])],
+        results: [nil],
+        remaining: [call]
+      )
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               approval: :granted,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
   test "Checkpoint.load rejects invalid Approval.Request id/module/inserted_at" do
     bad_approvals = [
       %{approval(call("call_1", "echo", %{"text" => "hi"})) | id: :bad},

@@ -164,7 +164,8 @@ defmodule AgentCall.Checkpoint do
 
   defp shape(%ToolCall.Approval.Request{} = approval, portable?) do
     if same_keys?(approval, ToolCall.Approval.Request.__struct__()) and is_binary(approval.id) and
-         is_atom(approval.module) and is_struct(approval.inserted_at, DateTime) and
+         is_atom(approval.module) and is_binary(approval.tool) and is_map(approval.args) and
+         is_struct(approval.inserted_at, DateTime) and
          shape_values(Map.from_struct(approval), portable?) == :ok do
       :ok
     else
