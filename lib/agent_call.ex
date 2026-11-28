@@ -699,8 +699,9 @@ defmodule AgentCall do
   # dispatch, no result of this turn, and nothing to name: a non-empty tail or
   # result, a model source, or a call/spec would be silently dropped or
   # misreported by the resume.
-  defp check_turn_input(%Pending{} = pending) do
-    with :ok <- check_turn_remaining(pending),
+  defp check_turn_input(%Pending{input: input} = pending) do
+    with :ok <- check_input_time(input.inserted_at),
+         :ok <- check_turn_remaining(pending),
          :ok <- check_turn_results(pending),
          :ok <- check_turn_source(pending) do
       check_turn_call(pending)
@@ -747,10 +748,18 @@ defmodule AgentCall do
   end
 
   defp check_input(%Pending{
-         input: %Input{source: source, target: {:tool, _call}, call: paused},
+         input: %Input{
+           source: source,
+           target: {:tool, _call},
+           call: paused,
+           spec: spec,
+           inserted_at: inserted_at
+         },
          remaining: [head | _]
        }) do
-    with :ok <- check_input_source(source) do
+    with :ok <- check_input_source(source),
+         :ok <- check_input_spec(spec),
+         :ok <- check_input_time(inserted_at) do
       check_head(paused, head)
     end
   end
@@ -760,6 +769,25 @@ defmodule AgentCall do
      configuration(
        "Pending.input.target must be {:tool, %LlmCall.ToolCall{}} or :turn, " <>
          "got: #{inspect(target)}"
+     )}
+  end
+
+  defp check_input_spec(nil), do: :ok
+  defp check_input_spec(%LlmCall.ToolSpec{}), do: :ok
+
+  defp check_input_spec(spec) do
+    {:error,
+     configuration(
+       "Pending.input.spec must be a %LlmCall.ToolSpec{} or nil, got: #{inspect(spec)}"
+     )}
+  end
+
+  defp check_input_time(%DateTime{}), do: :ok
+
+  defp check_input_time(inserted_at) do
+    {:error,
+     configuration(
+       "Pending.input.inserted_at must be a %DateTime{}, got: #{inspect(inserted_at)}"
      )}
   end
 

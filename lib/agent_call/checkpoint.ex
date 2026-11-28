@@ -110,8 +110,9 @@ defmodule AgentCall.Checkpoint do
   `Message` must have a `:user`/`:assistant` role and content parts, and content
   fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
   a `ToolCall`'s nullable fields must have their declared types.
-  `Request.system/tool_choice/output/modalities/reasoning/params/stream` and all
-  `ToolSpec` fields are checked as well. A fun, pid, port or reference is
+  `Request.model/provider_options/system/tool_choice/output/modalities/reasoning/
+  params/stream` and all `ToolSpec` fields are checked as well. A tool-target
+  `Input` also checks `source`, `spec` and `inserted_at`. A fun, pid, port or reference is
   rejected. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
   adapter decides which identifier it needs.
   `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
@@ -347,11 +348,18 @@ defmodule AgentCall.Checkpoint do
   defp valid_index?(value), do: is_integer(value) and value >= 0
 
   defp valid_request_fields?(request) do
-    valid_system?(request.system) and valid_tool_choice?(request.tool_choice) and
+    valid_model?(request.model) and valid_provider_options?(request.provider_options) and
+      valid_system?(request.system) and valid_tool_choice?(request.tool_choice) and
       valid_output?(request.output) and valid_modalities?(request.modalities) and
       valid_reasoning?(request.reasoning) and valid_params?(request.params) and
       valid_stream?(request.stream)
   end
+
+  defp valid_model?(model) when is_binary(model), do: true
+  defp valid_model?(_model), do: false
+
+  defp valid_provider_options?(options) when is_map(options), do: true
+  defp valid_provider_options?(_options), do: false
 
   defp valid_system?(nil), do: true
   defp valid_system?(system) when is_binary(system), do: true

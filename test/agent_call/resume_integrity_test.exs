@@ -460,6 +460,84 @@ defmodule AgentCall.ResumeIntegrityTest do
              )
   end
 
+  test "Checkpoint.load rejects invalid Request.model and Request.provider_options" do
+    base = request()
+
+    bad_requests = [
+      %{base | model: :bad},
+      %{base | provider_options: :bad}
+    ]
+
+    for request <- bad_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "run rejects invalid Request.model and Request.provider_options" do
+    base = request()
+
+    bad_requests = [
+      %{base | model: :bad},
+      %{base | provider_options: :bad}
+    ]
+
+    for request <- bad_requests do
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.run(%LlmCall.Client{}, request,
+                 context: fn _messages, _info -> {:stop, :accepted} end
+               )
+    end
+  end
+
+  test "resume rejects a tool input with invalid spec or inserted_at" do
+    bad_pending = [
+      %{tool_input(:model) | input: %{tool_input(:model).input | spec: :bad}},
+      %{tool_input(:model) | input: %{tool_input(:model).input | inserted_at: :bad}}
+    ]
+
+    for pending <- bad_pending do
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.resume(%LlmCall.Client{}, pending,
+                 input: {:answer, "x"},
+                 context: fn _messages, _info -> {:stop, :accepted} end
+               )
+    end
+  end
+
+  test "resume rejects a turn input with invalid inserted_at" do
+    pending = turn_input([])
+    pending = %{pending | input: %{pending.input | inserted_at: :bad}}
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume accepts a tool input with a valid spec and inserted_at" do
+    pending = tool_input(:model)
+
+    pending = %{
+      pending
+      | input: %{
+          pending.input
+          | spec: %LlmCall.ToolSpec{name: "x", description: "x", parameters: %{}}
+        }
+    }
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :accepted}}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
   test "Checkpoint.load rejects Request.stream with a non-boolean value" do
     request = %{request() | stream: :bad}
     checkpoint = checkpoint(request: request)
