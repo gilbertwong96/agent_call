@@ -150,13 +150,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The thread example's context policy no longer keeps a tail that starts with a
   tool result; it drops to a clean user turn or keeps the whole transcript. A
-  runtime regression test covers the policy. The example thread and Research
-  flows also accept an injected client; runtime tests exercise both against a
-  fixture provider. The same tests cover `resume_thread/3` caller decisions,
-  its checkpoint branch, dead-store load errors, a thread with two approval
-  pauses, the configurable `thread/3` approval limit, bounded example stores,
-  `Journal.latest_checkpoint/2` filtering, and `Research.research/2` inner
-  `:error` / `:exhausted` mapping.
+  runtime regression test covers the policy. The example thread, journal and
+  Research flows also accept an injected client; runtime tests exercise them
+  against a fixture provider. The example stores cap their history, expose
+  `fail_next/2` and `fail_next/1`, and `Journal.latest_checkpoint/2` filters by
+  `run_id`. The same tests cover `resume_thread/3` caller decisions, its
+  checkpoint branch, dead-store and invalid-store errors, a thread with two
+  approval pauses, the configurable `thread/3` approval limit, a rejected event
+  append and a failed terminal append in both stores, and
+  `Research.research/3` inner `:error` / `:exhausted` / input-cancel mapping.
 
 ### Notes
 

@@ -628,10 +628,13 @@ The compiled example has a caller-owned `Agent` store implementing the
 behaviour. Its `thread/2` starts and stops the store it uses and grants
 approval pauses up to its attempt limit; `thread/3` exposes that limit. Its
 `resume_thread/3` takes a store the caller keeps, the decision to forward to
-`resume/3` and an optional client.
-`Research.research/2` likewise accepts an optional client. The optional clients
-are what the runtime tests inject; production calls use OpenAI. Neither adds a
-library process or schema.
+`resume/3` and an optional client. Both stores cap their history (100 thread
+events, 1,000 journal entries) and expose `fail_next/2` and `fail_next/1`, so
+the failure policies above are exercisable; `Journal.latest_checkpoint/2`
+filters by `run_id`. `journal/3` and `Research.research/3` likewise accept an
+injected client and extra options. The optional clients are what the runtime
+tests inject; production calls use OpenAI. Neither adds a library process or
+schema.
 
 ### Agents as tools
 
