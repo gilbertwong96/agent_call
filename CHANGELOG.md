@@ -133,10 +133,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   positional results/remaining mismatch, a `Usage` field that is not `nil` or a
   non-negative integer, a `ToolResult` with non-text content or a non-boolean
   `is_error`, a transcript with a non-`Message` entry or invalid `Message`
-  role/content, a `Content.Text.text` that is not a string, and a `ToolCall`
-  with invalid nullable fields are `:configuration` errors.
-  `ToolResult`/`ToolCall` identifiers remain nullable, as the dependency
-  contract allows. A malformed `run/3` request, including improper
+  role/content, an invalid `Content` field (`Text.text`, media source,
+  `Thinking.text/signature`, `Raw` data), and a `ToolCall` with invalid nullable
+  fields are `:configuration` errors. `ToolResult`/`ToolCall` identifiers remain
+  nullable, as the dependency contract allows. A malformed `run/3` request, including improper
   `messages`/`tools` lists, non-`Message` entries and fake nested structs, is
   rejected the same way instead of crashing in the loop; live requests are not
   required to be portable. A turn-input resume checks the budget before
