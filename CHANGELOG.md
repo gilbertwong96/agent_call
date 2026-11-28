@@ -145,6 +145,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Dispatch.map/1` reports an improper `tools` list as a `:configuration` error
+  instead of raising `FunctionClauseError` from inside `Enumerable`. `is_list/1`
+  accepts an improper list, so the reduce walked into a clause it has no clause
+  for; every other malformed list was already a `:configuration` error.
+
 - `Checkpoint` record validation compares a struct's field set without sorting
   both key lists. Every `Message` and content part goes through it, so a
   3,000-message record validated in 1.74 ms instead of 0.90 ms; the field set is

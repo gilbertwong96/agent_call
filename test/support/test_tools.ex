@@ -140,6 +140,19 @@ defmodule AgentCall.TestTools do
     def check(_tool, _args, _context), do: throw(:approval_policy_threw)
   end
 
+  defmodule RaisingDescribe do
+    @moduledoc """
+    A module that looks like a `ToolCall` module but raises when described.
+
+    `Dispatch.map/1` calls `ToolCall.describe/2`, which reads `__tools__/0`. A
+    module that exports a raising one stands in for the shapes that pass the
+    export check but fail while being read.
+    """
+
+    @doc false
+    def __tools__, do: raise("describe boom")
+  end
+
   defmodule Weather do
     @moduledoc false
 

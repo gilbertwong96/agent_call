@@ -102,11 +102,29 @@ defmodule AgentCall.Dispatch do
   Accepts the same tool entries as `LlmCall.Request.tools`. A bare
   `%LlmCall.ToolSpec{}` declares a tool with no runner, so its module is `nil`;
   a name absent from the map is a call no declaration provides. A malformed
-  entry, a spec with no name, a module that is not a `ToolCall` module, a
-  `describe/2` raise and a duplicate name are `:configuration` errors.
+  entry, an improper list, a spec with no name, a module that is not a `ToolCall`
+  module, a `describe/2` raise and a duplicate name are `:configuration` errors.
+  Nothing here crashes: `map/1` either returns a dispatch map or names what is
+  wrong with the list it was given.
   """
   @spec map([LlmCall.Request.tool_entry()]) :: {:ok, tools()} | {:error, Error.t()}
   def map(tools) when is_list(tools) do
+    # `is_list/1` accepts an improper list, and the reduce would then walk into
+    # a `FunctionClauseError` inside `Enumerable`. Every other malformed `tools`
+    # is a `:configuration` error, and this one is reachable before the first
+    # request, so it reports the same kind instead of crashing.
+    if proper_list?(tools) do
+      collect(tools)
+    else
+      {:error, configuration("tools must be a proper list, got: #{inspect(tools)}")}
+    end
+  end
+
+  def map(tools) do
+    {:error, configuration("tools must be a list, got: #{inspect(tools)}")}
+  end
+
+  defp collect(tools) do
     Enum.reduce_while(tools, {:ok, %{}}, fn entry, {:ok, map} ->
       with {:ok, described} <- describe(entry),
            {:ok, map} <- add(map, described) do
@@ -117,9 +135,9 @@ defmodule AgentCall.Dispatch do
     end)
   end
 
-  def map(tools) do
-    {:error, configuration("tools must be a list, got: #{inspect(tools)}")}
-  end
+  defp proper_list?([]), do: true
+  defp proper_list?([_entry | rest]), do: proper_list?(rest)
+  defp proper_list?(_improper), do: false
 
   @doc """
   Returns the sorted names of the marked input tools in `tools`.

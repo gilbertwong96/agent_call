@@ -420,6 +420,31 @@ defmodule AgentCall.DispatchTest do
                Dispatch.map([%ToolSpec{name: "echo"}, TestTools.Echo])
     end
 
+    test "an improper list is a configuration error, not a crash" do
+      # `is_list/1` accepts an improper list, so the reduce would walk into a
+      # `FunctionClauseError` in the Enumerable. Every other malformed `tools`
+      # is a `:configuration` error, and this one reaches `run/3` before any
+      # request, so it has to be the same kind.
+      for tools <- [
+            [TestTools.Echo | :tail],
+            [%ToolSpec{name: "search"} | 1],
+            %ToolSpec{name: "search"}
+          ] do
+        assert {:error, %Error{kind: :configuration}} = Dispatch.map(tools)
+      end
+    end
+
+    test "a module whose describe raises is a configuration error naming it" do
+      # `describe/2` reads compile-time data, but a module can be built by hand
+      # or reloaded into a state where it raises; the dispatcher's job is to
+      # report which module it was, not to crash before the run starts.
+      assert {:error, %Error{kind: :configuration, message: message}} =
+               Dispatch.map([AgentCall.TestTools.RaisingDescribe])
+
+      assert message =~ "RaisingDescribe"
+      assert message =~ "describe"
+    end
+
     test "an entry that cannot be described is a configuration error" do
       assert {:error, %Error{kind: :configuration}} = Dispatch.map(["not a tool entry"])
       assert {:error, %Error{kind: :configuration}} = Dispatch.map([String])
