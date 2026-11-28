@@ -150,7 +150,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The thread example's context policy no longer keeps a tail that starts with a
   tool result; it drops to a clean user turn or keeps the whole transcript. A
-  runtime regression test covers the policy.
+  runtime regression test covers the policy. The example thread and Research
+  flows also accept an injected client; runtime tests exercise both against a
+  fixture provider.
 
 ### Notes
 

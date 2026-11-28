@@ -625,10 +625,12 @@ turn; a suffix beginning with a tool result cannot be replayed without the
 assistant call it answers.
 
 The compiled example has a caller-owned `Agent` store implementing the
-behaviour. Its `thread/1` starts and stops the store it uses and resumes the
-example's approval-gated pause once; its `resume_thread/2` takes a store the
-caller keeps and the decision to forward to `resume/3`; neither adds a library
-process or schema.
+behaviour. Its `thread/2` starts and stops the store it uses and resumes the
+example's approval-gated pause once; its `resume_thread/3` takes a store the
+caller keeps, the decision to forward to `resume/3` and an optional client.
+`Research.research/2` likewise accepts an optional client. The optional clients
+are what the runtime tests inject; production calls use OpenAI. Neither adds a
+library process or schema.
 
 ### Agents as tools
 
