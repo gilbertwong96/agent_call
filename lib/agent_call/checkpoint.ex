@@ -81,10 +81,11 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively before encoding. A hand-built record with
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
   integer, a `ToolResult` whose content is not text or whose `is_error` is not a
-  boolean, a `Message` with invalid role/content, or a non-portable value raises
-  `ArgumentError`; it would otherwise write a binary `load/1` rejects.
-  `ToolResult.call_id` and `.name` may be `nil`; the protocol adapter decides
-  which identifier it needs.
+  boolean, a `Message` with invalid role/content, a `Content.Text` whose `text`
+  is not a binary, a `ToolCall` with invalid nullable fields, or a non-portable
+  value raises `ArgumentError`; it would otherwise write a binary `load/1`
+  rejects. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter
+  decides which identifier it needs.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -104,11 +105,13 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively: every nested struct must have exactly
   the fields of its module, `Usage` fields must be `nil` or non-negative
   integers, `ToolResult` content must be text and `is_error` a boolean, a
-  `Message` must have a `:user`/`:assistant` role and content parts, and a fun,
-  pid, port or reference is rejected. `ToolResult.call_id` and `.name` may be
-  `nil`; the protocol adapter decides which identifier it needs.
-  `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
-  so a malformed record is a `:configuration` error rather than a crash.
+  `Message` must have a `:user`/`:assistant` role and content parts,
+  `Content.Text.text` must be a binary, a `ToolCall`'s nullable fields must have
+  their declared types, and a fun, pid, port or reference is rejected.
+  `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter decides
+  which identifier it needs. `resume_checkpoint/3` and `resume/3` repeat the
+  check for hand-built records, so a malformed record is a `:configuration`
+  error rather than a crash.
   """
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
@@ -165,6 +168,22 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
+  defp shape(%LlmCall.Content.Text{} = content, _portable?) do
+    if same_keys?(content, %LlmCall.Content.Text{}) and is_binary(content.text) do
+      :ok
+    else
+      {:error, {:content, content}}
+    end
+  end
+
+  defp shape(%LlmCall.ToolCall{} = call, _portable?) do
+    if same_keys?(call, %LlmCall.ToolCall{}) and valid_tool_call?(call) do
+      :ok
+    else
+      {:error, {:tool_call, call}}
+    end
+  end
+
   defp shape(%LlmCall.Message{} = message, portable?) do
     if same_keys?(message, %LlmCall.Message{}) and
          message.role in [:user, :assistant] and
@@ -200,6 +219,15 @@ defmodule AgentCall.Checkpoint do
 
   defp shape(_value, _portable?), do: :ok
 
+  defp valid_tool_call?(call) do
+    optional_binary?(call.id) and
+      optional_binary?(call.name) and
+      optional_map?(call.arguments) and
+      optional_binary?(call.raw_arguments) and
+      valid_arguments_error?(call.arguments_error) and
+      valid_index?(call.index)
+  end
+
   defp valid_tool_result_content?(content, _portable?) when is_binary(content), do: true
 
   defp valid_tool_result_content?(content, portable?) when is_list(content) do
@@ -219,6 +247,21 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp valid_message_content?(_content, _portable?), do: false
+
+  defp optional_binary?(nil), do: true
+  defp optional_binary?(value), do: is_binary(value)
+
+  defp optional_map?(nil), do: true
+  defp optional_map?(value), do: is_map(value)
+
+  defp valid_index?(nil), do: true
+  defp valid_index?(value), do: is_integer(value) and value >= 0
+
+  defp valid_arguments_error?(nil), do: true
+  defp valid_arguments_error?({:invalid_json, reason}), do: is_binary(reason)
+  defp valid_arguments_error?({:too_large, bytes}), do: is_integer(bytes) and bytes > 0
+  defp valid_arguments_error?(:no_json_decoder), do: true
+  defp valid_arguments_error?(_error), do: false
 
   defp content_part?(%{__struct__: module}) when module in @content_parts, do: true
   defp content_part?(_content), do: false

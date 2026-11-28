@@ -403,6 +403,72 @@ defmodule AgentCall.ResumeIntegrityTest do
     assert {:error, :invalid} = Checkpoint.load(envelope)
   end
 
+  test "Checkpoint.load rejects Content.Text with non-string text" do
+    checkpoint =
+      checkpoint(
+        transcript: [
+          %Message{role: :user, content: [%Content.Text{text: :bad}]}
+        ]
+      )
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
+  test "run rejects Content.Text with non-string text" do
+    request = %Request{
+      model: "test",
+      messages: [%Message{role: :user, content: [%Content.Text{text: :bad}]}],
+      tools: []
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "Checkpoint.load rejects ToolCall fields with invalid types" do
+    bad_calls = [
+      %LlmCall.ToolCall{id: :bad},
+      %LlmCall.ToolCall{name: :bad},
+      %LlmCall.ToolCall{arguments: :bad},
+      %LlmCall.ToolCall{raw_arguments: :bad},
+      %LlmCall.ToolCall{arguments_error: :bad},
+      %LlmCall.ToolCall{index: -1}
+    ]
+
+    for call <- bad_calls do
+      checkpoint =
+        checkpoint(transcript: [%Message{role: :assistant, content: [call]}])
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "run rejects a ToolCall with invalid fields" do
+    request = %Request{
+      model: "test",
+      messages: [
+        %Message{
+          role: :assistant,
+          content: [%LlmCall.ToolCall{id: :bad}]
+        }
+      ],
+      tools: []
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
   test "Checkpoint.load rejects a Message with an invalid role" do
     checkpoint =
       checkpoint(transcript: [%Message{role: :system, content: []}])
