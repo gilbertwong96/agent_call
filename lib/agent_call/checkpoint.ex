@@ -109,10 +109,11 @@ defmodule AgentCall.Checkpoint do
   integers, `ToolResult` content must be text and `is_error` a boolean, a
   `Message` must have a `:user`/`:assistant` role and content parts, and content
   fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
-  a `ToolCall`'s nullable fields must have their declared types. `Request.system`
-  and `Request.tool_choice` and `ToolSpec.parameters` are checked as well. A fun,
-  pid, port or reference is rejected. `ToolResult`/`ToolCall` identifiers may be
-  `nil`; the protocol adapter decides which identifier it needs.
+  a `ToolCall`'s nullable fields must have their declared types.
+  `Request.system/tool_choice/output/modalities/reasoning/params` and all
+  `ToolSpec` fields are checked as well. A fun, pid, port or reference is
+  rejected. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
+  adapter decides which identifier it needs.
   `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
   so a malformed record is a `:configuration` error rather than a crash.
   """
@@ -236,7 +237,7 @@ defmodule AgentCall.Checkpoint do
   defp shape(%LlmCall.ToolSpec{} = spec, portable?) do
     if same_keys?(spec, %LlmCall.ToolSpec{}) and
          (is_nil(spec.parameters) or is_map(spec.parameters)) and
-         shape_values(Map.from_struct(spec), portable?) == :ok do
+         valid_tool_spec_fields?(spec) and shape_values(Map.from_struct(spec), portable?) == :ok do
       :ok
     else
       {:error, {:tool_spec, spec}}
@@ -245,11 +246,22 @@ defmodule AgentCall.Checkpoint do
 
   defp shape(%LlmCall.Request{} = request, portable?) do
     if same_keys?(request, %LlmCall.Request{}) and valid_system?(request.system) and
-         valid_tool_choice?(request.tool_choice) and
+         valid_tool_choice?(request.tool_choice) and valid_output?(request.output) and
+         valid_modalities?(request.modalities) and valid_reasoning?(request.reasoning) and
+         valid_params?(request.params) and
          shape_values(Map.from_struct(request), portable?) == :ok do
       :ok
     else
       {:error, {:request, request}}
+    end
+  end
+
+  defp shape(%LlmCall.Reasoning{} = reasoning, portable?) do
+    if same_keys?(reasoning, %LlmCall.Reasoning{}) and valid_reasoning_fields?(reasoning) and
+         shape_values(Map.from_struct(reasoning), portable?) == :ok do
+      :ok
+    else
+      {:error, {:reasoning, reasoning}}
     end
   end
 
@@ -360,6 +372,62 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp valid_tool_choice?(_choice), do: false
+
+  defp valid_output?(:text), do: true
+  defp valid_output?(:json_object), do: true
+
+  defp valid_output?({:json_schema, name, schema, strict}) do
+    is_binary(name) and is_map(schema) and (is_nil(strict) or is_boolean(strict))
+  end
+
+  defp valid_output?(_output), do: false
+
+  defp valid_modalities?(modalities) when is_list(modalities) do
+    case shape(modalities, false) do
+      :ok -> Enum.all?(modalities, &(&1 in [:text, :image, :video]))
+      _other -> false
+    end
+  end
+
+  defp valid_modalities?(_modalities), do: false
+
+  defp valid_reasoning?(nil), do: true
+  defp valid_reasoning?(%LlmCall.Reasoning{} = reasoning), do: shape(reasoning, false) == :ok
+  defp valid_reasoning?(_reasoning), do: false
+
+  defp valid_reasoning_fields?(reasoning) do
+    reasoning.effort in [nil, :none, :minimal, :low, :medium, :high, :xhigh, :max] and
+      (is_nil(reasoning.budget_tokens) or
+         (is_integer(reasoning.budget_tokens) and reasoning.budget_tokens > 0)) and
+      reasoning.summary in [nil, :auto, :concise, :detailed] and
+      is_map(reasoning.provider_options)
+  end
+
+  defp valid_params?(params) when is_map(params) do
+    Enum.all?(params, fn {_key, value} -> valid_param_value?(value) end)
+  end
+
+  defp valid_params?(_params), do: false
+
+  defp valid_param_value?(nil), do: true
+
+  defp valid_param_value?(value) when is_boolean(value) or is_number(value) or is_binary(value),
+    do: true
+
+  defp valid_param_value?(values) when is_list(values) do
+    case shape(values, false) do
+      :ok -> Enum.all?(values, &is_binary/1)
+      _other -> false
+    end
+  end
+
+  defp valid_param_value?(_value), do: false
+
+  defp valid_tool_spec_fields?(spec) do
+    spec.kind in [:function, :builtin] and optional_binary?(spec.name) and
+      optional_binary?(spec.description) and
+      (is_nil(spec.strict) or is_boolean(spec.strict)) and is_map(spec.provider_options)
+  end
 
   defp valid_arguments_error?(nil), do: true
   defp valid_arguments_error?({:invalid_json, reason}), do: is_binary(reason)

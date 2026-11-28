@@ -430,6 +430,103 @@ defmodule AgentCall.ResumeIntegrityTest do
              )
   end
 
+  test "Checkpoint.load rejects invalid Request output, modalities, reasoning and params" do
+    base = request()
+
+    bad_requests = [
+      %{base | output: :bad},
+      %{base | output: {:json_schema, "x", %{}, :bad}},
+      %{base | modalities: [:text, :bad]},
+      %{base | reasoning: %LlmCall.Reasoning{effort: :bad}},
+      %{base | reasoning: %LlmCall.Reasoning{budget_tokens: 0}},
+      %{base | params: %{temperature: :bad}},
+      %{base | params: %{stop: [:bad]}}
+    ]
+
+    for request <- bad_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "Checkpoint.load rejects invalid ToolSpec kind, name, description and strict" do
+    base = request()
+
+    bad_requests = [
+      %{base | tools: [%LlmCall.ToolSpec{name: :bad}]},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", kind: :bad}]},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", description: :bad}]},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", strict: :bad}]}
+    ]
+
+    for request <- bad_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "run rejects invalid Request output, modalities, reasoning, params and ToolSpec fields" do
+    base = request()
+
+    bad_requests = [
+      %{base | output: :bad},
+      %{base | modalities: [:text, :bad]},
+      %{base | reasoning: %LlmCall.Reasoning{effort: :bad}},
+      %{base | params: %{temperature: :bad}},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", kind: :bad}]},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", description: :bad}]},
+      %{base | tools: [%LlmCall.ToolSpec{name: "x", strict: :bad}]}
+    ]
+
+    for request <- bad_requests do
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.run(%LlmCall.Client{}, request,
+                 context: fn _messages, _info -> {:stop, :accepted} end
+               )
+    end
+  end
+
+  test "Checkpoint.load accepts valid Request output, modalities, reasoning, params and ToolSpec fields" do
+    base = request()
+
+    valid_requests = [
+      %{base | output: :json_object},
+      %{base | output: {:json_schema, "x", %{}, true}},
+      %{base | modalities: [:text, :image]},
+      %{base | reasoning: %LlmCall.Reasoning{effort: :low, budget_tokens: 100, summary: :auto}},
+      %{base | params: %{temperature: 0.7, stop: ["x"], top_p: 1}},
+      %{
+        base
+        | tools: [
+            %LlmCall.ToolSpec{
+              kind: :builtin,
+              name: "x",
+              description: "x",
+              parameters: %{},
+              strict: true
+            }
+          ]
+      }
+    ]
+
+    for request <- valid_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:ok, ^checkpoint} = Checkpoint.load(envelope)
+    end
+  end
+
   test "Checkpoint.load rejects invalid Request.system, Request.tool_choice and ToolSpec.parameters" do
     bad_requests = [
       %{request() | system: :bad},
