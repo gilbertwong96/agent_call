@@ -154,7 +154,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   flows also accept an injected client; runtime tests exercise both against a
   fixture provider. The same tests cover `resume_thread/3` caller decisions,
   its checkpoint branch, dead-store load errors, a thread with two approval
-  pauses, and `Research.research/2` inner `:error` / `:exhausted` mapping.
+  pauses, the configurable `thread/3` approval limit, bounded example stores,
+  `Journal.latest_checkpoint/2` filtering, and `Research.research/2` inner
+  `:error` / `:exhausted` mapping.
 
 ### Notes
 

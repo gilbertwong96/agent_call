@@ -626,9 +626,9 @@ assistant call it answers.
 
 The compiled example has a caller-owned `Agent` store implementing the
 behaviour. Its `thread/2` starts and stops the store it uses and grants
-approval pauses up to its attempt limit; its `resume_thread/3` takes a store
-the caller keeps, the decision to forward to `resume/3` and an optional
-client.
+approval pauses up to its attempt limit; `thread/3` exposes that limit. Its
+`resume_thread/3` takes a store the caller keeps, the decision to forward to
+`resume/3` and an optional client.
 `Research.research/2` likewise accepts an optional client. The optional clients
 are what the runtime tests inject; production calls use OpenAI. Neither adds a
 library process or schema.
