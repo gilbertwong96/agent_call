@@ -462,7 +462,25 @@ defmodule AgentCall.Example do
 
   # A thread-aware context policy sees the loaded messages and decides what the
   # model sees; the library never trims or loads a thread implicitly.
-  defp thread_context(messages, _info), do: {:cont, Enum.take(messages, -20)}
+  # Keep the recent tail only when it starts at a clean user turn. A tail that
+  # begins with a tool result would omit the assistant call it answers.
+  @doc false
+  def thread_context(messages, _info), do: {:cont, safe_thread_tail(messages, 20)}
+
+  defp safe_thread_tail(messages, limit) do
+    tail = Enum.take(messages, -limit)
+
+    case Enum.find_index(tail, &clean_user_turn?/1) do
+      nil -> messages
+      index -> Enum.drop(tail, index)
+    end
+  end
+
+  defp clean_user_turn?(%LlmCall.Message{role: :user, content: content}) do
+    not Enum.any?(content, &match?(%LlmCall.ToolResult{}, &1))
+  end
+
+  defp clean_user_turn?(_message), do: false
 
   # The terminal record is the caller's `Result`; the `:finished` event data is
   # not the full result. A failed result append cannot be cancelled: the run has
