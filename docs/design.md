@@ -933,7 +933,7 @@ threads (`strict:`), not `tool_call` run options; run options live in
 | `cancel_when:` returns `{:cancel, reason}` at `:turn` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; no request and no tool. `response`/`stop_reason` are nil before the first turn and the last turn's after one. |
 | `cancel_when:` returns `{:cancel, reason}` at `:tools` | `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}`; the assistant turn is in the transcript and no call runs. The check is before the budget guard, so a cancel wins over an equally due `:budget` stop. |
 | `cancel_when:` raises, throws, exits or returns a bad shape | `{:error, %Error{kind: :configuration}}`; no crash and no request/tool at that boundary. |
-| A tool-target pause resumes with a `Pending` whose top-level shape, transcript, `results` slots, `remaining`, `run_id`, usage values, `ToolResult` content/is_error, a `Content` field or `ToolCall` fields are malformed | `:configuration` error before any call runs. A nil `run_id` is normalized to a generated id. The slots and remaining calls must describe the paused turn in call order. `ToolResult`/`ToolCall` identifiers are nullable; the adapter decides which one it needs. Every transcript element must be a valid `%LlmCall.Message{}` with content parts. |
+| A tool-target pause resumes with a `Pending` whose top-level shape, transcript, `results` slots, `remaining`, `run_id`, usage values, `ToolResult` content/is_error, a `Content` field, request `system`/`tool_choice`, `ToolSpec.parameters` or `ToolCall` fields are malformed | `:configuration` error before any call runs. A nil `run_id` is normalized to a generated id. The slots and remaining calls must describe the paused turn in call order. `ToolResult`/`ToolCall` identifiers are nullable; the adapter decides which one it needs. Every transcript element must be a valid `%LlmCall.Message{}` with content parts. |
 | A parallel tool task exits abnormally | The started span may have no stop; the run records the exit as `{:error, %Error{kind: :tool}}` and does not fabricate a result. |
 | A telemetry handler raises | `:telemetry` catches it; the run's outcome and events are unchanged. |
 | Tool raises or exits | Rescued (or caught on exit), recorded as an `is_error` result naming the exception. A loop that dies on one bad tool is not worth its API. |
@@ -2159,7 +2159,8 @@ nested struct with missing or extra fields, a `Usage` field that is not `nil`
 or a non-negative integer, a `ToolResult` whose content is not text or whose
 `is_error` is not a boolean, a `Message` with invalid role/content, an invalid
 `Content` field (`Text.text`, media source, `Thinking.text/signature`, `Raw`
-data), or a `ToolCall` with invalid nullable fields; `ToolResult`/`ToolCall`
+data), a request with invalid `system`/`tool_choice`, a `ToolSpec` with invalid
+`parameters`, or a `ToolCall` with invalid nullable fields; `ToolResult`/`ToolCall`
 identifiers may be `nil` because the protocol adapter chooses the identifier;
 the input/prompt
 payload contract already requires serializable data. There is no JSON or map
