@@ -83,10 +83,11 @@ defmodule AgentCall.Checkpoint do
   integer, a `ToolResult` whose content is not text or whose `is_error` is not a
   boolean, a `Message` with invalid role/content, an invalid `Content` field
   (`Text.text`, image/file/video source, `Thinking.text/signature`, `Raw` data),
-  a `ToolCall` with invalid nullable fields, or a non-portable value raises
-  `ArgumentError`; it would otherwise write a binary `load/1` rejects.
-  `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter decides
-  which identifier it needs.
+  a request with invalid `system`/`tool_choice`, a `ToolSpec` with invalid
+  `parameters`, a `ToolCall` with invalid nullable fields, or a non-portable
+  value raises `ArgumentError`; it would otherwise write a binary `load/1`
+  rejects. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
+  adapter decides which identifier it needs.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -108,8 +109,9 @@ defmodule AgentCall.Checkpoint do
   integers, `ToolResult` content must be text and `is_error` a boolean, a
   `Message` must have a `:user`/`:assistant` role and content parts, and content
   fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
-  a `ToolCall`'s nullable fields must have their declared types. A fun, pid,
-  port or reference is rejected. `ToolResult`/`ToolCall` identifiers may be
+  a `ToolCall`'s nullable fields must have their declared types. `Request.system`
+  and `Request.tool_choice` and `ToolSpec.parameters` are checked as well. A fun,
+  pid, port or reference is rejected. `ToolResult`/`ToolCall` identifiers may be
   `nil`; the protocol adapter decides which identifier it needs.
   `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
   so a malformed record is a `:configuration` error rather than a crash.
@@ -231,6 +233,26 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
+  defp shape(%LlmCall.ToolSpec{} = spec, portable?) do
+    if same_keys?(spec, %LlmCall.ToolSpec{}) and
+         (is_nil(spec.parameters) or is_map(spec.parameters)) and
+         shape_values(Map.from_struct(spec), portable?) == :ok do
+      :ok
+    else
+      {:error, {:tool_spec, spec}}
+    end
+  end
+
+  defp shape(%LlmCall.Request{} = request, portable?) do
+    if same_keys?(request, %LlmCall.Request{}) and valid_system?(request.system) and
+         valid_tool_choice?(request.tool_choice) and
+         shape_values(Map.from_struct(request), portable?) == :ok do
+      :ok
+    else
+      {:error, {:request, request}}
+    end
+  end
+
   defp shape(%LlmCall.Message{} = message, portable?) do
     if same_keys?(message, %LlmCall.Message{}) and
          message.role in [:user, :assistant] and
@@ -314,6 +336,30 @@ defmodule AgentCall.Checkpoint do
 
   defp valid_index?(nil), do: true
   defp valid_index?(value), do: is_integer(value) and value >= 0
+
+  defp valid_system?(nil), do: true
+  defp valid_system?(system) when is_binary(system), do: true
+
+  defp valid_system?(system) when is_list(system) do
+    case shape(system, false) do
+      :ok -> Enum.all?(system, &is_struct(&1, LlmCall.Content.Text))
+      _other -> false
+    end
+  end
+
+  defp valid_system?(_system), do: false
+
+  defp valid_tool_choice?(choice) when choice in [:auto, :none, :required], do: true
+  defp valid_tool_choice?({:tool, name}), do: is_binary(name)
+
+  defp valid_tool_choice?({:allowed, names}) when is_list(names) do
+    case shape(names, false) do
+      :ok -> Enum.all?(names, &is_binary/1)
+      _other -> false
+    end
+  end
+
+  defp valid_tool_choice?(_choice), do: false
 
   defp valid_arguments_error?(nil), do: true
   defp valid_arguments_error?({:invalid_json, reason}), do: is_binary(reason)

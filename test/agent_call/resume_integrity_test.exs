@@ -430,6 +430,57 @@ defmodule AgentCall.ResumeIntegrityTest do
              )
   end
 
+  test "Checkpoint.load rejects invalid Request.system, Request.tool_choice and ToolSpec.parameters" do
+    bad_requests = [
+      %{request() | system: :bad},
+      %{request() | tool_choice: :bad},
+      %{request() | tools: [%LlmCall.ToolSpec{name: "x", description: "x", parameters: :bad}]}
+    ]
+
+    for request <- bad_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "run rejects invalid Request.system, Request.tool_choice and ToolSpec.parameters" do
+    bad_requests = [
+      %{request() | system: :bad},
+      %{request() | tool_choice: :bad},
+      %{request() | tools: [%LlmCall.ToolSpec{name: "x", description: "x", parameters: :bad}]}
+    ]
+
+    for request <- bad_requests do
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.run(%LlmCall.Client{}, request,
+                 context: fn _messages, _info -> {:stop, :accepted} end
+               )
+    end
+  end
+
+  test "Checkpoint.load accepts valid Request.system, Request.tool_choice and ToolSpec.parameters" do
+    valid_requests = [
+      %{request() | system: "system"},
+      %{request() | system: [%Content.Text{text: "system"}]},
+      %{request() | tool_choice: {:tool, "x"}},
+      %{request() | tool_choice: {:allowed, ["x", "y"]}},
+      %{request() | tools: [%LlmCall.ToolSpec{name: "x", description: "x", parameters: %{}}]}
+    ]
+
+    for request <- valid_requests do
+      checkpoint = checkpoint(request: request)
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:ok, ^checkpoint} = Checkpoint.load(envelope)
+    end
+  end
+
   test "Checkpoint.load rejects invalid Image/File/Video fields" do
     bad_parts = [
       %Content.Image{source: :bad},
