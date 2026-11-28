@@ -102,7 +102,7 @@ defmodule AgentCall.MixProject do
         "dialyzer",
         "spec_lint --warnings-as-errors",
         "ex_dna --max-clones 0",
-        "reach.check --arch"
+        "reach.check --arch --dead-code --smells"
       ]
     ]
   end
