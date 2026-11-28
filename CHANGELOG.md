@@ -133,6 +133,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
   `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
   `AgentCall.AgentTool` and `AgentCall.Thread`.
+- `test/agent_call/renderable_property_test.exs`: the render chain's rules as
+  properties over generated cases, with a reproducible seed on failure. No
+  property-test dependency: cases are drawn from a seeded `:rand` state.
 - `mix bench` and `test/agent_call/performance_test.exs`: a baseline for the
   costs that cliff rather than slope — a checkpoint per completed turn, a capped
   tool result, a long-transcript run and resume, and a streamed turn. The script

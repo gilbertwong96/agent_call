@@ -63,6 +63,7 @@ defmodule AgentCall.Dispatch do
   @type tools :: %{String.t() => Tool.t()}
 
   @truncation_marker "\n[truncated]"
+  @no_output "(no output)"
 
   @typedoc """
   A pause on one call: an approval request or an input request. The first pause
@@ -611,10 +612,14 @@ defmodule AgentCall.Dispatch do
   end
 
   defp renderable(content, max_result_bytes) do
-    content
-    |> blank_to_no_output()
-    |> truncate(max_result_bytes)
-    |> validate_sent_text()
+    case blank_to_no_output(content) do
+      # The placeholder stands in for output that does not exist, so there is
+      # nothing past it to cut. Truncating it would attach a marker to a
+      # substitution and, below its own length, claim the model is reading a
+      # cut-down result. It is emitted whole.
+      @no_output -> @no_output
+      text -> text |> truncate(max_result_bytes) |> validate_sent_text()
+    end
   end
 
   # A bounded formatter that cannot produce valid text from the bytes it was
@@ -635,7 +640,7 @@ defmodule AgentCall.Dispatch do
   end
 
   defp blank_to_no_output(content) do
-    if String.trim(content) == "", do: "(no output)", else: content
+    if String.trim(content) == "", do: @no_output, else: content
   end
 
   defp truncate(content, max_result_bytes) when byte_size(content) <= max_result_bytes,

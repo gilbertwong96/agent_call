@@ -728,6 +728,22 @@ defmodule AgentCall.DispatchTest do
       assert result.content =~ ":input_cancelled"
     end
 
+    test "the (no output) placeholder is never truncated or marked" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      # The placeholder is not tool output: there is nothing beyond it to cut,
+      # so a marker would claim the model is reading a truncated result when it
+      # is reading a substitution. It is emitted whole or not at all.
+      for cap <- [0, 1, 5, 10, 11, 12, 64] do
+        config = options(max_result_bytes: cap, format_result: fn _value -> "  \n\t " end)
+
+        assert {:ok, result} = Dispatch.render(call, {:ok, :value}, config)
+
+        assert result.content == "(no output)",
+               "cap #{cap} produced #{inspect(result.content)}"
+      end
+    end
+
     test "a whitespace-only answer is (no output), not a truncation marker" do
       config = options(format_result: fn _value -> "  \n\t " end)
 

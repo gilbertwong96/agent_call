@@ -2589,6 +2589,13 @@ correctness test. It is measured in two places:
   100 to 3,000 messages; and a streamed turn of 500 to 8,000 deltas. A fixture
   HTTP server stands in for the provider, so the numbers are the library's own
   overhead and not network latency.
+- `test/agent_call/renderable_property_test.exs` states the render chain's rules
+  as properties over generated cases: any renderer output and any cap yields
+  valid UTF-8 or a `:tool` error, a truncated result is a prefix of what the
+  renderer returned, text that fits is unchanged, and the `(no output)`
+  placeholder is the one documented exemption from the size bound. The generator
+  is seeded and prints its seed on failure, so `PROP_SEED=<seed>` reproduces a
+  failure exactly; `PROP_CASES` raises the case count for a longer run.
 - `test/agent_call/performance_test.exs` is what CI enforces. Each test compares
   two measurements taken on the same machine in the same run, so the assertion
   is a ratio and never a wall-clock budget: a CI runner is not the machine the
