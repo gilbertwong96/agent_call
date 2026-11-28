@@ -2162,8 +2162,9 @@ or a non-negative integer, a `ToolResult` whose content is not text or whose
 data), invalid request fields (`model/provider_options/system/tool_choice/
 output/modalities/reasoning/params/stream`), invalid `ToolSpec` fields,
 invalid tool-target `Input.source/spec(call-name)/inserted_at`, an
-`Approval.Request` with invalid `id/module/tool/args/inserted_at`, or a
-`ToolCall` with invalid nullable fields; `ToolResult`/`ToolCall` identifiers may be `nil` because the protocol
+`Approval.Request` with invalid `id/module/tool/args/inserted_at`, invalid
+input source/spec/prompt combinations, or a `ToolCall` with invalid nullable
+fields; `ToolResult`/`ToolCall` identifiers may be `nil` because the protocol
 adapter chooses the identifier; the input/prompt
 payload contract already requires serializable data. There is no JSON or map
 codec: the record contains `LlmCall`/`ToolCall` structs, and a full external codec
