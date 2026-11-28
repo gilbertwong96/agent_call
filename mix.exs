@@ -40,7 +40,7 @@ defmodule AgentCall.MixProject do
 
   def cli do
     [
-      preferred_envs: [ci: :test]
+      preferred_envs: [ci: :test, bench: :test]
     ]
   end
 
@@ -92,8 +92,13 @@ defmodule AgentCall.MixProject do
   end
 
   # The gate runs ExDNA with --max-clones 0: any clone fails it.
+  #
   defp aliases do
     [
+      # `bench` prints the baseline `performance_test.exs` asserts ratios
+      # against. It runs in :test because it leans on the fixture server, and it
+      # is not part of the gate because absolute times track the machine.
+      bench: ["run bench/run.exs"],
       ci: [
         "compile --warnings-as-errors",
         "format --check-formatted",

@@ -799,6 +799,24 @@ audits and timeouts stay in `tool_call`; protocol, transport, codecs and JSON st
 in `llm_call`; schema derivation stays in `tool_call`. Retry, persistence and
 provider routing are caller policy.
 
+## Benchmarking
+
+`mix bench` prints a baseline for the costs that regress as a cliff rather than
+a slope: dumping a checkpoint once per completed turn, rendering a tool result
+that will be capped anyway, running and resuming over a long transcript, and
+folding a streamed turn. A fixture HTTP server stands in for the provider, so
+each number is the library's own overhead.
+
+```bash
+mix bench
+```
+
+The numbers track the machine, so compare two runs of the same script rather
+than two machines. `test/agent_call/performance_test.exs` is what CI enforces:
+each test compares two things measured on the same machine in the same run, so
+a ratio — not a wall-clock budget — is the assertion. When one fails, `mix bench`
+shows which row moved.
+
 ## Documentation
 
 [`docs/design.md`](docs/design.md) is the contract,

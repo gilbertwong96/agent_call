@@ -133,6 +133,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
   `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
   `AgentCall.AgentTool` and `AgentCall.Thread`.
+- `mix bench` and `test/agent_call/performance_test.exs`: a baseline for the
+  costs that cliff rather than slope — a checkpoint per completed turn, a capped
+  tool result, a long-transcript run and resume, and a streamed turn. The script
+  prints median and minimum times; the tests assert ratios between two
+  measurements taken on the same machine, so CI catches a change in shape
+  without pinning a runner's wall clock.
 
 ### Fixed
 

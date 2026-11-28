@@ -2555,3 +2555,26 @@ The example adapter's storage (Agent, file, map); the exact snapshot map extras
 (metadata, timestamps) in the example; the README guide wording; and the test
 adapter's shape, while the two callbacks, the snapshot fields and the record
 union are pinned.
+
+## 27. Performance baseline
+
+Overhead that regresses by shape — a redundant walk, a full render that is then
+capped, a compression choice that stops paying — does not show up in a
+correctness test. It is measured in two places:
+
+- `mix bench` (`bench/run.exs`) prints medians and minimums for the four
+  scenarios whose cost is easy to move without noticing: dumping a checkpoint
+  once per completed turn with and without a media source; rendering a tool
+  result that will be capped; one request and one resume over a transcript of
+  100 to 3,000 messages; and a streamed turn of 500 to 8,000 deltas. A fixture
+  HTTP server stands in for the provider, so the numbers are the library's own
+  overhead and not network latency.
+- `test/agent_call/performance_test.exs` is what CI enforces. Each test compares
+  two measurements taken on the same machine in the same run, so the assertion
+  is a ratio and never a wall-clock budget: a CI runner is not the machine the
+  baseline was taken on, and a fixed budget would either be uselessly loose or
+  flaky.
+
+The baseline is not part of `mix ci` because absolute times track the machine.
+It is deliberately a floor, not a target: a failure means a cost changed shape,
+and `mix bench` is what shows which row moved.
