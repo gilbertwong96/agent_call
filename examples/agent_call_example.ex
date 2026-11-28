@@ -9,13 +9,14 @@ defmodule AgentCall.Example do
   stops safely when the store fails, while `journal/1` starts and stops its own
   store; `resume_journal/1` loads the latest checkpoint, resumes it with
   `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
-  `resume_thread/2` loads a caller-owned `ThreadStore` snapshot, chooses
-  `run/3`, `resume/3` or `resume_checkpoint/3` and forwards the caller's
-  decision to `resume/3`, while `thread/1` starts and stops the store it uses,
-  takes the fresh thread's messages path and resumes its approval pause once;
-  `Research.research/1` is the README's agent tool, an ordinary `ToolCall`
-  module that runs a complete inner agent with `AgentCall.AgentTool.run/4`. The
-  module is compiled, never invoked, so it makes no call on its own.
+  `resume_thread/3` loads a caller-owned `ThreadStore` snapshot, chooses
+  `run/3`, `resume/3` or `resume_checkpoint/3`, forwards the caller's decision
+  to `resume/3` and accepts an optional client; `thread/2` starts and stops the
+  store it uses, takes the fresh thread's messages path and resumes its approval
+  pause once. `Research.research/1` is the README's agent tool, an ordinary
+  `ToolCall` module that runs a complete inner agent with
+  `AgentCall.AgentTool.run/4`; `Research.research/2` accepts an injected client.
+  The module is compiled, never invoked, so it makes no call on its own.
   """
 
   defmodule OpenAI do
@@ -219,7 +220,17 @@ defmodule AgentCall.Example do
     @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
     def research(topic) when is_binary(topic) do
       client = AgentCall.Example.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+      run_research(topic, client, &log_event/1, &AgentCall.Example.note_result/1)
+    end
 
+    @doc false
+    @spec research(topic :: String.t(), client :: LlmCall.Client.t()) ::
+            {:ok, String.t()} | {:error, tuple()}
+    def research(topic, %LlmCall.Client{} = client) when is_binary(topic) do
+      run_research(topic, client, nil, nil)
+    end
+
+    defp run_research(topic, client, on_event, on_result) do
       request = %LlmCall.Request{
         model: "gpt-4o",
         messages: [],
@@ -229,10 +240,12 @@ defmodule AgentCall.Example do
       AgentCall.AgentTool.run(client, request, "Research: " <> topic,
         max_steps: 4,
         on_pending: &AgentCall.Example.decide/1,
-        on_event: fn event -> IO.inspect(event.type) end,
-        on_result: &AgentCall.Example.note_result/1
+        on_event: on_event,
+        on_result: on_result
       )
     end
+
+    defp log_event(event), do: IO.inspect(event.type)
   end
 
   @doc """
@@ -323,16 +336,17 @@ defmodule AgentCall.Example do
   thread's first run takes the messages path and pauses, and this form resumes
   that pause once with `approval: :granted`.
   """
-  @spec thread(String.t()) :: AgentCall.outcome() | {:error, {:thread_load, term()}}
-  def thread(question) when is_binary(question) do
+  @spec thread(String.t(), LlmCall.Client.t() | nil) ::
+          AgentCall.outcome() | {:error, {:thread_load, term()}}
+  def thread(question, client \\ nil) when is_binary(question) do
     {:ok, store} = ThreadStore.start_link()
 
     try do
       :ok = ThreadStore.seed(store, [user(question)])
 
-      case resume_thread(store, approval: :granted) do
+      case resume_thread(store, [approval: :granted], client) do
         {:pending, %AgentCall.Pending{kind: :approval}} ->
-          resume_thread(store, approval: :granted)
+          resume_thread(store, [approval: :granted], client)
 
         outcome ->
           outcome
@@ -355,11 +369,11 @@ defmodule AgentCall.Example do
   `Result` is appended after the outcome; the event stream and the result stay
   separate records.
   """
-  @spec resume_thread(pid(), keyword()) ::
+  @spec resume_thread(pid(), keyword(), LlmCall.Client.t() | nil) ::
           AgentCall.outcome() | {:error, {:thread_load, term()}}
-  def resume_thread(store, decision \\ []) do
+  def resume_thread(store, decision \\ [], client \\ nil) do
     case ThreadStore.load(store) do
-      {:ok, snapshot} -> run_thread(store, snapshot, decision)
+      {:ok, snapshot} -> run_thread(store, snapshot, decision, client)
       {:error, reason} -> {:error, {:thread_load, reason}}
     end
   end
@@ -397,8 +411,8 @@ defmodule AgentCall.Example do
   # The observer runs in the loop's process; its return value is ignored.
   defp report(%AgentCall.Event{type: type}), do: IO.inspect(type)
 
-  defp run_thread(store, snapshot, decision) do
-    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+  defp run_thread(store, snapshot, decision, client) do
+    client = client || OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
     failure = :atomics.new(1, [])
 
     on_event = fn event -> thread_write(store, event, failure) end
