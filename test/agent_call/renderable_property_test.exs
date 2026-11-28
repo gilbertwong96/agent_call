@@ -216,6 +216,109 @@ defmodule AgentCall.RenderablePropertyTest do
     end)
   end
 
+  test "the error-reason path holds the same rule" do
+    # `render/3` has four entry points and the properties above reach one. A
+    # reason is rendered with `inspect/1`, so it is valid by construction — but
+    # "by construction" is what the chain's other bugs also assumed, so it is
+    # checked rather than trusted.
+    for_each_case(fn seed, opts ->
+      config = config(opts.cap, opts.output)
+
+      case Dispatch.render(call(), {:error, opts.value}, config) do
+        {:ok, %ToolResult{content: content, is_error: true}} ->
+          assert String.valid?(content),
+                 "case #{seed}: the error path produced invalid UTF-8 from a " <>
+                   "#{opts.shape} reason with cap #{opts.cap}"
+
+          assert_within_cap(content, opts.cap, seed, opts.shape)
+
+        other ->
+          flunk(
+            "case #{seed}: the error path did not return an is_error result: #{inspect(other)}"
+          )
+      end
+    end)
+  end
+
+  test "the invalid-arguments path holds the same rule" do
+    for_each_case(fn seed, opts ->
+      call = %LlmCall.ToolCall{
+        id: "call_1",
+        name: "echo",
+        arguments_error: {:invalid_json, opts.output}
+      }
+
+      config = config(opts.cap, opts.output)
+
+      assert {:ok, %ToolResult{content: content, is_error: true}} =
+               Dispatch.render(call, :not_invoked, config)
+
+      assert String.valid?(content),
+             "case #{seed}: the invalid-arguments path produced invalid UTF-8 from a " <>
+               "#{opts.shape} payload with cap #{opts.cap}"
+
+      assert_within_cap(content, opts.cap, seed, opts.shape)
+    end)
+  end
+
+  test "the input-cancellation path holds the same rule" do
+    # The only render entry point that returns a bare `ToolResult`: it has no
+    # renderer, so it cannot fail. It still puts text in front of the model.
+    for_each_case(fn seed, opts ->
+      config = config(opts.cap, opts.output)
+      result = Dispatch.render_cancel(call(), opts.value, config)
+
+      assert String.valid?(result.content),
+             "case #{seed}: the cancellation path produced invalid UTF-8 from a " <>
+               "#{opts.shape} reason with cap #{opts.cap}"
+
+      assert result.is_error
+      assert_within_cap(result.content, opts.cap, seed, opts.shape)
+    end)
+  end
+
+  test "the no-runner and hallucinated-name paths hold the same rule" do
+    # These two build their own text instead of taking a renderer's, so they are
+    # the paths where nothing a caller supplies reaches the chain. They go
+    # through `run_calls/4`, which is where the dispatch map is consulted; the
+    # point is that they are capped and checked like everything else.
+    for_each_case(fn seed, opts ->
+      {:ok, tools} = Dispatch.map([%LlmCall.ToolSpec{name: "declared"}])
+      {:ok, config} = Options.run(max_result_bytes: opts.cap)
+
+      calls = [
+        %LlmCall.ToolCall{id: "call_1", name: "absent", arguments: %{}},
+        %LlmCall.ToolCall{id: "call_2", name: "declared", arguments: %{}}
+      ]
+
+      assert {:ok, results} = Dispatch.run_calls(calls, tools, config, 1)
+
+      for result <- results do
+        assert String.valid?(result.content),
+               "case #{seed}: #{result.name} rendered invalid UTF-8 at cap #{opts.cap}"
+
+        assert result.is_error
+        assert_within_cap(result.content, opts.cap, seed, opts.shape)
+      end
+    end)
+  end
+
+  test "a renderer that returns the internal sentinel is a non-binary return" do
+    # `:invalid_utf8` is this module's private signal, not part of the renderer
+    # contract: a caller returning it is returning a non-binary, which the
+    # non-binary rule already covers.
+    call = call()
+
+    for renderer <- [fn _value -> :invalid_utf8 end, fn _value, _max -> :invalid_utf8 end] do
+      {:ok, config} = Options.run(format_result: renderer)
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.render(call, {:ok, :value}, config)
+
+      assert message =~ "must return a binary"
+    end
+  end
+
   # What the default renderer is expected to hand back as text. A bare binary is
   # the value itself, so its bytes have to be UTF-8; anything else goes through
   # `inspect/1`, which always produces valid UTF-8 no matter what it contains.

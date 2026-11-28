@@ -334,15 +334,22 @@ defmodule AgentCall.Dispatch do
   defp format(format_result, value, subject, max_result_bytes) do
     name = "format_result/#{format_arity(format_result)}"
 
-    case call_format(format_result, value, max_result_bytes + 1) do
+    result = call_format(format_result, value, max_result_bytes + 1)
+
+    # Only the library's own bounded renderer may signal invalid text. A
+    # caller's renderer returning the same atom is returning a non-binary, which
+    # is a different bug with a different fix, so the two are told apart by who
+    # the renderer is rather than by the value alone.
+    case result do
       content when is_binary(content) ->
         {:ok, content}
 
-      # The bounded default formatter reports text it cannot make valid with the
-      # same sentinel the post-truncation check uses. A caller's own renderer
-      # returning that atom is a non-binary return, which the next clause says.
       :invalid_utf8 ->
-        {:invalid_utf8}
+        if library_renderer?(format_result) do
+          {:invalid_utf8}
+        else
+          {:error, "#{name} must return a binary for #{subject}, got: :invalid_utf8"}
+        end
 
       other ->
         {:error, "#{name} must return a binary for #{subject}, got: #{inspect(other)}"}
@@ -357,6 +364,10 @@ defmodule AgentCall.Dispatch do
       {:error,
        "format_result/#{format_arity(format_result)} #{kind} for #{subject}: #{inspect(value)}"}
   end
+
+  # A capture compares by identity, so this recognises the function this library
+  # installed rather than any renderer that happens to behave the same.
+  defp library_renderer?(renderer), do: renderer == (&AgentCall.default_format/2)
 
   defp format_arity(format_result) when is_function(format_result, 2), do: 2
   defp format_arity(_format_result), do: 1
