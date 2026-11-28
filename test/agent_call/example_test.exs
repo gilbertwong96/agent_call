@@ -125,7 +125,7 @@ defmodule AgentCall.ExampleTest do
       if Process.alive?(store), do: Agent.stop(store)
     end)
 
-    request = %Request{model: "gpt-4o", messages: [user("checkpoint question")], tools: []}
+    request = %Request{model: "deepseek-chat", messages: [user("checkpoint question")], tools: []}
 
     checkpoint = %Checkpoint{
       version: 1,

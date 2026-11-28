@@ -24,11 +24,11 @@ defmodule AgentCall.Example do
 
   @thread_approval_limit 8
 
-  defmodule OpenAI do
-    @moduledoc "The README's provider: OpenAI Chat over the canonical IR."
+  defmodule DeepSeek do
+    @moduledoc "The README's provider: DeepSeek over the OpenAI Chat codec."
 
     use LlmCall.Provider,
-      base_url: "https://api.openai.com",
+      base_url: "https://api.deepseek.com",
       auth: :bearer,
       codecs: [chat: LlmCall.Dialect.OpenAI.Chat]
   end
@@ -284,7 +284,7 @@ defmodule AgentCall.Example do
     # callback-failure path but ToolCall's validator warns on it.
     @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
     def research(topic) when is_binary(topic) do
-      client = AgentCall.Example.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+      client = DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
 
       research(topic, client,
         on_event: &log_event/1,
@@ -304,7 +304,7 @@ defmodule AgentCall.Example do
             {:ok, String.t()} | {:error, tuple()}
     def research(topic, %LlmCall.Client{} = client, opts) when is_binary(topic) do
       request = %LlmCall.Request{
-        model: "gpt-4o",
+        model: "deepseek-chat",
         messages: [],
         tools: [AgentCall.Example.Weather]
       }
@@ -327,7 +327,7 @@ defmodule AgentCall.Example do
   """
   @spec ask(String.t()) :: AgentCall.outcome()
   def ask(question) when is_binary(question) do
-    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    client = DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
 
     AgentCall.run(client, request(question, [Weather, AskUser]),
       max_steps: 6,
@@ -367,7 +367,7 @@ defmodule AgentCall.Example do
   """
   @spec journal(String.t(), pid()) :: AgentCall.outcome()
   def journal(question, store) when is_binary(question) do
-    journal(question, store, OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")))
+    journal(question, store, DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY")))
   end
 
   @doc false
@@ -397,7 +397,7 @@ defmodule AgentCall.Example do
     failure = :atomics.new(1, [])
 
     AgentCall.resume_checkpoint(
-      OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")),
+      DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY")),
       checkpoint,
       max_steps: 6,
       on_event: &journal_event(&1, store, failure),
@@ -416,7 +416,7 @@ defmodule AgentCall.Example do
   approval pauses until the thread reaches a non-approval outcome or the
   example's approval-attempt limit (override it with the third argument).
   `thread/3` takes `(question, client, approval_limit)`; pass `nil` for the
-  client to keep the default OpenAI client.
+  client to keep the default DeepSeek client.
   """
   @spec thread(String.t(), LlmCall.Client.t() | nil, non_neg_integer()) ::
           AgentCall.outcome() | {:error, {:thread_load, term()}}
@@ -485,7 +485,7 @@ defmodule AgentCall.Example do
     do: resume_with(pending, input: {:cancel, reason})
 
   defp resume_with(pending, decision) do
-    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    client = DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
 
     AgentCall.resume(
       client,
@@ -499,7 +499,7 @@ defmodule AgentCall.Example do
   defp report(%AgentCall.Event{type: type}), do: IO.inspect(type)
 
   defp run_thread(store, snapshot, decision, client) do
-    client = client || OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    client = client || DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
     failure = :atomics.new(1, [])
 
     on_event = fn event -> thread_write(store, event, failure) end
@@ -596,7 +596,7 @@ defmodule AgentCall.Example do
   defp thread_outcome(outcome, _store, _failure), do: outcome
 
   defp thread_request(messages) do
-    %LlmCall.Request{model: "gpt-4o", messages: messages, tools: [Weather]}
+    %LlmCall.Request{model: "deepseek-chat", messages: messages, tools: [Weather]}
   end
 
   defp user(text) do
@@ -630,7 +630,7 @@ defmodule AgentCall.Example do
 
   defp request(question, tools) do
     %LlmCall.Request{
-      model: "gpt-4o",
+      model: "deepseek-chat",
       messages: [
         %LlmCall.Message{
           role: :user,
