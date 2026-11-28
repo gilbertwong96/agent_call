@@ -62,12 +62,14 @@ defmodule AgentCall do
   caller's responsibility; `on_event:` stays in the loop's process. `run_id:`
   is the run's correlation id, generated when omitted.
 
-  The request's exact fields and its `messages`/`tools` lists are checked before
-  the first event; a malformed request is a `:configuration` error.
+  The request's exact fields and its nested `messages`/`tools` shapes are
+  checked before the first event; an improper list, a fake nested struct or
+  another malformed request is a `:configuration` error.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
     with :ok <- check_request_fields("request", request),
+         :ok <- validate_request(request),
          {:ok, config} <- Options.run(opts),
          {:ok, tools} <- Dispatch.map(request.tools) do
       Telemetry.run(config, fn ->
@@ -450,6 +452,13 @@ defmodule AgentCall do
     check_request_fields("Pending.request", request)
   end
 
+  defp validate_request(request) do
+    case Checkpoint.validate_term(request) do
+      :ok -> :ok
+      {:error, reason} -> {:error, configuration("request shape is invalid: #{inspect(reason)}")}
+    end
+  end
+
   # A struct tag alone is not a request: a decoded or hand-built map can carry
   # `__struct__` without the fields the loop reads. Require the request's exact
   # fields and the two lists the loop uses, so `request.tools` and
@@ -459,7 +468,7 @@ defmodule AgentCall do
 
     if is_struct(request, LlmCall.Request) and
          Enum.sort(Map.keys(request)) == fields and
-         is_list(request.messages) and is_list(request.tools) do
+         proper_list?(request.messages) and proper_list?(request.tools) do
       :ok
     else
       {:error, configuration("#{name} is not a %LlmCall.Request{} with messages and tools lists")}

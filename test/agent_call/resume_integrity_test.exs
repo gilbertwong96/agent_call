@@ -64,6 +64,34 @@ defmodule AgentCall.ResumeIntegrityTest do
     )
   end
 
+  defp turn_input(overrides) do
+    input = %AgentCall.Input{
+      source: :policy,
+      target: :turn,
+      call: nil,
+      spec: nil,
+      prompt: %{},
+      inserted_at: DateTime.utc_now()
+    }
+
+    Map.merge(
+      %Pending{
+        kind: :input,
+        request: request(),
+        input: input,
+        transcript: [message("hi")],
+        results: [],
+        remaining: [],
+        steps: 1,
+        tool_calls: 0,
+        usage: nil,
+        last_usage: nil,
+        run_id: "run-1"
+      },
+      Map.new(overrides)
+    )
+  end
+
   test "resume rejects a Pending missing its request instead of crashing" do
     pending = %{__struct__: Pending, kind: :approval}
 
@@ -155,5 +183,92 @@ defmodule AgentCall.ResumeIntegrityTest do
 
     assert {:error, %Error{kind: :configuration}} =
              AgentCall.run(%LlmCall.Client{}, request, [])
+  end
+
+  test "run rejects an improper tools list instead of crashing" do
+    request = %Request{
+      model: "test",
+      messages: [message("hi")],
+      tools: [AgentCall.TestTools.Echo | :tail]
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request, [])
+  end
+
+  test "run rejects an improper messages list instead of crashing" do
+    request = %Request{
+      model: "test",
+      messages: [message("hi") | :tail],
+      tools: []
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request, [])
+  end
+
+  test "run rejects a fake nested Message instead of misreporting a provider error" do
+    request = %Request{model: "test", messages: [%{__struct__: Message}], tools: []}
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request, [])
+  end
+
+  test "turn-input resume checks the budget before formatting the answer" do
+    parent = self()
+    pending = turn_input(steps: 1)
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: :budget} = result} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               max_steps: 1,
+               format_result: fn _ ->
+                 send(parent, :formatted)
+                 "x"
+               end
+             )
+
+    refute_received :formatted
+    assert result.transcript == pending.transcript
+  end
+
+  test "Checkpoint.load rejects a ToolResult with non-text content" do
+    bad_result = %LlmCall.ToolResult{
+      call_id: "call_1",
+      name: "echo",
+      content: :bad,
+      is_error: false
+    }
+
+    pending = pending(results: [bad_result], remaining: [])
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :pending, payload: pending})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
+  test "resume rejects a ToolResult with a non-boolean is_error" do
+    call1 = call("call_1", "echo", %{"text" => "one"})
+    call2 = call("call_2", "echo", %{"text" => "two"})
+
+    bad_result = %LlmCall.ToolResult{
+      call_id: call1.id,
+      name: call1.name,
+      content: "one",
+      is_error: :bad
+    }
+
+    pending = %{
+      pending(request: request([AgentCall.TestTools.Echo]))
+      | approval: approval(call2),
+        transcript: [assistant([call1, call2])],
+        results: [bad_result, nil],
+        remaining: [call2],
+        tool_calls: 1
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
   end
 end

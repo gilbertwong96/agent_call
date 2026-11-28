@@ -409,7 +409,11 @@ defmodule AgentCall.Loop do
   defp resume_input(state, %Pending{input: %Input{target: :turn}} = pending) do
     case state.config.input do
       {:answer, value} ->
-        resume_turn(state, value)
+        if state.steps + 1 > state.config.max_steps do
+          finish(state, {:exhausted, halt_result(state, nil, pending.transcript, :budget)})
+        else
+          resume_turn(state, value)
+        end
 
       {:cancel, reason} ->
         finish(
