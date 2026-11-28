@@ -37,6 +37,65 @@ defmodule AgentCall.ExampleTest do
     assert [_, _] = TestHTTPServer.requests()
   end
 
+  test "thread/3 stops after the configured approval attempt limit" do
+    server = TestHTTPServer.start()
+    on_exit(fn -> TestHTTPServer.stop(server) end)
+
+    tool_call = response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"}))
+    TestHTTPServer.put_responses([tool_call, tool_call])
+
+    assert {:pending, %AgentCall.Pending{kind: :approval}} =
+             Example.thread("Compare the weather", TestProvider.for_test(), 1)
+
+    assert [_, _] = TestHTTPServer.requests()
+  end
+
+  test "ThreadStore returns errors for a non-Agent store" do
+    assert {:error, _reason} = Example.ThreadStore.load(:not_a_store)
+
+    assert {:error, _reason} =
+             Example.ThreadStore.append(:not_a_store, %AgentCall.Event{type: :run_started})
+  end
+
+  test "ThreadStore keeps the event history bounded" do
+    {:ok, store} = Example.ThreadStore.start_link()
+    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
+
+    for _ <- 1..101 do
+      :ok = Example.ThreadStore.append(store, %AgentCall.Event{type: :run_started})
+    end
+
+    assert Enum.count_until(:sys.get_state(store).events, 101) == 100
+  end
+
+  test "Journal latest_checkpoint filters by run_id" do
+    {:ok, store} = Example.Journal.start_link()
+    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
+
+    :ok = Example.Journal.append(store, %{run_id: "run-a", type: :checkpoint, payload: :a})
+    :ok = Example.Journal.append(store, %{run_id: "run-b", type: :checkpoint, payload: :b})
+
+    assert %{run_id: "run-a"} = Example.Journal.latest_checkpoint(store, "run-a")
+    assert %{run_id: "run-b"} = Example.Journal.latest_checkpoint(store)
+    assert nil == Example.Journal.latest_checkpoint(store, "missing")
+  end
+
+  test "Journal keeps the entry history bounded" do
+    {:ok, store} = Example.Journal.start_link()
+    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
+
+    for index <- 1..1001 do
+      :ok =
+        Example.Journal.append(store, %{
+          run_id: "run-#{index}",
+          type: :result,
+          payload: index
+        })
+    end
+
+    assert Enum.count_until(:sys.get_state(store).entries, 1001) == 1000
+  end
+
   test "thread/2 resumes multiple approval pauses" do
     server = TestHTTPServer.start()
     on_exit(fn -> TestHTTPServer.stop(server) end)

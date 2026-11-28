@@ -13,7 +13,8 @@ defmodule AgentCall.Example do
   `run/3`, `resume/3` or `resume_checkpoint/3`, forwards the caller's decision
   to `resume/3` and accepts an optional client; `thread/2` starts and stops the
   store it uses, takes the fresh thread's messages path and grants approval
-  pauses until a non-approval outcome or its attempt limit. `Research.research/1` is the README's agent tool, an ordinary
+  pauses until a non-approval outcome or its attempt limit; `thread/3` exposes
+  that limit. `Research.research/1` is the README's agent tool, an ordinary
   `ToolCall` module that runs a complete inner agent with
   `AgentCall.AgentTool.run/4`; `Research.research/2` accepts an injected client.
   The module is compiled, never invoked, so it makes no call on its own.
@@ -78,9 +79,12 @@ defmodule AgentCall.Example do
     writes from `on_event:`.
 
     The library never starts, owns or writes it. `latest_checkpoint/1` returns
-    the resume point after a completed tool turn; a real adapter also queries by
-    `run_id`, type and retention policy.
+    the resume point after a completed tool turn; `latest_checkpoint/2` filters
+    by `run_id`. Entries are capped at 1,000 in this example; a real adapter
+    also owns retention, compaction and type queries.
     """
+
+    @max_entries 1_000
 
     @type entry :: %{
             seq: pos_integer(),
@@ -97,20 +101,24 @@ defmodule AgentCall.Example do
       Agent.update(store, fn state ->
         seq = state.seq + 1
 
-        %{
-          state
-          | seq: seq,
-            entries: state.entries ++ [%{seq: seq, run_id: run_id, type: type, payload: payload}]
-        }
+        entries =
+          Enum.take(
+            state.entries ++ [%{seq: seq, run_id: run_id, type: type, payload: payload}],
+            -@max_entries
+          )
+
+        %{state | seq: seq, entries: entries}
       end)
     end
 
-    @spec latest_checkpoint(pid()) :: entry() | nil
-    def latest_checkpoint(store) do
+    @spec latest_checkpoint(pid(), String.t() | nil) :: entry() | nil
+    def latest_checkpoint(store, run_id \\ nil) do
       store
       |> Agent.get(fn state -> state.entries end)
       |> Enum.reverse()
-      |> Enum.find(&(&1.type == :checkpoint))
+      |> Enum.find(fn entry ->
+        entry.type == :checkpoint and (is_nil(run_id) or entry.run_id == run_id)
+      end)
     end
   end
 
@@ -121,14 +129,16 @@ defmodule AgentCall.Example do
 
     This is caller code, not library code. `load/1` returns the snapshot and
     `append/2` stores the record; checkpoint and pause events project into the
-    snapshot, so the next `load/1` can choose the resume path. A dead store
-    returns `{:error, reason}` instead of exiting, so the caller sees one
-    failure shape; a store that raises or exits is still caught by the caller.
+    snapshot, so the next `load/1` can choose the resume path. A dead, raising
+    or exiting store returns `{:error, reason}` instead of escaping. The
+    example keeps at most 100 events; retention is otherwise the caller's job.
     """
 
     @behaviour AgentCall.Thread
 
     alias AgentCall.{Checkpoint, Event, Pending, Result}
+
+    @max_events 100
 
     @doc "Starts the caller's thread store, empty."
     @spec start_link() :: Agent.on_start()
@@ -142,16 +152,22 @@ defmodule AgentCall.Example do
     @spec load(Agent.agent()) :: {:ok, AgentCall.Thread.snapshot()} | {:error, term()}
     def load(store) do
       {:ok, Agent.get(store, &snapshot/1)}
+    rescue
+      exception -> {:error, exception}
     catch
       :exit, reason -> {:error, reason}
+      kind, reason -> {:error, {kind, reason}}
     end
 
     @impl AgentCall.Thread
     @spec append(Agent.agent(), AgentCall.Thread.thread_record()) :: :ok | {:error, term()}
     def append(store, record) do
       Agent.update(store, &put_record(&1, record))
+    rescue
+      exception -> {:error, exception}
     catch
       :exit, reason -> {:error, reason}
+      kind, reason -> {:error, {kind, reason}}
     end
 
     @doc "Seeds the thread's model-visible messages before its first run."
@@ -182,7 +198,9 @@ defmodule AgentCall.Example do
     end
 
     defp put_record(state, %Event{} = event) do
-      %{state | events: state.events ++ [event]}
+      events = Enum.take(state.events ++ [event], -@max_events)
+
+      %{state | events: events}
       |> project(event)
     end
 
@@ -337,17 +355,20 @@ defmodule AgentCall.Example do
   turn. The seeded request's `Weather` tool is approval-gated: the fresh
   thread's first run takes the messages path and pauses. This form grants
   approval pauses until the thread reaches a non-approval outcome or the
-  example's approval-attempt limit.
+  example's approval-attempt limit (override it with the third argument).
+  `thread/3` takes `(question, client, approval_limit)`; pass `nil` for the
+  client to keep the default OpenAI client.
   """
-  @spec thread(String.t(), LlmCall.Client.t() | nil) ::
+  @spec thread(String.t(), LlmCall.Client.t() | nil, non_neg_integer()) ::
           AgentCall.outcome() | {:error, {:thread_load, term()}}
-  def thread(question, client \\ nil) when is_binary(question) do
+  def thread(question, client \\ nil, approval_limit \\ @thread_approval_limit)
+      when is_binary(question) do
     {:ok, store} = ThreadStore.start_link()
 
     try do
       :ok = ThreadStore.seed(store, [user(question)])
 
-      resume_threads(store, client, @thread_approval_limit)
+      resume_threads(store, client, approval_limit)
     after
       Agent.stop(store)
     end
