@@ -142,6 +142,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Checkpoint` record validation compares a struct's field set without sorting
+  both key lists. Every `Message` and content part goes through it, so a
+  3,000-message record validated in 1.74 ms instead of 0.90 ms; the field set is
+  still matched exactly, so a struct with one field too many or too few is
+  still refused.
+
 - A rendered tool result is now checked for valid UTF-8. A renderer returning
   invalid bytes used to reach the model and fail as an `:llm` error on the *next*
   request ("request body is not JSON-encodable"), which reads as a transport

@@ -529,8 +529,16 @@ defmodule AgentCall.Checkpoint do
     with :ok <- shape(key, portable?), do: shape(value, portable?)
   end
 
+  # Struct equality here means "exactly the fields of its module": a struct
+  # carrying one field too many is a different shape and must be refused.
+  #
+  # Comparing sorted key lists works but sorts twice per call, and every Message
+  # and every content part goes through it — a 3,000-message record is tens of
+  # thousands of those. Comparing sizes first rejects most mismatches in one
+  # step, and `is_map_key/2` over the smaller map decides the rest.
   defp same_keys?(left, right) do
-    left |> Map.keys() |> Enum.sort() == right |> Map.keys() |> Enum.sort()
+    map_size(left) == map_size(right) and
+      Enum.all?(:maps.keys(left), &is_map_key(right, &1))
   end
 
   defp shape_list([], _portable?), do: :ok

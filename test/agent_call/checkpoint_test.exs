@@ -133,6 +133,58 @@ defmodule AgentCall.CheckpointTest do
     assert Checkpoint.load(:not_a_binary) == {:error, :invalid}
   end
 
+  describe "exact field sets" do
+    test "a record with an extra field is not the record it claims to be" do
+      # Every `shape/2` clause pins the exact field set, so a struct carrying
+      # one more field is refused rather than read with the extra ignored.
+      checkpoint = checkpoint()
+      extra = Map.put(checkpoint, :hidden, :state)
+
+      assert Checkpoint.validate(extra) == {:error, {:shape, Checkpoint}}
+      assert_raise ArgumentError, ~r/invalid checkpoint record/, fn -> Checkpoint.dump(extra) end
+    end
+
+    test "a record missing one field is not the record it claims to be" do
+      checkpoint = checkpoint()
+      missing = Map.delete(checkpoint, :usage)
+
+      assert Checkpoint.validate(missing) == {:error, {:shape, Checkpoint}}
+    end
+
+    test "a nested content part with an extra field is refused" do
+      image = %Content.Image{source: {:url, "https://example.test/a.png"}}
+      patched = Map.put(image, :alpha, 1)
+
+      messages = [%Message{role: :user, content: [patched]}]
+      record = checkpoint(messages: messages)
+
+      assert Checkpoint.validate(record) == {:error, {:shape, Checkpoint}}
+    end
+
+    test "a nested content part missing a field is refused" do
+      text = %Content.Text{text: "hello"}
+      patched = Map.delete(text, :text)
+
+      messages = [%Message{role: :user, content: [patched]}]
+      record = checkpoint(messages: messages)
+
+      assert Checkpoint.validate(record) == {:error, {:shape, Checkpoint}}
+    end
+
+    test "the field set is matched, not the field order or the keys' naming" do
+      # A struct whose keys happen to be the same count but a different set must
+      # still be refused: this is what separates a field-set check from a
+      # `map_size/1` shortcut.
+      text = %Content.Text{text: "hello"}
+      renamed = text |> Map.delete(:text) |> Map.put(:value, "hello")
+
+      messages = [%Message{role: :user, content: [renamed]}]
+      record = checkpoint(messages: messages)
+
+      assert Checkpoint.validate(record) == {:error, {:shape, Checkpoint}}
+    end
+  end
+
   test "a top-level fake struct is not a record" do
     fake_pending = %{__struct__: Pending}
     fake_checkpoint = %{__struct__: Checkpoint, version: 1}
@@ -259,21 +311,22 @@ defmodule AgentCall.CheckpointTest do
     }
   end
 
-  defp checkpoint do
+  defp checkpoint(opts \\ []) do
     call = %ToolCall{id: "call_3", name: "echo", arguments: %{"text" => "three"}}
 
     %Checkpoint{
       version: 1,
       run_id: "run_checkpoint",
       request: request(),
-      transcript: [
-        %Message{role: :user, content: [%Content.Text{text: "ping"}]},
-        %Message{role: :assistant, content: [call]},
-        %Message{
-          role: :user,
-          content: [%ToolResult{call_id: "call_3", name: "echo", content: "three"}]
-        }
-      ],
+      transcript:
+        Keyword.get(opts, :messages, [
+          %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+          %Message{role: :assistant, content: [call]},
+          %Message{
+            role: :user,
+            content: [%ToolResult{call_id: "call_3", name: "echo", content: "three"}]
+          }
+        ]),
       steps: 2,
       tool_calls: 3,
       usage: %Usage{input_tokens: 20, output_tokens: 4, total_tokens: 24},
