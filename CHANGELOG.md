@@ -155,6 +155,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the text that is sent, so a capped result costs the cap rather than the
   renderer's output, and it applies to a turn answer as well as a tool result —
   the message names which one.
+- A renderer result that is not valid UTF-8 is now refused at every size. Over
+  the cap, truncation backed off one byte at a time until the prefix validated,
+  which for bytes that were never UTF-8 meant backing off to nothing: a 100 KB
+  malformed result reached the model as `"(no output)"` instead of an error, and
+  the back-off rescanned the prefix at every step. `default_format/2` now formats
+  without truncating, so the dispatch step cuts once, and the UTF-8 check refuses
+  the value consistently.
 
 - Resume records are checked before a run: a malformed top-level `Pending`,
   positional results/remaining mismatch, a `Usage` field that is not `nil` or a

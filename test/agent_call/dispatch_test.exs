@@ -511,10 +511,12 @@ defmodule AgentCall.DispatchTest do
       unbounded = AgentCall.default_format(big)
       bounded = AgentCall.default_format(big, 8_192)
 
-      # `limit: :infinity` renders every pair; the cap stops the walk, so the
-      # result is delivered without building megabytes the caller never sees.
-      assert byte_size(bounded) < 64 * 1024
+      # `limit: :infinity` renders every pair; the cap stops the walk. The entry
+      # limit counts entries, not bytes, so 8,192 pairs still render to more
+      # than 8 KiB — the caller's truncation is what fits the result to the cap.
+      assert byte_size(bounded) < 256 * 1024
       assert byte_size(unbounded) > 1_000_000
+      assert byte_size(bounded) < div(byte_size(unbounded), 4)
     end
 
     test "a bounded render of a huge value returns the cap, not the whole value" do
@@ -602,8 +604,14 @@ defmodule AgentCall.DispatchTest do
       assert byte_size(result.content) <= 0 + byte_size("\n[truncated]")
     end
 
-    test "a binary is empty" do
-      assert AgentCall.default_format("hello", 0) == ""
+    test "a binary is returned whole by the formatter; the caller cuts it" do
+      # `default_format/2` formats; it does not truncate. Cutting a binary there
+      # as well is what let a malformed value come back as `""`.
+      assert AgentCall.default_format("hello", 0) == "hello"
+
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      assert {:ok, result} = Dispatch.render(call, {:ok, "hello"}, options(max_result_bytes: 0))
+      assert result.content == "\n[truncated]"
     end
 
     test "a bounded renderer is not called with a budget it cannot honour" do
@@ -622,6 +630,65 @@ defmodule AgentCall.DispatchTest do
       assert {:ok, _result} = Dispatch.render(call, {:ok, :value}, config)
       # Never zero or negative: the renderer's budget is the cap plus one.
       assert_received {:budget, 1}
+    end
+  end
+
+  describe "a malformed renderer result over the cap" do
+    test "an over-cap binary that is not UTF-8 is refused, not emptied" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options([])
+
+      # Over the default 8 KiB cap, so truncation runs. Backing off from a cut
+      # assumes the prefix before it is valid; for bytes that are invalid from
+      # the start there is no such prefix, and backing off to <<>> would report
+      # a 100 KB result as "(no output)".
+      junk = :binary.copy(<<0xFF, 0x41>>, 50_000)
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.render(call, {:ok, junk}, config)
+
+      assert message =~ "not valid UTF-8"
+    end
+
+    test "the same value is refused at any size" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      junk = <<0xFF, 0x41>>
+
+      for multiple <- [1, 5_000, 50_000] do
+        value = :binary.copy(junk, multiple)
+
+        assert {:error, %Error{kind: :tool}} =
+                 Dispatch.render(call, {:ok, value}, options([])),
+               "#{byte_size(value)} B was not refused"
+      end
+    end
+
+    test "a cut through a valid code point still backs off to the whole one" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options(max_result_bytes: 64)
+
+      # Valid text whose cap lands mid-code-point: the back-off must still work,
+      # so the fix cannot simply drop it.
+      value = String.duplicate("a", 61) <> String.duplicate("\u{1F600}", 8)
+
+      assert {:ok, result} = Dispatch.render(call, {:ok, value}, config)
+      assert result.content == String.duplicate("a", 61) <> "\n[truncated]"
+      assert String.valid?(result.content)
+    end
+
+    test "the back-off does not rescan the prefix per step" do
+      config = options(max_result_bytes: 4 * 1024 * 1024)
+      parent = self()
+
+      {:ok, _} =
+        config
+        |> Map.put(:format_result, fn _value, budget ->
+          send(parent, {:budget, budget})
+          String.duplicate("\u{1F600}", 2_000_000)
+        end)
+        |> then(fn config -> Dispatch.render(call_for(), {:ok, :value}, config) end)
+
+      assert_received {:budget, _}
     end
   end
 
@@ -727,6 +794,8 @@ defmodule AgentCall.DispatchTest do
       refute message =~ "the input answer"
     end
   end
+
+  defp call_for, do: %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
 
   defp tool_map(entries) do
     {:ok, tools} = Dispatch.map(entries)

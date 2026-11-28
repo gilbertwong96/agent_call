@@ -436,6 +436,13 @@ anything is necessarily over budget and a value that fits is never elided. One
 large entry can still overrun it, and the result is then cut and marked as
 usual. `default_format/2` is that bounded renderer, and it is the default.
 
+`default_format/2` formats and does not truncate. A binary is returned whole: it
+is already rendered text, and cutting it is the dispatch step's job, which owns
+the code-point boundary and the marker. Keeping the cut out of the formatter is
+what lets the formatter keep its `String.t()` contract — a value that is not
+UTF-8 has no rendered text to return, and the dispatch step is where that can be
+reported as a `:tool` error naming the call.
+
 The 1-arity form remains for a renderer that owns its own budget; it renders the
 whole value and the result is truncated afterwards.
 

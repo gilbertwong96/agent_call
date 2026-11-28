@@ -363,7 +363,8 @@ Three options extend the same loop without a new outcome:
   capped by `max_result_bytes:` (default 8 KiB). The default is
   `AgentCall.default_format/2`, a two-arity renderer that also receives the
   byte budget and bounds its own walk instead of building a string that would be
-  truncated. A one-arity renderer is still accepted and renders the whole value;
+  truncated. It formats; it does not truncate — the cap and the truncation
+  marker are applied once, by the dispatch step. A one-arity renderer is still accepted and renders the whole value;
   the result is truncated afterwards either way. Both forms must return a
   binary: a renderer that returns something else, returns bytes that are not
   valid UTF-8, raises, throws or exits after the tool ran is a `:tool` error

@@ -243,19 +243,20 @@ defmodule AgentCall do
   def default_format(value, :infinity) when is_binary(value), do: value
   def default_format(value, :infinity), do: uninspect(value)
 
-  def default_format(value, max_bytes) when is_binary(value) do
-    binary_prefix(value, max_bytes)
-  end
+  # A binary is already rendered text; bounding it is the caller's truncation
+  # step, which owns the code-point boundary and the marker. Cutting here as
+  # well let this function meet a value that was never text: there is no
+  # `String.t()` to return then, and returning `""` reported a large malformed
+  # result as no output.
+  def default_format(value, _max_bytes) when is_binary(value), do: value
 
   def default_format(value, max_bytes) when is_integer(max_bytes) and max_bytes > 0 do
     # `limit` counts *entries*, not bytes, so a container of large entries can
-    # still overrun the budget in one element; the rendered text is cut to it
-    # here. The entry limit is the budget itself and no smaller: every entry
-    # renders to at least one byte, so a rendering that elided anything is
-    # necessarily over budget. A smaller limit would elide a value that fits.
-    value
-    |> uninspect(limit: max_bytes, printable_limit: max_bytes)
-    |> binary_prefix(max_bytes)
+    # still overrun the budget in one element; the caller cuts the text to it.
+    # The entry limit is the budget itself and no smaller: every entry renders
+    # to at least one byte, so a rendering that elided anything is necessarily
+    # over budget, and a smaller limit would elide a value that fits.
+    uninspect(value, limit: max_bytes, printable_limit: max_bytes)
   end
 
   @doc """
@@ -266,28 +267,8 @@ defmodule AgentCall do
   @spec default_format(term()) :: String.t()
   def default_format(value), do: default_format(value, :infinity)
 
-  defp uninspect(value, opts \\ [])
-
-  defp uninspect(value, opts) do
+  defp uninspect(value, opts \\ []) do
     inspect(value, [printable_limit: :infinity, limit: :infinity] ++ opts)
-  end
-
-  defp binary_prefix(value, max_bytes) when byte_size(value) <= max_bytes, do: value
-
-  defp binary_prefix(value, max_bytes) do
-    value
-    |> binary_part(0, max_bytes)
-    |> utf8_prefix()
-  end
-
-  # An inspected binding is ASCII but a string in the value is not, so a cut can
-  # land inside a code point; back off to the last whole one.
-  defp utf8_prefix(prefix) do
-    if String.valid?(prefix) do
-      prefix
-    else
-      utf8_prefix(binary_part(prefix, 0, byte_size(prefix) - 1))
-    end
   end
 
   # Validation has already run, so this is the first event of every accepted

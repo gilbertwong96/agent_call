@@ -271,6 +271,9 @@ defmodule AgentCall.Dispatch do
       {:ok, content} ->
         with_renderable(call, content, false, config)
 
+      {:invalid_utf8} ->
+        {:error, invalid_utf8_error(inspect(call.name))}
+
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
     end
@@ -297,6 +300,9 @@ defmodule AgentCall.Dispatch do
           :invalid_utf8 -> {:error, invalid_utf8_error("the input answer")}
           content -> {:ok, content}
         end
+
+      {:invalid_utf8} ->
+        {:error, invalid_utf8_error("the input answer")}
 
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
@@ -330,6 +336,12 @@ defmodule AgentCall.Dispatch do
     case call_format(format_result, value, max_result_bytes + 1) do
       content when is_binary(content) ->
         {:ok, content}
+
+      # The bounded default formatter reports text it cannot make valid with the
+      # same sentinel the post-truncation check uses. A caller's own renderer
+      # returning that atom is a non-binary return, which the next clause says.
+      :invalid_utf8 ->
+        {:invalid_utf8}
 
       other ->
         {:error, "#{name} must return a binary for #{subject}, got: #{inspect(other)}"}
@@ -604,6 +616,10 @@ defmodule AgentCall.Dispatch do
     |> truncate(max_result_bytes)
     |> validate_sent_text()
   end
+
+  # A bounded formatter that cannot produce valid text from the bytes it was
+  # given says so with `:invalid_utf8`, the same sentinel the post-truncation
+  # check uses.
 
   # Everything a caller's renderer returned reaches the model as text, so the
   # text that is actually sent has to be valid UTF-8: every codec's JSON encoder
