@@ -1,8 +1,8 @@
 defmodule AgentCall.ExampleTest do
   use ExUnit.Case, async: true
 
-  alias AgentCall.{Example, Fixtures, TestHTTPServer, TestProvider}
-  alias LlmCall.{Content, Message, Response, ToolResult}
+  alias AgentCall.{Checkpoint, Example, Fixtures, TestHTTPServer, TestProvider}
+  alias LlmCall.{Content, Message, Request, Response, ToolResult}
 
   defp user(text), do: %Message{role: :user, content: [%Content.Text{text: text}]}
 
@@ -35,6 +35,67 @@ defmodule AgentCall.ExampleTest do
 
     assert Response.text(response) == "done"
     assert [_, _] = TestHTTPServer.requests()
+  end
+
+  test "thread/2 resumes multiple approval pauses" do
+    server = TestHTTPServer.start()
+    on_exit(fn -> TestHTTPServer.stop(server) end)
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"})),
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Sydney"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, %AgentCall.Result{response: %Response{} = response}} =
+             Example.thread("Compare the weather", TestProvider.for_test())
+
+    assert Response.text(response) == "done"
+    assert [_, _, _] = TestHTTPServer.requests()
+  end
+
+  test "resume_thread/3 runs the checkpoint branch" do
+    server = TestHTTPServer.start()
+    {:ok, store} = Example.ThreadStore.start_link()
+
+    on_exit(fn ->
+      TestHTTPServer.stop(server)
+      if Process.alive?(store), do: Agent.stop(store)
+    end)
+
+    request = %Request{model: "gpt-4o", messages: [user("checkpoint question")], tools: []}
+
+    checkpoint = %Checkpoint{
+      version: 1,
+      run_id: "run-checkpoint",
+      request: request,
+      transcript: [user("checkpoint question")],
+      steps: 0,
+      tool_calls: 0,
+      usage: nil,
+      last_usage: nil
+    }
+
+    :ok = Example.ThreadStore.append(store, checkpoint)
+    TestHTTPServer.put_response(response(Fixtures.openai_chat_text("checkpoint answer")))
+
+    assert {:ok, %AgentCall.Result{} = result} =
+             Example.resume_thread(store, [], TestProvider.for_test())
+
+    assert Response.text(result.response) == "checkpoint answer"
+
+    assert %{pending: nil, result: %AgentCall.Result{}} =
+             Example.ThreadStore.load(store) |> elem(1)
+
+    assert [_] = TestHTTPServer.requests()
+  end
+
+  test "resume_thread/3 returns a load error for a dead store" do
+    {:ok, store} = Example.ThreadStore.start_link()
+    Agent.stop(store)
+
+    assert {:error, {:thread_load, _reason}} =
+             Example.resume_thread(store, [], %LlmCall.Client{})
   end
 
   test "resume_thread/3 forwards a caller decision to the pending" do

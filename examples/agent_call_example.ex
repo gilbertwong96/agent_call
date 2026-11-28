@@ -12,12 +12,14 @@ defmodule AgentCall.Example do
   `resume_thread/3` loads a caller-owned `ThreadStore` snapshot, chooses
   `run/3`, `resume/3` or `resume_checkpoint/3`, forwards the caller's decision
   to `resume/3` and accepts an optional client; `thread/2` starts and stops the
-  store it uses, takes the fresh thread's messages path and resumes its approval
-  pause once. `Research.research/1` is the README's agent tool, an ordinary
+  store it uses, takes the fresh thread's messages path and grants approval
+  pauses until a non-approval outcome or its attempt limit. `Research.research/1` is the README's agent tool, an ordinary
   `ToolCall` module that runs a complete inner agent with
   `AgentCall.AgentTool.run/4`; `Research.research/2` accepts an injected client.
   The module is compiled, never invoked, so it makes no call on its own.
   """
+
+  @thread_approval_limit 8
 
   defmodule OpenAI do
     @moduledoc "The README's provider: OpenAI Chat over the canonical IR."
@@ -330,11 +332,12 @@ defmodule AgentCall.Example do
   @doc """
   Runs one question in a thread, starting and stopping the caller's store.
 
-  `resume_thread/2` is the composable form: the caller keeps the store and
+  `resume_thread/3` is the composable form: the caller keeps the store and
   passes it back with the decision when the thread pauses, or after another
   turn. The seeded request's `Weather` tool is approval-gated: the fresh
-  thread's first run takes the messages path and pauses, and this form resumes
-  that pause once with `approval: :granted`.
+  thread's first run takes the messages path and pauses. This form grants
+  approval pauses until the thread reaches a non-approval outcome or the
+  example's approval-attempt limit.
   """
   @spec thread(String.t(), LlmCall.Client.t() | nil) ::
           AgentCall.outcome() | {:error, {:thread_load, term()}}
@@ -344,15 +347,19 @@ defmodule AgentCall.Example do
     try do
       :ok = ThreadStore.seed(store, [user(question)])
 
-      case resume_thread(store, [approval: :granted], client) do
-        {:pending, %AgentCall.Pending{kind: :approval}} ->
-          resume_thread(store, [approval: :granted], client)
-
-        outcome ->
-          outcome
-      end
+      resume_threads(store, client, @thread_approval_limit)
     after
       Agent.stop(store)
+    end
+  end
+
+  defp resume_threads(store, client, remaining) do
+    case resume_thread(store, [approval: :granted], client) do
+      {:pending, %AgentCall.Pending{kind: :approval}} when remaining > 0 ->
+        resume_threads(store, client, remaining - 1)
+
+      outcome ->
+        outcome
     end
   end
 
