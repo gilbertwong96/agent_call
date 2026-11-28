@@ -294,7 +294,7 @@ defmodule AgentCall.Dispatch do
     case format(config.format_result, value, "the input answer", config.max_result_bytes) do
       {:ok, content} ->
         case renderable(content, config.max_result_bytes) do
-          :invalid_utf8 -> {:error, invalid_utf8_error()}
+          :invalid_utf8 -> {:error, invalid_utf8_error("the input answer")}
           content -> {:ok, content}
         end
 
@@ -579,19 +579,22 @@ defmodule AgentCall.Dispatch do
     kind, value -> {:error, tool_error(name, "#{kind} #{inspect(value)}")}
   end
 
-  defp with_renderable(call, content, is_error, config) do
+  defp with_renderable(%LlmCall.ToolCall{name: name} = call, content, is_error, config) do
     case renderable(content, config.max_result_bytes) do
-      :invalid_utf8 -> {:error, invalid_utf8_error()}
+      :invalid_utf8 -> {:error, invalid_utf8_error(inspect(name))}
       content -> {:ok, result(call, content, is_error)}
     end
   end
 
-  defp invalid_utf8_error do
+  # The subject is the same one the other renderer errors name, so a message
+  # points at the call or the answer that produced it rather than at a generic
+  # "a tool".
+  defp invalid_utf8_error(subject) do
     %Error{
       kind: :tool,
       message:
-        "a tool returned text that is not valid UTF-8; a codec cannot encode it " <>
-          "and the model cannot read it"
+        "text rendered for #{subject} is not valid UTF-8; a codec cannot encode " <>
+          "it and the model cannot read it"
     }
   end
 

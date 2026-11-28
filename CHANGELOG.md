@@ -153,7 +153,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   request ("request body is not JSON-encodable"), which reads as a transport
   problem; it is a `:tool` error naming the renderer instead. The check covers
   the text that is sent, so a capped result costs the cap rather than the
-  renderer's output.
+  renderer's output, and it applies to a turn answer as well as a tool result —
+  the message names which one.
 
 - Resume records are checked before a run: a malformed top-level `Pending`,
   positional results/remaining mismatch, a `Usage` field that is not `nil` or a

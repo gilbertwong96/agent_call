@@ -625,6 +625,50 @@ defmodule AgentCall.DispatchTest do
     end
   end
 
+  describe "every rendered path produces valid UTF-8" do
+    test "an error reason keeps invalid bytes as escaped text" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options([])
+
+      # `inspect/1` is what renders a reason, so an invalid byte arrives as
+      # `<<255>>` text instead of reaching the codec.
+      assert {:ok, result} = Dispatch.render(call, {:error, <<0xFF>>}, config)
+      assert result.is_error
+      assert String.valid?(result.content)
+      assert result.content == "<<255>>"
+    end
+
+    test "an invalid argument payload keeps its bytes as escaped text" do
+      call = %LlmCall.ToolCall{
+        id: "call_1",
+        name: "echo",
+        arguments_error: {:invalid_json, <<0xFF>>}
+      }
+
+      assert {:ok, result} = Dispatch.render(call, :not_invoked, options([]))
+      assert result.is_error
+      assert String.valid?(result.content)
+      assert result.content =~ "invalid arguments:"
+    end
+
+    test "an input cancellation keeps its reason as escaped text" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      result = Dispatch.render_cancel(call, <<0xFF>>, options([]))
+
+      assert result.is_error
+      assert String.valid?(result.content)
+      assert result.content =~ ":input_cancelled"
+    end
+
+    test "a whitespace-only answer is (no output), not a truncation marker" do
+      config = options(format_result: fn _value -> "  \n\t " end)
+
+      assert {:ok, content} = Dispatch.render_value(:value, config)
+      assert content == "(no output)"
+    end
+  end
+
   describe "invalid UTF-8 in a rendered result" do
     test "a 1-arity renderer's invalid bytes are a :tool error" do
       call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
@@ -660,13 +704,27 @@ defmodule AgentCall.DispatchTest do
       assert result.is_error
     end
 
-    test "a turn answer that is not valid UTF-8 is a :tool error" do
+    test "a turn answer that is not valid UTF-8 names the answer, not a tool" do
       config = options(format_result: fn _value -> <<0xFF>> end)
 
       assert {:error, %Error{kind: :tool, message: message}} =
                Dispatch.render_value(:value, config)
 
-      assert message =~ "not valid UTF-8"
+      # The turn answer is not a tool call: a message blaming "a tool" sends the
+      # caller looking for the wrong renderer.
+      assert message =~ "the input answer"
+      refute message =~ "a tool returned"
+    end
+
+    test "a tool result that is not valid UTF-8 names the call" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options(format_result: fn _value -> <<0xFF>> end)
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.render(call, {:ok, :value}, config)
+
+      assert message =~ ~s("echo")
+      refute message =~ "the input answer"
     end
   end
 

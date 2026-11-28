@@ -419,6 +419,11 @@ to read. The check covers the text that is *sent*: a result at or under
 `max_result_bytes:` is walked once, and a longer one only as far as the cap, so
 the cost follows the result and not the renderer's return value.
 
+The message names the subject the same way the other renderer errors do: the
+tool's name for a tool result, `"the input answer"` for a turn answer. A turn
+answer is not a tool call, so blaming "a tool" would send the caller looking for
+the wrong renderer.
+
 `default_format/1` renders a binary verbatim and inspects everything else
 without printable limits — a truncated map is a different bug than a large one.
 

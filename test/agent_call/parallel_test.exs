@@ -475,6 +475,59 @@ defmodule AgentCall.ParallelTest do
     assert result.tool_calls == 2
   end
 
+  test "invalid UTF-8 in a parallel batch aborts instead of reaching the codec" do
+    TestHTTPServer.put_response(
+      tool_calls(for i <- 1..4, do: {"count", %{"text" => "x"}, "call_#{i}"})
+    )
+
+    parent = self()
+    on_event = fn event -> send(parent, {:event, event}) end
+
+    assert {:error, %Error{kind: :tool, message: message}} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Counting]),
+               format_result: fn _value -> <<0xFF>> end,
+               max_concurrency: 4,
+               on_event: on_event
+             )
+
+    assert message =~ "not valid UTF-8"
+    # The batch stops at the first failed render rather than fabricating a
+    # result the codec could not encode on the next request.
+    types = Enum.map(mailbox_events(), & &1.type)
+
+    # The assistant response lands before the wave starts, so `:step_finished`
+    # precedes the four announcements; every call is announced before any is
+    # collected, so all four are present.
+    assert Enum.take(types, 3) == [:run_started, :step_started, :step_finished]
+    assert Enum.count(types, &(&1 == :tool_call_started)) == 4
+    refute :tool_result in types
+    assert List.last(types) == :finished
+  end
+
+  test "a failed render does not stop the caller from retrying the pause" do
+    # A gated call pauses before it runs, so the pause is produced without a
+    # first model turn; the renderer is what fails on the resume.
+    TestHTTPServer.put_response(tool_calls([{"gated", %{"text" => "x"}, "call_1"}]))
+
+    {:pending, pending} =
+      AgentCall.run(TestProvider.for_test(), request([TestTools.Gated]), [])
+
+    {:error, %Error{kind: :tool}} =
+      AgentCall.resume(TestProvider.for_test(), pending,
+        approval: :granted,
+        format_result: fn _value -> <<0xFF>> end
+      )
+
+    # The pending is data, so a resume whose renderer failed can be retried; the
+    # record itself was not mutated by the failed attempt.
+    TestHTTPServer.put_response(text("done"))
+
+    assert {:ok, result} =
+             AgentCall.resume(TestProvider.for_test(), pending, approval: :granted)
+
+    assert result.tool_calls == 1
+  end
+
   test "a dispatcher :tool error in a parallel batch aborts without a fabricated result" do
     TestHTTPServer.put_responses([
       tool_calls([
