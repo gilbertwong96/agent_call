@@ -138,8 +138,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `model/provider_options/system/tool_choice/output/modalities/reasoning/params/
   stream`, invalid `ToolSpec` fields, and a `ToolCall` with invalid nullable
   fields are `:configuration` errors. A tool-target `Input.source` must be
-  `:model` or `:policy`; `spec` must be a `ToolSpec` or `nil`, and
-  `inserted_at` a `DateTime`. `ToolResult`/`ToolCall` identifiers remain nullable, as the dependency
+  `:model` or `:policy`; `spec` must be a `ToolSpec` or `nil` and its name must
+  match the paused call, `inserted_at` a `DateTime`, and
+  `Approval.Request.id/module/inserted_at` have their declared types. `ToolResult`/`ToolCall` identifiers remain nullable, as the dependency
   contract allows. A malformed `run/3` request, including improper
   `messages`/`tools` lists, non-`Message` entries and fake nested structs, is
   rejected the same way instead of crashing in the loop; live requests are not

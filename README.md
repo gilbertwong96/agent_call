@@ -346,8 +346,9 @@ content, an invalid `Content` field (`Text.text`, media source,
 `Thinking.text/signature`, `Raw` data), an invalid request
 `model/provider_options/system/tool_choice/output/modalities/reasoning/params/
 stream` or `ToolSpec` field, a `ToolCall` with invalid nullable fields, a
-tool-target `Input.source/spec/inserted_at`, or a non-portable payload (a fun,
-pid, port or reference); `ToolResult`/`ToolCall` identifiers may be `nil`,
+tool-target `Input.source/spec(call-name)/inserted_at`, an `Approval.Request`
+with invalid `id/module/inserted_at`, or a non-portable payload (a fun, pid,
+port or reference); `ToolResult`/`ToolCall` identifiers may be `nil`,
 because the protocol adapter decides which identifier it needs. `{:error,
 :unsupported_version}` is for an envelope this release does not know. A record is guaranteed to load in the release that wrote
 it; cross-version resumption is not promised while the package is `0.x`.
