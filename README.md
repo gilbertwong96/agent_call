@@ -343,11 +343,11 @@ a malformed envelope, a malformed nested struct, a `Usage` field that is not
 `nil` or a non-negative integer, `ToolResult` content that is not text, a
 `ToolResult.is_error` that is not a boolean, a message with an invalid role or
 content, an invalid `Content` field (`Text.text`, media source,
-`Thinking.text/signature`, `Raw` data), an invalid request/system/tool-choice
-or `ToolSpec.parameters` value, a `ToolCall` with invalid nullable fields, or a
-non-portable payload (a fun, pid, port or reference); `ToolResult`/`ToolCall`
-identifiers may be `nil`, because the protocol adapter decides which identifier
-it needs. `{:error,
+`Thinking.text/signature`, `Raw` data), an invalid request
+`system/tool_choice/output/modalities/reasoning/params` or `ToolSpec` field, a
+`ToolCall` with invalid nullable fields, or a non-portable payload (a fun, pid,
+port or reference); `ToolResult`/`ToolCall` identifiers may be `nil`, because
+the protocol adapter decides which identifier it needs. `{:error,
 :unsupported_version}` is for an envelope this release does not know. A record is guaranteed to load in the release that wrote
 it; cross-version resumption is not promised while the package is `0.x`.
 
