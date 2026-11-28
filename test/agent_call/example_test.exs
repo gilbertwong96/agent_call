@@ -50,11 +50,14 @@ defmodule AgentCall.ExampleTest do
     assert [_, _] = TestHTTPServer.requests()
   end
 
-  test "ThreadStore returns errors for a non-Agent store" do
+  test "ThreadStore returns errors for a dead or invalid store" do
     assert {:error, _reason} = Example.ThreadStore.load(:not_a_store)
+    assert {:error, %FunctionClauseError{}} = Example.ThreadStore.load(123)
 
-    assert {:error, _reason} =
-             Example.ThreadStore.append(:not_a_store, %AgentCall.Event{type: :run_started})
+    record = %AgentCall.Event{type: :run_started}
+
+    assert {:error, _reason} = Example.ThreadStore.append(:not_a_store, record)
+    assert {:error, %FunctionClauseError{}} = Example.ThreadStore.append(123, record)
   end
 
   test "ThreadStore keeps the event history bounded" do
@@ -184,6 +187,123 @@ defmodule AgentCall.ExampleTest do
              Example.ThreadStore.load(store) |> elem(1)
 
     assert [_, _] = TestHTTPServer.requests()
+  end
+
+  test "resume_thread/3 stops when the thread store rejects an event" do
+    server = TestHTTPServer.start()
+    {:ok, store} = Example.ThreadStore.start_link()
+
+    on_exit(fn ->
+      TestHTTPServer.stop(server)
+      if Process.alive?(store), do: Agent.stop(store)
+    end)
+
+    :ok = Example.ThreadStore.seed(store, [user("What is the weather?")])
+    :ok = Example.ThreadStore.fail_next(store, :event)
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:cancelled, :thread_store_failed}}} =
+             Example.resume_thread(store, [], TestProvider.for_test())
+
+    assert [] = TestHTTPServer.requests()
+
+    assert %{result: %AgentCall.Result{}, pending: nil} =
+             Example.ThreadStore.load(store) |> elem(1)
+  end
+
+  test "resume_thread/3 returns the outcome when the terminal append fails" do
+    server = TestHTTPServer.start()
+    {:ok, store} = Example.ThreadStore.start_link()
+
+    on_exit(fn ->
+      TestHTTPServer.stop(server)
+      if Process.alive?(store), do: Agent.stop(store)
+    end)
+
+    :ok = Example.ThreadStore.seed(store, [user("What is the weather?")])
+    :ok = Example.ThreadStore.fail_next(store, :result)
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:pending, %AgentCall.Pending{kind: :approval}} =
+             Example.resume_thread(store, [], TestProvider.for_test())
+
+    assert {:ok, %AgentCall.Result{} = result} =
+             Example.resume_thread(store, [approval: :granted], TestProvider.for_test())
+
+    assert Response.text(result.response) == "done"
+
+    # The terminal append failed, so the store keeps the last checkpoint and no
+    # result; the outcome is still returned to the caller.
+    assert %{result: nil, checkpoint: %Checkpoint{}, pending: nil} =
+             Example.ThreadStore.load(store) |> elem(1)
+  end
+
+  test "journal/3 stops when the journal store rejects a checkpoint" do
+    server = TestHTTPServer.start()
+    {:ok, store} = Example.Journal.start_link()
+
+    on_exit(fn ->
+      TestHTTPServer.stop(server)
+      if Process.alive?(store), do: Agent.stop(store)
+    end)
+
+    :ok = Example.Journal.fail_next(store)
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:cancelled, :checkpoint_store_failed}}} =
+             Example.journal("What is the weather?", store, TestProvider.for_test())
+
+    # The checkpoint fails after the tool turn; `cancel_when:` stops before the
+    # next model request.
+    assert [_] = TestHTTPServer.requests()
+    refute Enum.any?(:sys.get_state(store).entries, &(&1.type == :checkpoint))
+  end
+
+  test "journal/3 returns the outcome when the terminal append fails" do
+    server = TestHTTPServer.start()
+    {:ok, store} = Example.Journal.start_link()
+
+    on_exit(fn ->
+      TestHTTPServer.stop(server)
+      if Process.alive?(store), do: Agent.stop(store)
+    end)
+
+    :ok = Example.Journal.fail_next(store, :result)
+
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("get_weather", %{"city" => "Melbourne"})),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, %AgentCall.Result{} = result} =
+             Example.journal("What is the weather?", store, TestProvider.for_test())
+
+    assert Response.text(result.response) == "done"
+    refute Enum.any?(:sys.get_state(store).entries, &(&1.type == :result))
+  end
+
+  test "Research.research/3 maps an inner turn input cancel" do
+    server = TestHTTPServer.start()
+    on_exit(fn -> TestHTTPServer.stop(server) end)
+
+    assert {:error, {:exhausted, {:input, :not_supported}, ""}} =
+             Example.Research.research("weather", TestProvider.for_test(),
+               prompt: fn _info -> {:ask, %{question: "Which city?"}} end
+             )
+
+    assert [] = TestHTTPServer.requests()
   end
 
   test "Research.research/2 maps an inner provider error" do

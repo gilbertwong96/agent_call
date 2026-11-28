@@ -7,16 +7,18 @@ defmodule AgentCall.Example do
   run with the caller's approval or input and re-supplies both policies;
   `journal/2` writes checkpoints and pendings to a caller-owned `Journal` and
   stops safely when the store fails, while `journal/1` starts and stops its own
-  store; `resume_journal/1` loads the latest checkpoint, resumes it with
-  `AgentCall.resume_checkpoint/3` and re-supplies the journal observer;
-  `resume_thread/3` loads a caller-owned `ThreadStore` snapshot, chooses
+  store; `journal/3` takes that store and an injected client; `resume_journal/1`
+  loads the latest checkpoint, resumes it with `AgentCall.resume_checkpoint/3`
+  and re-supplies the journal observer; `resume_thread/3` loads a caller-owned
+  `ThreadStore` snapshot, chooses
   `run/3`, `resume/3` or `resume_checkpoint/3`, forwards the caller's decision
   to `resume/3` and accepts an optional client; `thread/2` starts and stops the
   store it uses, takes the fresh thread's messages path and grants approval
   pauses until a non-approval outcome or its attempt limit; `thread/3` exposes
   that limit. `Research.research/1` is the README's agent tool, an ordinary
   `ToolCall` module that runs a complete inner agent with
-  `AgentCall.AgentTool.run/4`; `Research.research/2` accepts an injected client.
+  `AgentCall.AgentTool.run/4`; `Research.research/2` accepts an injected client
+  and `Research.research/3` also takes extra inner options.
   The module is compiled, never invoked, so it makes no call on its own.
   """
 
@@ -94,21 +96,33 @@ defmodule AgentCall.Example do
           }
 
     @spec start_link() :: Agent.on_start()
-    def start_link, do: Agent.start_link(fn -> %{seq: 0, entries: []} end)
+    def start_link, do: Agent.start_link(fn -> %{seq: 0, entries: [], fail_next: :none} end)
+
+    @doc """
+    Makes the next append fail, optionally only for one record `type`.
+
+    The example raises inside the store and the `rescue` in `run/3`'s observer
+    sets the caller's flag, so a real store's failed write has a visible path.
+    """
+    @spec fail_next(pid(), atom()) :: :ok
+    def fail_next(store, type \\ :any), do: Agent.update(store, &%{&1 | fail_next: type})
 
     @spec append(pid(), %{run_id: String.t(), type: atom(), payload: term()}) :: :ok
     def append(store, %{run_id: run_id, type: type, payload: payload}) do
-      Agent.update(store, fn state ->
+      case Agent.get_and_update(store, &take(&1, type, %{run_id: run_id, payload: payload})) do
+        :failed -> raise "journal store rejected the append"
+        :ok -> :ok
+      end
+    end
+
+    defp take(%{fail_next: fail_next} = state, type, record) do
+      if fail_next in [:any, type] do
+        {:failed, %{state | fail_next: :none}}
+      else
         seq = state.seq + 1
-
-        entries =
-          Enum.take(
-            state.entries ++ [%{seq: seq, run_id: run_id, type: type, payload: payload}],
-            -@max_entries
-          )
-
-        %{state | seq: seq, entries: entries}
-      end)
+        entry = %{seq: seq, run_id: record.run_id, type: type, payload: record.payload}
+        {:ok, %{state | seq: seq, entries: Enum.take(state.entries ++ [entry], -@max_entries)}}
+      end
     end
 
     @spec latest_checkpoint(pid(), String.t() | nil) :: entry() | nil
@@ -129,9 +143,10 @@ defmodule AgentCall.Example do
 
     This is caller code, not library code. `load/1` returns the snapshot and
     `append/2` stores the record; checkpoint and pause events project into the
-    snapshot, so the next `load/1` can choose the resume path. A dead, raising
-    or exiting store returns `{:error, reason}` instead of escaping. The
-    example keeps at most 100 events; retention is otherwise the caller's job.
+    snapshot, so the next `load/1` can choose the resume path. A dead store
+    returns `{:error, reason}` instead of exiting, and `fail_next/2` makes the
+    next append fail so the caller's failure policy is visible. The example
+    keeps at most 100 events; retention is otherwise the caller's job.
     """
 
     @behaviour AgentCall.Thread
@@ -144,9 +159,25 @@ defmodule AgentCall.Example do
     @spec start_link() :: Agent.on_start()
     def start_link do
       Agent.start_link(fn ->
-        %{messages: [], checkpoint: nil, pending: nil, result: nil, events: []}
+        %{
+          messages: [],
+          checkpoint: nil,
+          pending: nil,
+          result: nil,
+          events: [],
+          fail_next: :none
+        }
       end)
     end
+
+    @doc """
+    Makes the next append fail, optionally only for one record `kind`.
+
+    `append/2` turns the store's raise into the behaviour's `{:error, reason}`
+    shape, which is what `run/3`'s observer sees and flags.
+    """
+    @spec fail_next(Agent.agent(), :event | :checkpoint | :pending | :result | :any) :: :ok
+    def fail_next(store, kind \\ :any), do: Agent.update(store, &%{&1 | fail_next: kind})
 
     @impl AgentCall.Thread
     @spec load(Agent.agent()) :: {:ok, AgentCall.Thread.snapshot()} | {:error, term()}
@@ -156,18 +187,19 @@ defmodule AgentCall.Example do
       exception -> {:error, exception}
     catch
       :exit, reason -> {:error, reason}
-      kind, reason -> {:error, {kind, reason}}
     end
 
     @impl AgentCall.Thread
     @spec append(Agent.agent(), AgentCall.Thread.thread_record()) :: :ok | {:error, term()}
     def append(store, record) do
-      Agent.update(store, &put_record(&1, record))
+      case Agent.get_and_update(store, &take(&1, record)) do
+        :failed -> raise "thread store rejected the append"
+        :ok -> :ok
+      end
     rescue
       exception -> {:error, exception}
     catch
       :exit, reason -> {:error, reason}
-      kind, reason -> {:error, {kind, reason}}
     end
 
     @doc "Seeds the thread's model-visible messages before its first run."
@@ -175,6 +207,19 @@ defmodule AgentCall.Example do
     def seed(store, messages) when is_list(messages) do
       Agent.update(store, &%{&1 | messages: messages})
     end
+
+    defp take(%{fail_next: kind} = state, record) do
+      if kind in [:any, record_kind(record)] do
+        {:failed, %{state | fail_next: :none}}
+      else
+        {:ok, put_record(state, record)}
+      end
+    end
+
+    defp record_kind(%Checkpoint{}), do: :checkpoint
+    defp record_kind(%Pending{}), do: :pending
+    defp record_kind(%Result{}), do: :result
+    defp record_kind(%Event{}), do: :event
 
     defp snapshot(state) do
       %{
@@ -240,28 +285,37 @@ defmodule AgentCall.Example do
     @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
     def research(topic) when is_binary(topic) do
       client = AgentCall.Example.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
-      run_research(topic, client, &log_event/1, &AgentCall.Example.note_result/1)
+
+      research(topic, client,
+        on_event: &log_event/1,
+        on_result: &AgentCall.Example.note_result/1
+      )
     end
 
     @doc false
     @spec research(topic :: String.t(), client :: LlmCall.Client.t()) ::
             {:ok, String.t()} | {:error, tuple()}
     def research(topic, %LlmCall.Client{} = client) when is_binary(topic) do
-      run_research(topic, client, nil, nil)
+      research(topic, client, [])
     end
 
-    defp run_research(topic, client, on_event, on_result) do
+    @doc false
+    @spec research(topic :: String.t(), client :: LlmCall.Client.t(), keyword()) ::
+            {:ok, String.t()} | {:error, tuple()}
+    def research(topic, %LlmCall.Client{} = client, opts) when is_binary(topic) do
       request = %LlmCall.Request{
         model: "gpt-4o",
         messages: [],
         tools: [AgentCall.Example.Weather]
       }
 
-      AgentCall.AgentTool.run(client, request, "Research: " <> topic,
-        max_steps: 4,
-        on_pending: &AgentCall.Example.decide/1,
-        on_event: on_event,
-        on_result: on_result
+      AgentCall.AgentTool.run(
+        client,
+        request,
+        "Research: " <> topic,
+        opts
+        |> Keyword.put_new(:max_steps, 4)
+        |> Keyword.put_new(:on_pending, &AgentCall.Example.decide/1)
       )
     end
 
@@ -313,7 +367,12 @@ defmodule AgentCall.Example do
   """
   @spec journal(String.t(), pid()) :: AgentCall.outcome()
   def journal(question, store) when is_binary(question) do
-    client = OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    journal(question, store, OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")))
+  end
+
+  @doc false
+  @spec journal(String.t(), pid(), LlmCall.Client.t()) :: AgentCall.outcome()
+  def journal(question, store, %LlmCall.Client{} = client) when is_binary(question) do
     failure = :atomics.new(1, [])
 
     AgentCall.run(client, request(question, [Weather]),
