@@ -69,8 +69,10 @@ defmodule AgentCall.Checkpoint do
 
   The record is validated recursively before encoding. A hand-built record with
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
-  integer, or a non-portable value raises `ArgumentError`; it would otherwise
-  write a binary `load/1` rejects.
+  integer, a `ToolResult` whose content is not text or whose `is_error` is not a
+  boolean, or a non-portable value raises `ArgumentError`; it would otherwise
+  write a binary `load/1` rejects. `ToolResult.call_id` and `.name` may be
+  `nil`; the protocol adapter decides which identifier it needs.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -90,9 +92,10 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively: every nested struct must have exactly
   the fields of its module, `Usage` fields must be `nil` or non-negative
   integers, `ToolResult` content must be text and `is_error` a boolean, and a
-  fun, pid, port or reference is rejected. `resume_checkpoint/3` and `resume/3`
-  repeat the check for hand-built records, so a malformed record is a
-  `:configuration` error rather than a crash.
+  fun, pid, port or reference is rejected. `ToolResult.call_id` and `.name` may
+  be `nil`; the protocol adapter decides which identifier it needs.
+  `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
+  so a malformed record is a `:configuration` error rather than a crash.
   """
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
@@ -115,15 +118,19 @@ defmodule AgentCall.Checkpoint do
 
   @doc false
   @spec validate(Pending.t() | t()) :: :ok | {:error, term()}
-  def validate(%Pending{} = record), do: shape(record)
-  def validate(%__MODULE__{} = record), do: shape(record)
+  def validate(%Pending{} = record), do: shape(record, true)
+  def validate(%__MODULE__{} = record), do: shape(record, true)
   def validate(_other), do: {:error, :not_a_record}
 
   @doc false
   @spec validate_term(term()) :: :ok | {:error, term()}
-  def validate_term(term), do: shape(term)
+  def validate_term(term), do: shape(term, true)
 
-  defp shape(%LlmCall.Usage{} = usage) do
+  @doc false
+  @spec validate_live(term()) :: :ok | {:error, term()}
+  def validate_live(term), do: shape(term, false)
+
+  defp shape(%LlmCall.Usage{} = usage, _portable?) do
     if same_keys?(usage, %LlmCall.Usage{}) and
          Enum.all?(Map.from_struct(usage), fn {_field, value} ->
            is_nil(value) or (is_integer(value) and value >= 0)
@@ -134,74 +141,77 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
-  defp shape(%LlmCall.ToolResult{} = result) do
+  defp shape(%LlmCall.ToolResult{} = result, portable?) do
     if same_keys?(result, %LlmCall.ToolResult{}) and
-         is_binary(result.call_id) and is_binary(result.name) and
-         is_boolean(result.is_error) and valid_tool_result_content?(result.content) do
+         (is_nil(result.call_id) or is_binary(result.call_id)) and
+         (is_nil(result.name) or is_binary(result.name)) and
+         is_boolean(result.is_error) and valid_tool_result_content?(result.content, portable?) do
       :ok
     else
       {:error, {:tool_result, result}}
     end
   end
 
-  defp shape(%{__struct__: module} = record) when is_atom(module) do
+  defp shape(%{__struct__: module} = record, portable?) when is_atom(module) do
     with true <- Code.ensure_loaded?(module),
          true <- function_exported?(module, :__struct__, 0),
          template when is_map(template) <- module.__struct__(),
          true <- same_keys?(record, template),
-         :ok <- shape_values(Map.from_struct(record)) do
+         :ok <- shape_values(Map.from_struct(record), portable?) do
       :ok
     else
       _other -> {:error, {:shape, module}}
     end
   end
 
-  defp shape(%{} = map), do: map |> :maps.to_list() |> shape_values()
+  defp shape(%{} = map, portable?), do: map |> :maps.to_list() |> shape_values(portable?)
 
-  defp shape(list) when is_list(list), do: shape_list(list)
-  defp shape(tuple) when is_tuple(tuple), do: tuple |> Tuple.to_list() |> shape_list()
+  defp shape(list, portable?) when is_list(list), do: shape_list(list, portable?)
 
-  defp shape(value)
+  defp shape(tuple, portable?) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> shape_list(portable?)
+
+  defp shape(value, true)
        when is_function(value) or is_pid(value) or is_port(value) or is_reference(value),
        do: {:error, :not_portable}
 
-  defp shape(_value), do: :ok
+  defp shape(_value, _portable?), do: :ok
 
-  defp valid_tool_result_content?(content) when is_binary(content), do: true
+  defp valid_tool_result_content?(content, _portable?) when is_binary(content), do: true
 
-  defp valid_tool_result_content?(content) when is_list(content) do
-    case shape(content) do
+  defp valid_tool_result_content?(content, portable?) when is_list(content) do
+    case shape(content, portable?) do
       :ok -> Enum.all?(content, &is_struct(&1, LlmCall.Content.Text))
       _other -> false
     end
   end
 
-  defp valid_tool_result_content?(_content), do: false
+  defp valid_tool_result_content?(_content, _portable?), do: false
 
-  defp shape_values(values) do
+  defp shape_values(values, portable?) do
     Enum.reduce_while(values, :ok, fn value, _acc ->
-      case shape_value(value) do
+      case shape_value(value, portable?) do
         :ok -> {:cont, :ok}
         error -> {:halt, error}
       end
     end)
   end
 
-  defp shape_value({key, value}) do
-    with :ok <- shape(key), do: shape(value)
+  defp shape_value({key, value}, portable?) do
+    with :ok <- shape(key, portable?), do: shape(value, portable?)
   end
 
   defp same_keys?(left, right) do
     left |> Map.keys() |> Enum.sort() == right |> Map.keys() |> Enum.sort()
   end
 
-  defp shape_list([]), do: :ok
+  defp shape_list([], _portable?), do: :ok
 
-  defp shape_list([head | tail]) do
-    with :ok <- shape(head), do: shape_list(tail)
+  defp shape_list([head | tail], portable?) do
+    with :ok <- shape(head, portable?), do: shape_list(tail, portable?)
   end
 
-  defp shape_list(_improper), do: {:error, :improper_list}
+  defp shape_list(_improper, _portable?), do: {:error, :improper_list}
 
   defp encode(%Pending{} = pending), do: encode_envelope(:pending, pending)
 

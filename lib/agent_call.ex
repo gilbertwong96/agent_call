@@ -64,7 +64,9 @@ defmodule AgentCall do
 
   The request's exact fields and its nested `messages`/`tools` shapes are
   checked before the first event; an improper list, a fake nested struct or
-  another malformed request is a `:configuration` error.
+  another malformed request is a `:configuration` error. This is a live-request
+  check, so it does not require the request to be portable; checkpoint records
+  still do.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
@@ -453,7 +455,7 @@ defmodule AgentCall do
   end
 
   defp validate_request(request) do
-    case Checkpoint.validate_term(request) do
+    case Checkpoint.validate_live(request) do
       :ok -> :ok
       {:error, reason} -> {:error, configuration("request shape is invalid: #{inspect(reason)}")}
     end
@@ -567,7 +569,7 @@ defmodule AgentCall do
       cond do
         is_nil(slot) -> false
         not is_struct(slot, LlmCall.ToolResult) -> true
-        true -> {slot.call_id, slot.name} != {call.id, call.name}
+        true -> not same_call?(slot, call)
       end
     end)
     |> case do
@@ -588,6 +590,20 @@ defmodule AgentCall do
          )}
     end
   end
+
+  defp same_call?(%LlmCall.ToolResult{} = result, %LlmCall.ToolCall{} = call) do
+    matches?(result.call_id, call.id) and
+      matches?(result.name, call.name) and
+      (present?(result.call_id, call.id) or present?(result.name, call.name))
+  end
+
+  defp matches?(nil, _right), do: true
+  defp matches?(_left, nil), do: true
+  defp matches?(left, right), do: left == right
+
+  defp present?(nil, _right), do: false
+  defp present?(_left, nil), do: false
+  defp present?(_left, _right), do: true
 
   defp check_nil_slots(results, remaining, calls) do
     expected = for {call, nil} <- Enum.zip(calls, results), do: call

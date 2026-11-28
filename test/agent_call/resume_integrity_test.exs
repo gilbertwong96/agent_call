@@ -248,6 +248,105 @@ defmodule AgentCall.ResumeIntegrityTest do
     assert {:error, :invalid} = Checkpoint.load(envelope)
   end
 
+  test "Checkpoint round-trips a Gemini-style ToolResult with a nil call_id" do
+    gemini_result = %LlmCall.ToolResult{
+      call_id: nil,
+      name: "echo",
+      content: "one",
+      is_error: false
+    }
+
+    checkpoint =
+      checkpoint(
+        transcript: [
+          message("hi"),
+          %Message{role: :user, content: [gemini_result]}
+        ]
+      )
+
+    assert {:ok, ^checkpoint} = Checkpoint.load(Checkpoint.dump(checkpoint))
+  end
+
+  test "Checkpoint round-trips an OpenAI-style ToolResult with a nil name" do
+    openai_result = %LlmCall.ToolResult{
+      call_id: "call_1",
+      name: nil,
+      content: "one",
+      is_error: false
+    }
+
+    checkpoint =
+      checkpoint(
+        transcript: [
+          message("hi"),
+          %Message{role: :user, content: [openai_result]}
+        ]
+      )
+
+    assert {:ok, ^checkpoint} = Checkpoint.load(Checkpoint.dump(checkpoint))
+  end
+
+  test "resume accepts a ToolResult whose name is absent when call_id matches" do
+    call1 = call("call_1", "echo", %{"text" => "one"})
+    call2 = call("call_2", "echo", %{"text" => "two"})
+
+    openai_result = %LlmCall.ToolResult{
+      call_id: "call_1",
+      name: nil,
+      content: "one",
+      is_error: false
+    }
+
+    pending = %{
+      pending(request: request([AgentCall.TestTools.Echo]))
+      | approval: approval(call2),
+        transcript: [assistant([call1, call2])],
+        results: [openai_result, nil],
+        remaining: [call2],
+        tool_calls: 1
+    }
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :after_slot}}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               approval: :granted,
+               context: fn _messages, _info -> {:stop, :after_slot} end
+             )
+  end
+
+  test "run accepts a request containing a nullable ToolResult" do
+    openai_result = %LlmCall.ToolResult{
+      call_id: "call_1",
+      name: nil,
+      content: "one",
+      is_error: false
+    }
+
+    request = %Request{
+      model: "test",
+      messages: [%Message{role: :user, content: [openai_result]}],
+      tools: []
+    }
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :request_ok}}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :request_ok} end
+             )
+  end
+
+  test "run accepts a live request with an opaque provider option" do
+    request = %Request{
+      model: "test",
+      messages: [],
+      tools: [],
+      provider_options: %{custom: fn -> :ok end}
+    }
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :live_request}}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :live_request} end
+             )
+  end
+
   test "resume rejects a ToolResult with a non-boolean is_error" do
     call1 = call("call_1", "echo", %{"text" => "one"})
     call2 = call("call_2", "echo", %{"text" => "two"})
