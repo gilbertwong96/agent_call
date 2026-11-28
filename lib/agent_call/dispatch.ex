@@ -249,10 +249,14 @@ defmodule AgentCall.Dispatch do
   whitespace-only output becomes `"(no output)"`, which some protocols require —
   and never longer than `max_result_bytes:` without a marker saying it was cut.
 
-  A renderer that does not return a binary is a `:tool` error: the call ran, but
-  there is no text to send back, and inventing one would hide the bug. The same
-  is true of a renderer that raises, throws or exits; a caller's renderer bug
-  must not kill the run after the tool's side effect.
+  A renderer that does not return a binary, or returns bytes that are not valid
+  UTF-8, is a `:tool` error: the call ran, but
+  there is no text the model can read, and repairing it would silently change
+  what the caller asked the model to see. The same is true of a renderer that
+  raises, throws or exits; a caller's renderer bug must not kill the run after
+  the tool's side effect. The UTF-8 check covers the text that is sent, so a
+  value under `max_result_bytes:` is walked once, and a longer one only as far
+  as the cap.
   """
   @spec render(LlmCall.ToolCall.t(), outcome(), Options.t()) ::
           {:ok, ToolResult.t()} | {:error, Error.t()}
@@ -265,7 +269,7 @@ defmodule AgentCall.Dispatch do
   def render(%LlmCall.ToolCall{} = call, {:ok, value}, %Options{} = config) do
     case formatted(config.format_result, call, value, config.max_result_bytes) do
       {:ok, content} ->
-        {:ok, result(call, renderable(content, config.max_result_bytes), false)}
+        with_renderable(call, content, false, config)
 
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
@@ -273,7 +277,7 @@ defmodule AgentCall.Dispatch do
   end
 
   def render(%LlmCall.ToolCall{} = call, {:error, reason}, %Options{} = config) do
-    {:ok, result(call, renderable(inspect(reason), config.max_result_bytes), true)}
+    with_renderable(call, inspect(reason), true, config)
   end
 
   @doc """
@@ -289,7 +293,10 @@ defmodule AgentCall.Dispatch do
   def render_value(value, %Options{} = config) do
     case format(config.format_result, value, "the input answer", config.max_result_bytes) do
       {:ok, content} ->
-        {:ok, renderable(content, config.max_result_bytes)}
+        case renderable(content, config.max_result_bytes) do
+          :invalid_utf8 -> {:error, invalid_utf8_error()}
+          content -> {:ok, content}
+        end
 
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
@@ -572,10 +579,40 @@ defmodule AgentCall.Dispatch do
     kind, value -> {:error, tool_error(name, "#{kind} #{inspect(value)}")}
   end
 
+  defp with_renderable(call, content, is_error, config) do
+    case renderable(content, config.max_result_bytes) do
+      :invalid_utf8 -> {:error, invalid_utf8_error()}
+      content -> {:ok, result(call, content, is_error)}
+    end
+  end
+
+  defp invalid_utf8_error do
+    %Error{
+      kind: :tool,
+      message:
+        "a tool returned text that is not valid UTF-8; a codec cannot encode it " <>
+          "and the model cannot read it"
+    }
+  end
+
   defp renderable(content, max_result_bytes) do
     content
     |> blank_to_no_output()
     |> truncate(max_result_bytes)
+    |> validate_sent_text()
+  end
+
+  # Everything a caller's renderer returned reaches the model as text, so the
+  # text that is actually sent has to be valid UTF-8: every codec's JSON encoder
+  # refuses an invalid byte, which would surface as an `:llm` error on the next
+  # request instead of the `:tool` error it is. Repairing it would silently
+  # change what the caller asked the model to read, so it is a `:tool` error.
+  #
+  # The check runs after truncation, so its cost follows the result that is sent
+  # and not the renderer's return value: a value under the cap is walked once,
+  # and a longer one only as far as the cap.
+  defp validate_sent_text(content) do
+    if String.valid?(content), do: content, else: :invalid_utf8
   end
 
   defp blank_to_no_output(content) do
@@ -590,11 +627,11 @@ defmodule AgentCall.Dispatch do
   end
 
   # Cutting at a byte offset can split a multi-byte code point; back off until
-  # the prefix is valid UTF-8, which every codec's JSON encoder requires. Only
-  # the bytes at the cut decide that: the prefix before them was already valid,
-  # and a UTF-8 sequence is at most four bytes, so at most three bytes are
-  # dropped. Validating the whole prefix instead is O(cap) per attempt, which is
-  # measurable once `max_result_bytes:` is in the megabytes.
+  # the prefix is valid UTF-8. Only the bytes at the cut decide that — the text
+  # before them is validated once, after this returns — and a sequence is at
+  # most four bytes, so at most three bytes are dropped. Validating the whole
+  # prefix here instead is O(cap) per attempt, which is measurable once
+  # `max_result_bytes:` is in the megabytes.
   defp valid_prefix(content, max_result_bytes) do
     binary_part(content, 0, whole_code_points(content, max_result_bytes))
   end

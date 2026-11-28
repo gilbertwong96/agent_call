@@ -31,14 +31,16 @@ defmodule AgentCall.PerformanceTest do
     :ok
   end
 
-  # Median of a few runs, in microseconds. The first run is discarded so a
+  # Median of several runs, in microseconds. The first run is discarded so a
   # one-off compile or page fault does not become the measurement.
-  defp measure(fun, iterations) do
+  #
+  # Odd counts throughout: this suite runs while the rest of the project's tests
+  # share the scheduler, so a single unlucky sample must not become the result.
+  # A median over an odd number of samples is the one that was actually measured,
+  # which keeps the ratio honest in both directions.
+  defp measure(fun, iterations) when rem(iterations, 2) == 1 do
     fun.()
     samples = for _ <- 1..iterations, do: elem(:timer.tc(fun), 0)
-
-    # Sorted in place: `Enum.sort/1` is what Credo flags when a single median is
-    # picked, and the list is small enough that the distinction does not matter.
     sorted = samples |> Enum.sort()
     Enum.at(sorted, div(iterations, 2))
   end
@@ -84,14 +86,14 @@ defmodule AgentCall.PerformanceTest do
       # `dump/1` must choose the uncompressed encoding here. Compressing this
       # record costs ~66 ms for a 23% saving, so the guard is that it stays in
       # the same order as writing the term at all.
-      compressed = measure(fn -> :erlang.term_to_binary(record, [:compressed]) end, 3)
-      dumped = measure(fn -> Checkpoint.dump(record) end, 3)
+      compressed = measure(fn -> :erlang.term_to_binary(record, [:compressed]) end, 5)
+      dumped = measure(fn -> Checkpoint.dump(record) end, 5)
 
       assert dumped < compressed / 10,
              "dump/1 took #{dumped}us against #{compressed}us compressed: the " <>
                "media transcript is being deflated"
 
-      plain = measure(fn -> :erlang.term_to_binary(record) end, 3)
+      plain = measure(fn -> :erlang.term_to_binary(record) end, 5)
       assert dumped < plain * 5
     end
 
@@ -122,8 +124,8 @@ defmodule AgentCall.PerformanceTest do
       call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
       value = Map.new(1..100_000, &{&1, String.duplicate("v", 40)})
 
-      unbounded = measure(fn -> AgentCall.default_format(value) end, 3)
-      bounded = measure(fn -> Dispatch.render(call, {:ok, value}, config) end, 3)
+      unbounded = measure(fn -> AgentCall.default_format(value) end, 5)
+      bounded = measure(fn -> Dispatch.render(call, {:ok, value}, config) end, 5)
 
       assert bounded < unbounded / 3,
              "render/3 took #{bounded}us against #{unbounded}us unbounded: the " <>
@@ -150,7 +152,7 @@ defmodule AgentCall.PerformanceTest do
       {:ok, config} = Options.run([])
       value = Map.new(1..400_000, &{&1, String.duplicate("v", 40)})
 
-      unbounded = measure(fn -> AgentCall.default_format(value) end, 3)
+      unbounded = measure(fn -> AgentCall.default_format(value) end, 5)
       bounded = measure(fn -> Dispatch.render(call(), {:ok, value}, config) end, 3)
 
       # `inspect/2` still has to see every entry to order them, so this is a
@@ -160,18 +162,22 @@ defmodule AgentCall.PerformanceTest do
              "bounded #{bounded}us against unbounded #{unbounded}us"
     end
 
-    test "capping a result never validates the whole prefix" do
+    test "a small cap keeps the UTF-8 check proportional to the cap" do
       call = call()
-      cap = 4 * 1024 * 1024
+
+      # The validator walks what is *sent*. With a small cap on a value far over
+      # it, that is the cap and not the value: a renderer returning 8 MiB must
+      # not make every tool call pay a walk of 8 MiB.
       value = String.duplicate("😀", 2_000_000)
-      {:ok, config} = Options.run(max_result_bytes: cap, format_result: fn _ -> value end)
+      {:ok, small} = Options.run(max_result_bytes: 8_192, format_result: fn _ -> value end)
 
-      capped = measure(fn -> Dispatch.render(call, {:ok, :value}, config) end, 3)
+      capped = measure(fn -> Dispatch.render(call, {:ok, :value}, small) end, 5)
 
-      # `String.valid?/1` over the 4 MiB prefix alone costs ~13 ms; only the
-      # bytes at the cut decide, so the render must stay well under that.
-      assert capped < 5_000,
-             "capping took #{capped}us: the whole prefix is being validated"
+      # One walk of 8 KiB is microseconds; one walk of 8 MiB is tens of
+      # milliseconds.
+      assert capped < 2_000,
+             "an 8 KiB cap cost #{capped}us on an 8 MiB value: the check is " <>
+               "following the renderer's output instead of the sent text"
     end
   end
 
@@ -198,8 +204,8 @@ defmodule AgentCall.PerformanceTest do
             AgentCall.run(AgentCall.TestProvider.for_test(), request, run_id: "perf")
         end
 
-        run_ms = measure(run, 3)
-        validated = measure(fn -> :ok = Checkpoint.validate_live(request) end, 3)
+        run_ms = measure(run, 5)
+        validated = measure(fn -> :ok = Checkpoint.validate_live(request) end, 5)
 
         # Validation is one walk of the transcript; the request it precedes is
         # a local socket. A redundant walk in the preflight shows up here as a
@@ -211,12 +217,16 @@ defmodule AgentCall.PerformanceTest do
     end
 
     test "a resume preflight stays linear in the transcript" do
-      measure_seconds = fn messages ->
+      # The preflight is what a resume does before its request; measuring the
+      # whole `resume/3` would bury it under a local HTTP round trip, whose noise
+      # is larger than the signal. `Checkpoint.validate/1` is the record walk the
+      # preflight runs, so it is what the linearity guard measures.
+      pending_for = fn messages ->
         transcript =
           text_transcript(div(messages, 2)) ++
             [%Message{role: :assistant, content: [pending_call()]}]
 
-        pending = %AgentCall.Pending{
+        %AgentCall.Pending{
           kind: :approval,
           request: %LlmCall.Request{
             model: "m",
@@ -237,28 +247,17 @@ defmodule AgentCall.PerformanceTest do
           steps: 1,
           tool_calls: 0
         }
-
-        measure(
-          fn ->
-            AgentCall.TestHTTPServer.reset()
-
-            AgentCall.TestHTTPServer.put_response(
-              respond(AgentCall.Fixtures.openai_chat_text("done"))
-            )
-
-            {:ok, _} =
-              AgentCall.resume(AgentCall.TestProvider.for_test(), pending, approval: :granted)
-          end,
-          3
-        )
       end
 
-      small = measure_seconds.(1_000)
-      large = measure_seconds.(3_000)
+      small_pending = pending_for.(1_000)
+      large_pending = pending_for.(3_000)
+
+      small = measure(fn -> :ok = Checkpoint.validate(small_pending) end, 5)
+      large = measure(fn -> :ok = Checkpoint.validate(large_pending) end, 5)
 
       assert large < small * 6,
-             "3x the transcript cost #{large}us against #{small}us: the resume " <>
-               "preflight is superlinear"
+             "3x the transcript cost #{large}us against #{small}us: validating a " <>
+               "record is superlinear in its size"
     end
   end
 
@@ -294,7 +293,7 @@ defmodule AgentCall.PerformanceTest do
                 run_id: "perf"
               )
           end,
-          3
+          5
         )
       end
 

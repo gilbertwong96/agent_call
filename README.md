@@ -365,8 +365,10 @@ Three options extend the same loop without a new outcome:
   byte budget and bounds its own walk instead of building a string that would be
   truncated. A one-arity renderer is still accepted and renders the whole value;
   the result is truncated afterwards either way. Both forms must return a
-  binary: a renderer that returns something else, raises, throws or exits after
-  the tool ran is a `:tool` error rather than a silent `inspect/1`.
+  binary: a renderer that returns something else, returns bytes that are not
+  valid UTF-8, raises, throws or exits after the tool ran is a `:tool` error
+  rather than a silent `inspect/1` — a model cannot read invalid UTF-8, and the
+  next request's JSON encoder would refuse it.
 
   ```elixir
   AgentCall.run(client, request, max_result_bytes: 4_096)

@@ -115,7 +115,7 @@ defmodule AgentCall.Checkpoint do
   The level is not stored in the envelope: `load/1` reads both encodings.
   """
   @spec dump(Pending.t() | t(), keyword()) :: binary()
-  def dump(record, opts) when is_list(opts) do
+  def dump(record, opts) do
     compress = compression(opts)
 
     case validate(record) do
@@ -128,9 +128,13 @@ defmodule AgentCall.Checkpoint do
   @zlib_levels 1..9
 
   defp compression(opts) do
-    case Keyword.keys(opts) -- @compress_options do
-      [] -> compression_level(Keyword.get(opts, :compress, :auto))
-      [key | _] -> raise ArgumentError, "unknown dump option: #{inspect(key)}"
+    if Keyword.keyword?(opts) do
+      case Keyword.keys(opts) -- @compress_options do
+        [] -> compression_level(Keyword.get(opts, :compress, :auto))
+        [key | _] -> raise ArgumentError, "unknown dump option: #{inspect(key)}"
+      end
+    else
+      raise ArgumentError, "dump options must be a keyword list, got: #{inspect(opts)}"
     end
   end
 

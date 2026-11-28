@@ -411,6 +411,14 @@ broken dispatcher, so it is a `:tool` error rather than a silently inspected
 value. A renderer that raises, throws or exits is the same error: it cannot kill
 the run after the tool's side effect.
 
+The returned text must also be valid UTF-8, and that is the same `:tool` error.
+Every codec's JSON encoder refuses an invalid byte, so letting one through would
+surface as an `:llm` error on the *next* request instead of the `:tool` error it
+is, and repairing the bytes would silently change what the caller asked the model
+to read. The check covers the text that is *sent*: a result at or under
+`max_result_bytes:` is walked once, and a longer one only as far as the cap, so
+the cost follows the result and not the renderer's return value.
+
 `default_format/1` renders a binary verbatim and inspects everything else
 without printable limits — a truncated map is a different bug than a large one.
 

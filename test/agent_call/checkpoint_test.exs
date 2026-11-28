@@ -88,6 +88,17 @@ defmodule AgentCall.CheckpointTest do
       assert {:ok, ^checkpoint} = Checkpoint.load(best)
     end
 
+    test "dump/2 says what it accepts instead of failing a clause match" do
+      record = checkpoint()
+
+      # `dump/2`'s own validation is `ArgumentError` (a caller bug, not data), so
+      # a caller passing the wrong shape gets a message that names the option
+      # rather than a bare `FunctionClauseError` from the private clause.
+      for opts <- [:nope, %{}, nil, [compress: :nope], [unknown: true]] do
+        assert_raise ArgumentError, fn -> Checkpoint.dump(record, opts) end
+      end
+    end
+
     test "both encodings load as the same record" do
       for record <- [checkpoint(), approval_pending(), input_pending()] do
         for opts <- [[], [compress: false], [compress: 1]] do

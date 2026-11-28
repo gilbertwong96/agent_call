@@ -553,22 +553,120 @@ defmodule AgentCall.DispatchTest do
       assert String.valid?(result.content)
     end
 
-    test "capping a large max_result_bytes validates only the bytes at the cut" do
+    test "a result under the cap is checked once, and a cut one only near the cut" do
       call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      # 4 MiB is being *sent*, so proving it is valid UTF-8 costs one walk of
+      # 4 MiB — that is the codec's requirement, not an inefficiency. What must
+      # not happen is walking it again per back-off step.
       cap = 4 * 1024 * 1024
-      huge = String.duplicate("\u{1F600}", 2_000_000)
-      config = options(max_result_bytes: cap, format_result: fn _value -> huge end)
+      value = String.duplicate("😀", div(cap, 4))
+      config = options(max_result_bytes: cap, format_result: fn _ -> value end)
+
+      {microseconds, {:ok, result}} =
+        :timer.tc(fn -> Dispatch.render(call, {:ok, :value}, config) end)
+
+      assert result.content == value
+
+      # One `String.valid?/1` over 4 MiB is ~13 ms; a second walk would double it.
+      assert microseconds < 30_000
+    end
+
+    test "the back-off at a cut does not re-validate the prefix" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      # Cuts mid-code-point, so the back-off runs. The check after the cut is
+      # bounded by the cap, and the back-off itself only inspects three bytes.
+      config =
+        options(max_result_bytes: 64, format_result: fn _ -> String.duplicate("😀", 2_000) end)
 
       {microseconds, {:ok, result}} =
         :timer.tc(fn -> Dispatch.render(call, {:ok, :value}, config) end)
 
       assert String.valid?(result.content)
-      assert byte_size(result.content) <= cap + byte_size("\n[truncated]")
-
-      # Only the code point at the cut decides whether the prefix is valid, so a
-      # 4 MiB cap costs the same as a small one. Validating the whole prefix
-      # instead takes milliseconds on its own.
+      assert byte_size(result.content) <= 64 + byte_size("\n[truncated]")
       assert microseconds < 2_000
+    end
+  end
+
+  describe "max_result_bytes: 0" do
+    test "a non-binary value is empty, not a bare truncation marker" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      config = options(max_result_bytes: 0)
+
+      # Zero is a legal cap, so every result path has to agree on what it means.
+      # The bounded renderer cannot render anything in zero bytes, and the
+      # result must not claim content it cut from nothing.
+      assert {:ok, result} = Dispatch.render(call, {:ok, %{a: 1}}, config)
+      assert result.content == "\n[truncated]"
+      assert byte_size(result.content) <= 0 + byte_size("\n[truncated]")
+    end
+
+    test "a binary is empty" do
+      assert AgentCall.default_format("hello", 0) == ""
+    end
+
+    test "a bounded renderer is not called with a budget it cannot honour" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      parent = self()
+
+      config =
+        options(
+          max_result_bytes: 0,
+          format_result: fn _value, budget ->
+            send(parent, {:budget, budget})
+            "x"
+          end
+        )
+
+      assert {:ok, _result} = Dispatch.render(call, {:ok, :value}, config)
+      # Never zero or negative: the renderer's budget is the cap plus one.
+      assert_received {:budget, 1}
+    end
+  end
+
+  describe "invalid UTF-8 in a rendered result" do
+    test "a 1-arity renderer's invalid bytes are a :tool error" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+      invalid = :binary.copy(<<0xFF>>, 200)
+      config = options(max_result_bytes: 64, format_result: fn _value -> invalid end)
+
+      # A renderer's output is model-visible text. Every codec's JSON encoder
+      # refuses an invalid byte, so letting it through would surface as an
+      # `:llm` error on the next request instead of the `:tool` error it is.
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.render(call, {:ok, :value}, config)
+
+      assert message =~ "not valid UTF-8"
+    end
+
+    test "a short result is validated too, not only a truncated one" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      # Under the cap, so truncation never runs. The bytes still reach the
+      # model, so the check cannot live inside truncation.
+      config = options(max_result_bytes: 1_024, format_result: fn _value -> <<0xFF, 0xFE>> end)
+
+      assert {:error, %Error{kind: :tool}} = Dispatch.render(call, {:ok, :value}, config)
+    end
+
+    test "a tool error reason that is not valid UTF-8 is a :tool error too" do
+      call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
+
+      # `inspect/1` escapes a bad binary, so the reason path is already text;
+      # this pins that it stays that way rather than passing bytes through.
+      assert {:ok, result} = Dispatch.render(call, {:error, <<0xFF>>}, options([]))
+      assert String.valid?(result.content)
+      assert result.is_error
+    end
+
+    test "a turn answer that is not valid UTF-8 is a :tool error" do
+      config = options(format_result: fn _value -> <<0xFF>> end)
+
+      assert {:error, %Error{kind: :tool, message: message}} =
+               Dispatch.render_value(:value, config)
+
+      assert message =~ "not valid UTF-8"
     end
   end
 

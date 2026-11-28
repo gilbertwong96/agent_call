@@ -142,6 +142,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A rendered tool result is now checked for valid UTF-8. A renderer returning
+  invalid bytes used to reach the model and fail as an `:llm` error on the *next*
+  request ("request body is not JSON-encodable"), which reads as a transport
+  problem; it is a `:tool` error naming the renderer instead. The check covers
+  the text that is sent, so a capped result costs the cap rather than the
+  renderer's output.
+
 - Resume records are checked before a run: a malformed top-level `Pending`,
   positional results/remaining mismatch, a `Usage` field that is not `nil` or a
   non-negative integer, a `ToolResult` with non-text content or a non-boolean
