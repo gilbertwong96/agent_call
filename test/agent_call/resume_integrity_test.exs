@@ -48,6 +48,36 @@ defmodule AgentCall.ResumeIntegrityTest do
     )
   end
 
+  defp tool_input(source, overrides \\ []) do
+    call = call("call_1", "echo", %{"text" => "hi"})
+
+    input = %AgentCall.Input{
+      source: source,
+      target: {:tool, call},
+      call: call,
+      spec: nil,
+      prompt: nil,
+      inserted_at: DateTime.utc_now()
+    }
+
+    Map.merge(
+      %Pending{
+        kind: :input,
+        request: request([AgentCall.TestTools.Echo]),
+        input: input,
+        transcript: [assistant([call])],
+        results: [nil],
+        remaining: [call],
+        steps: 0,
+        tool_calls: 0,
+        usage: nil,
+        last_usage: nil,
+        run_id: "run-1"
+      },
+      Map.new(overrides)
+    )
+  end
+
   defp checkpoint(overrides) do
     Map.merge(
       %Checkpoint{
@@ -426,6 +456,45 @@ defmodule AgentCall.ResumeIntegrityTest do
 
     assert {:error, %Error{kind: :configuration}} =
              AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "Checkpoint.load rejects Request.stream with a non-boolean value" do
+    request = %{request() | stream: :bad}
+    checkpoint = checkpoint(request: request)
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
+  test "run rejects Request.stream with a non-boolean value" do
+    request = %{request() | stream: :bad}
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume rejects a tool input with an invalid source" do
+    pending = tool_input(:bad)
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume accepts a tool input source :model" do
+    pending = tool_input(:model)
+
+    assert {:exhausted, %AgentCall.Result{halt_reason: {:context, :accepted}}} =
+             AgentCall.resume(%LlmCall.Client{}, pending,
+               input: {:answer, "x"},
                context: fn _messages, _info -> {:stop, :accepted} end
              )
   end

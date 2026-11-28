@@ -747,10 +747,12 @@ defmodule AgentCall do
   end
 
   defp check_input(%Pending{
-         input: %Input{target: {:tool, _call}, call: paused},
+         input: %Input{source: source, target: {:tool, _call}, call: paused},
          remaining: [head | _]
        }) do
-    check_head(paused, head)
+    with :ok <- check_input_source(source) do
+      check_head(paused, head)
+    end
   end
 
   defp check_input(%Pending{input: %Input{target: target}}) do
@@ -759,6 +761,13 @@ defmodule AgentCall do
        "Pending.input.target must be {:tool, %LlmCall.ToolCall{}} or :turn, " <>
          "got: #{inspect(target)}"
      )}
+  end
+
+  defp check_input_source(source) when source in [:model, :policy], do: :ok
+
+  defp check_input_source(source) do
+    {:error,
+     configuration("Pending.input.source must be :model or :policy, got: #{inspect(source)}")}
   end
 
   defp check_head(%LlmCall.ToolCall{} = paused, %LlmCall.ToolCall{} = head) do

@@ -110,7 +110,7 @@ defmodule AgentCall.Checkpoint do
   `Message` must have a `:user`/`:assistant` role and content parts, and content
   fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
   a `ToolCall`'s nullable fields must have their declared types.
-  `Request.system/tool_choice/output/modalities/reasoning/params` and all
+  `Request.system/tool_choice/output/modalities/reasoning/params/stream` and all
   `ToolSpec` fields are checked as well. A fun, pid, port or reference is
   rejected. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
   adapter decides which identifier it needs.
@@ -245,10 +245,7 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp shape(%LlmCall.Request{} = request, portable?) do
-    if same_keys?(request, %LlmCall.Request{}) and valid_system?(request.system) and
-         valid_tool_choice?(request.tool_choice) and valid_output?(request.output) and
-         valid_modalities?(request.modalities) and valid_reasoning?(request.reasoning) and
-         valid_params?(request.params) and
+    if same_keys?(request, %LlmCall.Request{}) and valid_request_fields?(request) and
          shape_values(Map.from_struct(request), portable?) == :ok do
       :ok
     else
@@ -349,6 +346,13 @@ defmodule AgentCall.Checkpoint do
   defp valid_index?(nil), do: true
   defp valid_index?(value), do: is_integer(value) and value >= 0
 
+  defp valid_request_fields?(request) do
+    valid_system?(request.system) and valid_tool_choice?(request.tool_choice) and
+      valid_output?(request.output) and valid_modalities?(request.modalities) and
+      valid_reasoning?(request.reasoning) and valid_params?(request.params) and
+      valid_stream?(request.stream)
+  end
+
   defp valid_system?(nil), do: true
   defp valid_system?(system) when is_binary(system), do: true
 
@@ -408,6 +412,9 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp valid_params?(_params), do: false
+
+  defp valid_stream?(stream) when is_boolean(stream), do: true
+  defp valid_stream?(_stream), do: false
 
   defp valid_param_value?(nil), do: true
 
