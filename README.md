@@ -616,8 +616,12 @@ messages and may trim, summarize or replace them; the library never loads or
 trims a thread implicitly:
 
 ```elixir
-context = fn messages, _info -> {:cont, Enum.take(messages, -20)} end
+context = &AgentCall.Example.thread_context/2
 ```
+
+The example policy keeps a recent tail only when it starts at a clean user
+turn; a suffix beginning with a tool result cannot be replayed without the
+assistant call it answers.
 
 The compiled example has a caller-owned `Agent` store implementing the
 behaviour. Its `thread/1` starts and stops the store it uses and resumes the

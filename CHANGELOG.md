@@ -148,6 +148,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   required to be portable. A turn-input resume checks the budget before
   rendering the answer.
 
+- The thread example's context policy no longer keeps a tail that starts with a
+  tool result; it drops to a clean user turn or keeps the whole transcript. A
+  runtime regression test covers the policy.
+
 ### Notes
 
 - This is the first release; there is no earlier published `Pending` to remain
