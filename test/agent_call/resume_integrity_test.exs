@@ -347,6 +347,72 @@ defmodule AgentCall.ResumeIntegrityTest do
              )
   end
 
+  test "run rejects a non-Message transcript entry" do
+    request = %Request{model: "test", messages: [:not_a_message], tools: []}
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "run rejects a Message with non-list content" do
+    request = %Request{
+      model: "test",
+      messages: [%Message{role: :user, content: :bad}],
+      tools: []
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
+  test "resume rejects a Pending transcript with a non-Message entry" do
+    call = call("call_1", "echo", %{"text" => "hi"})
+
+    pending = pending(transcript: [nil, assistant([call])])
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+  end
+
+  test "resume rejects a Pending transcript Message with non-list content" do
+    call = call("call_1", "echo", %{"text" => "hi"})
+
+    pending =
+      pending(
+        transcript: [
+          %Message{role: :user, content: :bad},
+          assistant([call])
+        ]
+      )
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+  end
+
+  test "Checkpoint.load rejects a Message with non-list content" do
+    checkpoint =
+      checkpoint(transcript: [%Message{role: :user, content: :bad}])
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
+  test "Checkpoint.load rejects a Message with an invalid role" do
+    checkpoint =
+      checkpoint(transcript: [%Message{role: :system, content: []}])
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
   test "resume rejects a ToolResult with a non-boolean is_error" do
     call1 = call("call_1", "echo", %{"text" => "one"})
     call2 = call("call_2", "echo", %{"text" => "two"})

@@ -37,6 +37,17 @@ defmodule AgentCall.Checkpoint do
 
   @version 1
 
+  @content_parts [
+    LlmCall.Content.Text,
+    LlmCall.Content.Image,
+    LlmCall.Content.File,
+    LlmCall.Content.Video,
+    LlmCall.Content.Thinking,
+    LlmCall.Content.Raw,
+    LlmCall.ToolCall,
+    LlmCall.ToolResult
+  ]
+
   defstruct [
     :version,
     :run_id,
@@ -70,9 +81,10 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively before encoding. A hand-built record with
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
   integer, a `ToolResult` whose content is not text or whose `is_error` is not a
-  boolean, or a non-portable value raises `ArgumentError`; it would otherwise
-  write a binary `load/1` rejects. `ToolResult.call_id` and `.name` may be
-  `nil`; the protocol adapter decides which identifier it needs.
+  boolean, a `Message` with invalid role/content, or a non-portable value raises
+  `ArgumentError`; it would otherwise write a binary `load/1` rejects.
+  `ToolResult.call_id` and `.name` may be `nil`; the protocol adapter decides
+  which identifier it needs.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -91,9 +103,10 @@ defmodule AgentCall.Checkpoint do
 
   The record is validated recursively: every nested struct must have exactly
   the fields of its module, `Usage` fields must be `nil` or non-negative
-  integers, `ToolResult` content must be text and `is_error` a boolean, and a
-  fun, pid, port or reference is rejected. `ToolResult.call_id` and `.name` may
-  be `nil`; the protocol adapter decides which identifier it needs.
+  integers, `ToolResult` content must be text and `is_error` a boolean, a
+  `Message` must have a `:user`/`:assistant` role and content parts, and a fun,
+  pid, port or reference is rejected. `ToolResult.call_id` and `.name` may be
+  `nil`; the protocol adapter decides which identifier it needs.
   `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
   so a malformed record is a `:configuration` error rather than a crash.
   """
@@ -152,6 +165,16 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
+  defp shape(%LlmCall.Message{} = message, portable?) do
+    if same_keys?(message, %LlmCall.Message{}) and
+         message.role in [:user, :assistant] and
+         valid_message_content?(message.content, portable?) do
+      :ok
+    else
+      {:error, {:message, message}}
+    end
+  end
+
   defp shape(%{__struct__: module} = record, portable?) when is_atom(module) do
     with true <- Code.ensure_loaded?(module),
          true <- function_exported?(module, :__struct__, 0),
@@ -187,6 +210,18 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp valid_tool_result_content?(_content, _portable?), do: false
+
+  defp valid_message_content?(content, portable?) when is_list(content) do
+    case shape(content, portable?) do
+      :ok -> Enum.all?(content, &content_part?/1)
+      _other -> false
+    end
+  end
+
+  defp valid_message_content?(_content, _portable?), do: false
+
+  defp content_part?(%{__struct__: module}) when module in @content_parts, do: true
+  defp content_part?(_content), do: false
 
   defp shape_values(values, portable?) do
     Enum.reduce_while(values, :ok, fn value, _acc ->

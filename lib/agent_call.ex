@@ -24,7 +24,6 @@ defmodule AgentCall do
   # configuration error.
   @dialyzer {:nowarn_function,
              [
-               check_transcript: 1,
                check_checkpoint_usage_field: 2,
                proper_list?: 1,
                check_remaining_list: 1,
@@ -62,11 +61,11 @@ defmodule AgentCall do
   caller's responsibility; `on_event:` stays in the loop's process. `run_id:`
   is the run's correlation id, generated when omitted.
 
-  The request's exact fields and its nested `messages`/`tools` shapes are
-  checked before the first event; an improper list, a fake nested struct or
-  another malformed request is a `:configuration` error. This is a live-request
-  check, so it does not require the request to be portable; checkpoint records
-  still do.
+  The request's exact fields, its nested `messages`/`tools` shapes and every
+  `Message`/content part are checked before the first event; an improper list, a
+  non-`Message` entry, a fake nested struct or another malformed request is a
+  `:configuration` error. This is a live-request check, so it does not require
+  the request to be portable; checkpoint records still do.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
@@ -274,6 +273,7 @@ defmodule AgentCall do
 
   defp check_decision(%Pending{kind: :approval} = pending, %Options{}) do
     with :ok <- check_request(pending),
+         :ok <- check_pending_transcript(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
          :ok <- check_pending_usage(pending),
@@ -296,6 +296,7 @@ defmodule AgentCall do
 
   defp check_decision(%Pending{kind: :input, input: %Input{target: :turn}} = pending, %Options{}) do
     with :ok <- check_request(pending),
+         :ok <- check_pending_transcript(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
          :ok <- check_pending_usage(pending),
@@ -307,6 +308,7 @@ defmodule AgentCall do
 
   defp check_decision(%Pending{kind: :input} = pending, %Options{}) do
     with :ok <- check_request(pending),
+         :ok <- check_pending_transcript(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
          :ok <- check_pending_usage(pending),
@@ -376,29 +378,32 @@ defmodule AgentCall do
   end
 
   defp check_checkpoint_transcript(%Checkpoint{transcript: transcript}),
-    do: check_transcript(transcript)
+    do: check_message_list("Checkpoint.transcript", transcript)
 
-  @spec check_transcript(term()) :: :ok | {:error, term()}
-  defp check_transcript(transcript) when not is_list(transcript) do
-    {:error, configuration("Checkpoint.transcript is not a list of %LlmCall.Message{}")}
-  end
+  defp check_pending_transcript(%Pending{transcript: transcript}),
+    do: check_message_list("Pending.transcript", transcript)
 
-  defp check_transcript(transcript) do
-    if proper_list?(transcript) do
-      case Enum.find(transcript, &(not is_struct(&1, LlmCall.Message))) do
-        nil ->
+  defp check_message_list(name, messages) when is_list(messages) do
+    if proper_list?(messages) do
+      case Enum.split_with(messages, &valid_message?/1) do
+        {_valid, []} ->
           :ok
 
-        invalid ->
+        {_valid, [invalid | _]} ->
           {:error,
-           configuration(
-             "Checkpoint.transcript contains a non-%LlmCall.Message{} element: #{inspect(invalid)}"
-           )}
+           configuration("#{name} contains an invalid %LlmCall.Message{}: #{inspect(invalid)}")}
       end
     else
-      {:error, configuration("Checkpoint.transcript is not a proper list of %LlmCall.Message{}")}
+      {:error, configuration("#{name} is not a proper list of %LlmCall.Message{}")}
     end
   end
+
+  defp check_message_list(name, _messages) do
+    {:error, configuration("#{name} is not a list of %LlmCall.Message{}")}
+  end
+
+  defp valid_message?(%LlmCall.Message{} = message), do: Checkpoint.validate_live(message) == :ok
+  defp valid_message?(_message), do: false
 
   defp check_checkpoint_steps(%Checkpoint{steps: steps})
        when is_integer(steps) and steps >= 0,
@@ -471,7 +476,7 @@ defmodule AgentCall do
     if is_struct(request, LlmCall.Request) and
          Enum.sort(Map.keys(request)) == fields and
          proper_list?(request.messages) and proper_list?(request.tools) do
-      :ok
+      check_message_list("#{name}.messages", request.messages)
     else
       {:error, configuration("#{name} is not a %LlmCall.Request{} with messages and tools lists")}
     end
@@ -506,11 +511,11 @@ defmodule AgentCall do
   end
 
   defp check_remaining_list(remaining) do
-    case Enum.find(remaining, &(not is_struct(&1, LlmCall.ToolCall))) do
-      nil ->
+    case Enum.split_with(remaining, &is_struct(&1, LlmCall.ToolCall)) do
+      {_valid, []} ->
         :ok
 
-      invalid ->
+      {_valid, [invalid | _]} ->
         {:error,
          configuration(
            "Pending.remaining contains a non-%LlmCall.ToolCall{} element: #{inspect(invalid)}"
