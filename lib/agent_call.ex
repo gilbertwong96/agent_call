@@ -28,7 +28,7 @@ defmodule AgentCall do
                check_checkpoint_usage_field: 2,
                proper_list?: 1,
                check_remaining_list: 1,
-               assistant_call_count: 1,
+               assistant_calls: 1,
                check_results_list: 1
              ]}
 
@@ -61,10 +61,14 @@ defmodule AgentCall do
   tasks, so a policy or renderer that relies on process-local state is the
   caller's responsibility; `on_event:` stays in the loop's process. `run_id:`
   is the run's correlation id, generated when omitted.
+
+  The request's exact fields and its `messages`/`tools` lists are checked before
+  the first event; a malformed request is a `:configuration` error.
   """
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
-    with {:ok, config} <- Options.run(opts),
+    with :ok <- check_request_fields("request", request),
+         {:ok, config} <- Options.run(opts),
          {:ok, tools} <- Dispatch.map(request.tools) do
       Telemetry.run(config, fn ->
         notify_started(config, tools, false)
@@ -140,7 +144,8 @@ defmodule AgentCall do
   """
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
-    with {:ok, config} <- Options.resume(opts),
+    with :ok <- check_pending_fields(pending),
+         {:ok, config} <- Options.resume(opts),
          :ok <- check_decision(pending, config),
          {:ok, tools} <- Dispatch.map(pending.request.tools) do
       config = %{config | run_id: pending.run_id || Options.generated_run_id()}
@@ -267,6 +272,7 @@ defmodule AgentCall do
     with :ok <- check_request(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
+         :ok <- check_pending_usage(pending),
          :ok <- check_run_id(pending),
          :ok <- check_approval(pending),
          :ok <- check_approval_input(pending),
@@ -288,6 +294,7 @@ defmodule AgentCall do
     with :ok <- check_request(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
+         :ok <- check_pending_usage(pending),
          :ok <- check_run_id(pending),
          :ok <- check_input_approval(pending) do
       check_turn_input(pending)
@@ -298,11 +305,12 @@ defmodule AgentCall do
     with :ok <- check_request(pending),
          :ok <- validate_record(pending),
          :ok <- check_pending_scalars(pending),
+         :ok <- check_pending_usage(pending),
          :ok <- check_run_id(pending),
          :ok <- check_input_approval(pending),
          :ok <- check_remaining(pending),
-         :ok <- check_results(pending) do
-      check_input(pending)
+         :ok <- check_input(pending) do
+      check_results(pending)
     end
   end
 
@@ -414,6 +422,22 @@ defmodule AgentCall do
     end
   end
 
+  defp check_pending_usage(%Pending{usage: usage, last_usage: last_usage}) do
+    with :ok <- check_checkpoint_usage_field("Pending.usage", usage) do
+      check_checkpoint_usage_field("Pending.last_usage", last_usage)
+    end
+  end
+
+  defp check_pending_fields(pending) do
+    fields = Map.keys(%Pending{}) |> Enum.sort()
+
+    if Enum.sort(Map.keys(pending)) == fields do
+      :ok
+    else
+      {:error, configuration("Pending has an unexpected shape: #{inspect(Map.keys(pending))}")}
+    end
+  end
+
   @spec check_checkpoint_usage_field(String.t(), term()) :: :ok | {:error, term()}
   defp check_checkpoint_usage_field(_name, nil), do: :ok
   defp check_checkpoint_usage_field(_name, %LlmCall.Usage{}), do: :ok
@@ -487,26 +511,26 @@ defmodule AgentCall do
   # to dispatch: a malformed Pending would otherwise crash in the slot merge
   # instead of being refused as a configuration error.
   defp check_results(%Pending{transcript: transcript, results: results, remaining: remaining}) do
-    with {:ok, call_count} <- assistant_call_count(transcript),
+    with {:ok, calls} <- assistant_calls(transcript),
          :ok <- check_results_list(results),
-         :ok <- check_results_length(results, call_count),
-         :ok <- check_result_slots(results) do
-      check_nil_slots(results, remaining)
+         :ok <- check_results_length(results, length(calls)),
+         :ok <- check_result_slots(results, calls) do
+      check_nil_slots(results, remaining, calls)
     end
   end
 
-  @spec assistant_call_count(term()) :: {:ok, non_neg_integer()} | {:error, term()}
-  defp assistant_call_count(transcript) when is_list(transcript) do
+  @spec assistant_calls(term()) :: {:ok, [LlmCall.ToolCall.t()]} | {:error, term()}
+  defp assistant_calls(transcript) when is_list(transcript) do
     case List.last(transcript) do
       %LlmCall.Message{role: :assistant, content: content} when is_list(content) ->
-        {:ok, Enum.count(content, &is_struct(&1, LlmCall.ToolCall))}
+        {:ok, Enum.filter(content, &is_struct(&1, LlmCall.ToolCall))}
 
       _other ->
         {:error, configuration("Pending.transcript must end with the paused assistant turn")}
     end
   end
 
-  defp assistant_call_count(_transcript) do
+  defp assistant_calls(_transcript) do
     {:error, configuration("Pending.transcript is not a list of %LlmCall.Message{}")}
   end
 
@@ -527,29 +551,52 @@ defmodule AgentCall do
      )}
   end
 
-  defp check_result_slots(results) do
-    case Enum.find(results, &(not is_nil(&1) and not is_struct(&1, LlmCall.ToolResult))) do
+  defp check_result_slots(results, calls) do
+    results
+    |> Enum.zip(calls)
+    |> Enum.find(fn {slot, call} ->
+      cond do
+        is_nil(slot) -> false
+        not is_struct(slot, LlmCall.ToolResult) -> true
+        true -> {slot.call_id, slot.name} != {call.id, call.name}
+      end
+    end)
+    |> case do
       nil ->
         :ok
 
-      invalid ->
+      {invalid, _call} when not is_struct(invalid, LlmCall.ToolResult) ->
         {:error,
          configuration(
            "Pending.results contains a non-%LlmCall.ToolResult{} slot: #{inspect(invalid)}"
          )}
+
+      {slot, call} ->
+        {:error,
+         configuration(
+           "Pending.results slot does not match the assistant call: result " <>
+             "#{inspect({slot.call_id, slot.name})}, call #{inspect({call.id, call.name})}"
+         )}
     end
   end
 
-  defp check_nil_slots(results, remaining) do
-    nils = Enum.count(results, &is_nil/1)
+  defp check_nil_slots(results, remaining, calls) do
+    expected = for {call, nil} <- Enum.zip(calls, results), do: call
+    nils = length(expected)
 
-    if nils == length(remaining) do
-      :ok
-    else
-      {:error,
-       configuration(
-         "Pending.results has #{nils} nil slot(s) for #{length(remaining)} remaining call(s)"
-       )}
+    cond do
+      nils != length(remaining) ->
+        {:error,
+         configuration(
+           "Pending.results has #{nils} nil slot(s) for #{length(remaining)} remaining call(s)"
+         )}
+
+      expected != remaining ->
+        {:error,
+         configuration("Pending.remaining does not match the nil result slots in call order")}
+
+      true ->
+        :ok
     end
   end
 

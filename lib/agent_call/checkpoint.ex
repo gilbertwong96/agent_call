@@ -68,8 +68,9 @@ defmodule AgentCall.Checkpoint do
   release loads.
 
   The record is validated recursively before encoding. A hand-built record with
-  a fake nested struct or a non-portable value raises `ArgumentError`; it would
-  otherwise write a binary `load/1` rejects.
+  a fake nested struct, a `Usage` field that is not `nil` or a non-negative
+  integer, or a non-portable value raises `ArgumentError`; it would otherwise
+  write a binary `load/1` rejects.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -87,9 +88,10 @@ defmodule AgentCall.Checkpoint do
   binary or payload that is not a supported record.
 
   The record is validated recursively: every nested struct must have exactly
-  the fields of its module, and a fun, pid, port or reference is rejected.
-  `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
-  so a malformed record is a `:configuration` error rather than a crash.
+  the fields of its module, `Usage` fields must be `nil` or non-negative
+  integers, and a fun, pid, port or reference is rejected. `resume_checkpoint/3`
+  and `resume/3` repeat the check for hand-built records, so a malformed record
+  is a `:configuration` error rather than a crash.
   """
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
@@ -115,6 +117,17 @@ defmodule AgentCall.Checkpoint do
   def validate(%Pending{} = record), do: shape(record)
   def validate(%__MODULE__{} = record), do: shape(record)
   def validate(_other), do: {:error, :not_a_record}
+
+  defp shape(%LlmCall.Usage{} = usage) do
+    if same_keys?(usage, %LlmCall.Usage{}) and
+         Enum.all?(Map.from_struct(usage), fn {_field, value} ->
+           is_nil(value) or (is_integer(value) and value >= 0)
+         end) do
+      :ok
+    else
+      {:error, {:usage, usage}}
+    end
+  end
 
   defp shape(%{__struct__: module} = record) when is_atom(module) do
     with true <- Code.ensure_loaded?(module),
