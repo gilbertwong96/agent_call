@@ -131,13 +131,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Resume records are checked before a run: a malformed top-level `Pending`,
   positional results/remaining mismatch, a `Usage` field that is not `nil` or a
-  non-negative integer, and a `ToolResult` with non-text content or a
-  non-boolean `is_error` are `:configuration` errors. `ToolResult.call_id` and
+  non-negative integer, a `ToolResult` with non-text content or a non-boolean
+  `is_error`, and a transcript with a non-`Message` entry or invalid
+  `Message` role/content are `:configuration` errors. `ToolResult.call_id` and
   `.name` remain nullable, as the dependency contract allows. A malformed
-  `run/3` request, including improper `messages`/`tools` lists and fake nested
-  structs, is rejected the same way instead of crashing in the loop; live
-  requests are not required to be portable. A turn-input resume checks the
-  budget before rendering the answer.
+  `run/3` request, including improper `messages`/`tools` lists, non-`Message`
+  entries and fake nested structs, is rejected the same way instead of crashing
+  in the loop; live requests are not required to be portable. A turn-input
+  resume checks the budget before rendering the answer.
 
 ### Notes
 
