@@ -430,6 +430,101 @@ defmodule AgentCall.ResumeIntegrityTest do
              )
   end
 
+  test "Checkpoint.load rejects invalid Image/File/Video fields" do
+    bad_parts = [
+      %Content.Image{source: :bad},
+      %Content.Image{source: "https://example.test/image.png", media_type: :bad},
+      %Content.File{source: "https://example.test/file.pdf", filename: :bad},
+      %Content.File{source: :bad},
+      %Content.Video{source: :bad},
+      %Content.Video{source: "https://example.test/video.mp4", media_type: :bad}
+    ]
+
+    for part <- bad_parts do
+      checkpoint =
+        checkpoint(transcript: [%Message{role: :user, content: [part]}])
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "Checkpoint.load accepts valid Image/File/Video/Raw/Thinking parts" do
+    valid_parts = [
+      %Content.Image{source: {:url, "https://example.test/image.png"}, media_type: "image/png"},
+      %Content.File{
+        source: "https://example.test/file.pdf",
+        media_type: "application/pdf",
+        filename: "file.pdf"
+      },
+      %Content.Video{source: {:uri, "s3://example.test/video.mp4"}},
+      %Content.Raw{type: "provider_block", data: %{"type" => "provider_block"}},
+      %Content.Thinking{text: "think", signature: "sig"}
+    ]
+
+    for part <- valid_parts do
+      checkpoint =
+        checkpoint(transcript: [%Message{role: :user, content: [part]}])
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:ok, ^checkpoint} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "Checkpoint.load rejects invalid Raw fields" do
+    bad_parts = [
+      %Content.Raw{data: :bad},
+      %Content.Raw{type: :bad, data: %{}},
+      %Content.Raw{data: %{fun: fn -> :ok end}}
+    ]
+
+    for part <- bad_parts do
+      checkpoint =
+        checkpoint(transcript: [%Message{role: :user, content: [part]}])
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "Checkpoint.load rejects invalid Thinking fields" do
+    bad_parts = [
+      %Content.Thinking{text: :bad},
+      %Content.Thinking{text: "think", signature: :bad}
+    ]
+
+    for part <- bad_parts do
+      checkpoint =
+        checkpoint(transcript: [%Message{role: :user, content: [part]}])
+
+      envelope =
+        :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "run rejects an Image with a non-source value" do
+    request = %Request{
+      model: "test",
+      messages: [
+        %Message{role: :user, content: [%Content.Image{source: :bad}]}
+      ],
+      tools: []
+    }
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(%LlmCall.Client{}, request,
+               context: fn _messages, _info -> {:stop, :accepted} end
+             )
+  end
+
   test "Checkpoint.load rejects ToolCall fields with invalid types" do
     bad_calls = [
       %LlmCall.ToolCall{id: :bad},
@@ -449,6 +544,22 @@ defmodule AgentCall.ResumeIntegrityTest do
 
       assert {:error, :invalid} = Checkpoint.load(envelope)
     end
+  end
+
+  test "Checkpoint.load rejects a ToolCall with a non-portable argument" do
+    call = %LlmCall.ToolCall{
+      id: "call_1",
+      name: "echo",
+      arguments: %{callback: fn -> :ok end}
+    }
+
+    checkpoint =
+      checkpoint(transcript: [%Message{role: :assistant, content: [call]}])
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: checkpoint})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
   end
 
   test "run rejects a ToolCall with invalid fields" do

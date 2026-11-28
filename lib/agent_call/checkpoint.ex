@@ -81,11 +81,12 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively before encoding. A hand-built record with
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
   integer, a `ToolResult` whose content is not text or whose `is_error` is not a
-  boolean, a `Message` with invalid role/content, a `Content.Text` whose `text`
-  is not a binary, a `ToolCall` with invalid nullable fields, or a non-portable
-  value raises `ArgumentError`; it would otherwise write a binary `load/1`
-  rejects. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter
-  decides which identifier it needs.
+  boolean, a `Message` with invalid role/content, an invalid `Content` field
+  (`Text.text`, image/file/video source, `Thinking.text/signature`, `Raw` data),
+  a `ToolCall` with invalid nullable fields, or a non-portable value raises
+  `ArgumentError`; it would otherwise write a binary `load/1` rejects.
+  `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter decides
+  which identifier it needs.
   """
   @spec dump(Pending.t() | t()) :: binary()
   def dump(record) do
@@ -105,13 +106,13 @@ defmodule AgentCall.Checkpoint do
   The record is validated recursively: every nested struct must have exactly
   the fields of its module, `Usage` fields must be `nil` or non-negative
   integers, `ToolResult` content must be text and `is_error` a boolean, a
-  `Message` must have a `:user`/`:assistant` role and content parts,
-  `Content.Text.text` must be a binary, a `ToolCall`'s nullable fields must have
-  their declared types, and a fun, pid, port or reference is rejected.
-  `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter decides
-  which identifier it needs. `resume_checkpoint/3` and `resume/3` repeat the
-  check for hand-built records, so a malformed record is a `:configuration`
-  error rather than a crash.
+  `Message` must have a `:user`/`:assistant` role and content parts, and content
+  fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
+  a `ToolCall`'s nullable fields must have their declared types. A fun, pid,
+  port or reference is rejected. `ToolResult`/`ToolCall` identifiers may be
+  `nil`; the protocol adapter decides which identifier it needs.
+  `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
+  so a malformed record is a `:configuration` error rather than a crash.
   """
   @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
@@ -176,11 +177,57 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
-  defp shape(%LlmCall.ToolCall{} = call, _portable?) do
-    if same_keys?(call, %LlmCall.ToolCall{}) and valid_tool_call?(call) do
+  defp shape(%LlmCall.ToolCall{} = call, portable?) do
+    if same_keys?(call, %LlmCall.ToolCall{}) and valid_tool_call?(call, portable?) do
       :ok
     else
       {:error, {:tool_call, call}}
+    end
+  end
+
+  defp shape(%LlmCall.Content.Image{} = content, _portable?) do
+    if same_keys?(content, %LlmCall.Content.Image{}) and
+         valid_source?(content.source) and optional_binary?(content.media_type) do
+      :ok
+    else
+      {:error, {:content, content}}
+    end
+  end
+
+  defp shape(%LlmCall.Content.File{} = content, _portable?) do
+    if same_keys?(content, %LlmCall.Content.File{}) and
+         valid_source?(content.source) and optional_binary?(content.media_type) and
+         optional_binary?(content.filename) do
+      :ok
+    else
+      {:error, {:content, content}}
+    end
+  end
+
+  defp shape(%LlmCall.Content.Video{} = content, _portable?) do
+    if same_keys?(content, %LlmCall.Content.Video{}) and
+         valid_source?(content.source) and optional_binary?(content.media_type) do
+      :ok
+    else
+      {:error, {:content, content}}
+    end
+  end
+
+  defp shape(%LlmCall.Content.Raw{} = content, portable?) do
+    if same_keys?(content, %LlmCall.Content.Raw{}) and optional_binary?(content.type) and
+         is_map(content.data) and shape(content.data, portable?) == :ok do
+      :ok
+    else
+      {:error, {:content, content}}
+    end
+  end
+
+  defp shape(%LlmCall.Content.Thinking{} = content, _portable?) do
+    if same_keys?(content, %LlmCall.Content.Thinking{}) and is_binary(content.text) and
+         optional_binary?(content.signature) do
+      :ok
+    else
+      {:error, {:content, content}}
     end
   end
 
@@ -219,10 +266,10 @@ defmodule AgentCall.Checkpoint do
 
   defp shape(_value, _portable?), do: :ok
 
-  defp valid_tool_call?(call) do
+  defp valid_tool_call?(call, portable?) do
     optional_binary?(call.id) and
       optional_binary?(call.name) and
-      optional_map?(call.arguments) and
+      valid_arguments?(call.arguments, portable?) and
       optional_binary?(call.raw_arguments) and
       valid_arguments_error?(call.arguments_error) and
       valid_index?(call.index)
@@ -251,8 +298,19 @@ defmodule AgentCall.Checkpoint do
   defp optional_binary?(nil), do: true
   defp optional_binary?(value), do: is_binary(value)
 
-  defp optional_map?(nil), do: true
-  defp optional_map?(value), do: is_map(value)
+  defp valid_source?(source) when is_binary(source), do: true
+  defp valid_source?({:url, value}), do: is_binary(value)
+  defp valid_source?({:base64, value}), do: is_binary(value)
+  defp valid_source?({:file_id, value}), do: is_binary(value)
+  defp valid_source?({:uri, value}), do: is_binary(value)
+  defp valid_source?(_source), do: false
+
+  defp valid_arguments?(nil, _portable?), do: true
+
+  defp valid_arguments?(arguments, portable?) when is_map(arguments),
+    do: shape(arguments, portable?) == :ok
+
+  defp valid_arguments?(_arguments, _portable?), do: false
 
   defp valid_index?(nil), do: true
   defp valid_index?(value), do: is_integer(value) and value >= 0
