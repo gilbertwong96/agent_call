@@ -135,9 +135,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `is_error`, a transcript with a non-`Message` entry or invalid `Message`
   role/content, an invalid `Content` field (`Text.text`, media source,
   `Thinking.text/signature`, `Raw` data), invalid request
-  `system/tool_choice/output/modalities/reasoning/params`, invalid `ToolSpec`
-  fields, and a `ToolCall` with invalid nullable fields are `:configuration`
-  errors. `ToolResult`/`ToolCall` identifiers remain nullable, as the dependency
+  `system/tool_choice/output/modalities/reasoning/params/stream`, invalid
+  `ToolSpec` fields, and a `ToolCall` with invalid nullable fields are
+  `:configuration` errors. A tool-target `Input.source` must be `:model` or
+  `:policy`. `ToolResult`/`ToolCall` identifiers remain nullable, as the dependency
   contract allows. A malformed `run/3` request, including improper
   `messages`/`tools` lists, non-`Message` entries and fake nested structs, is
   rejected the same way instead of crashing in the loop; live requests are not
