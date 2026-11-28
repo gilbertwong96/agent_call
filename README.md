@@ -18,6 +18,66 @@ end
 Requires Elixir 1.18+. Runtime dependencies are `llm_call`, `tool_call` and
 `:telemetry`.
 
+## Quick start
+
+The smallest runnable example: one tool, one loop, DeepSeek as the provider.
+Paste it into `iex -S mix` with `DEEPSEEK_API_KEY` set; it is documentation, not
+compiled into the package.
+
+```elixir
+defmodule BasicExample.Weather do
+  use ToolCall
+
+  @doc """
+  Get the forecast for a city.
+
+  ## Parameters
+    * `city` - city name
+  """
+  @spec get_weather(city :: String.t()) :: {:ok, %{city: String.t(), temp: float()}}
+  def get_weather(city), do: {:ok, %{city: city, temp: 21.5}}
+end
+
+defmodule BasicExample.DeepSeek do
+  use LlmCall.Provider,
+    base_url: "https://api.deepseek.com",
+    auth: :bearer,
+    codecs: [chat: LlmCall.Dialect.OpenAI.Chat]
+end
+
+defmodule BasicExample do
+  def ask(question) when is_binary(question) do
+    client = BasicExample.DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
+
+    request = %LlmCall.Request{
+      model: "deepseek-chat",
+      messages: [
+        %LlmCall.Message{role: :user, content: [%LlmCall.Content.Text{text: question}]}
+      ],
+      tools: [BasicExample.Weather]
+    }
+
+    AgentCall.run(client, request, max_steps: 4)
+  end
+end
+```
+
+```elixir
+iex> {:ok, result} = BasicExample.ask("What is the weather in Oslo?")
+{:ok, %AgentCall.Result{...}}
+iex> LlmCall.Response.text(result.response)
+"The weather in Oslo is 21.5°C."
+iex> result.tool_calls
+1
+iex> result.halt_reason
+nil
+```
+
+`ask/1` returns the raw outcome; `result.transcript` holds the assistant's tool
+call and the tool result the loop appended. `deepseek-chat` speaks OpenAI Chat
+Completions, so the codec is `LlmCall.Dialect.OpenAI.Chat`; another
+OpenAI-compatible endpoint needs only a different `base_url` and `model`.
+
 ## Usage
 
 `run/3` takes an `LlmCall` client, a canonical request and options. `request.tools`
@@ -60,19 +120,19 @@ defmodule MyApp.AskUser do
   def choose(question), do: {:ok, question}
 end
 
-defmodule MyApp.OpenAI do
+defmodule MyApp.DeepSeek do
   use LlmCall.Provider,
-    base_url: "https://api.openai.com",
+    base_url: "https://api.deepseek.com",
     auth: :bearer,
     codecs: [chat: LlmCall.Dialect.OpenAI.Chat]
 end
 
 defmodule MyApp.Assistant do
   def ask(question) do
-    client = MyApp.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+    client = MyApp.DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
 
     request = %LlmCall.Request{
-      model: "gpt-4o",
+      model: "deepseek-chat",
       messages: [
         %LlmCall.Message{
           role: :user,
@@ -109,7 +169,7 @@ call with the decision, runs the rest of the turn in call order, and sends one
 user turn of results:
 
 ```elixir
-client = MyApp.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY"))
+client = MyApp.DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY"))
 {:pending, pending} = MyApp.Assistant.ask("Weather in Oslo?")
 
 # Persist `pending`, ask the human, then resume in a later request:
@@ -130,7 +190,7 @@ is marked; a call to its `choose` tool pauses like this:
 
 ```elixir
 request = %LlmCall.Request{
-  model: "gpt-4o",
+  model: "deepseek-chat",
   messages: [
     %LlmCall.Message{
       role: :user,
@@ -534,7 +594,7 @@ outcome =
     %{messages: messages} ->
       AgentCall.run(
         client,
-        %LlmCall.Request{model: "gpt-4o", messages: messages, tools: tools},
+        %LlmCall.Request{model: "deepseek-chat", messages: messages, tools: tools},
         on_event: on_event,
         context: context
       )
@@ -633,8 +693,8 @@ events, 1,000 journal entries) and expose `fail_next/2` and `fail_next/1`, so
 the failure policies above are exercisable; `Journal.latest_checkpoint/2`
 filters by `run_id`. `journal/3` likewise accepts an injected client, and
 `Research.research/3` accepts one plus extra inner options. The optional
-clients are what the runtime tests inject; production calls use OpenAI. Neither
-adds a library process or schema.
+clients are what the runtime tests inject; production calls use DeepSeek.
+Neither adds a library process or schema.
 
 ### Agents as tools
 
@@ -656,9 +716,9 @@ defmodule MyApp.Research do
   @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
   def research(topic) do
     AgentCall.AgentTool.run(
-      MyApp.OpenAI.client(api_key: System.fetch_env!("OPENAI_API_KEY")),
+      MyApp.DeepSeek.client(api_key: System.fetch_env!("DEEPSEEK_API_KEY")),
       %LlmCall.Request{
-        model: "gpt-4o",
+        model: "deepseek-chat",
         messages: [],
         tools: [MyApp.Weather]
       },
