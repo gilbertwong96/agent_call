@@ -133,6 +133,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
   `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
   `AgentCall.AgentTool` and `AgentCall.Thread`.
+- `test/agent_call/dispatch_map_property_test.exs`: what `Dispatch.map/1` must
+  do with any tool list, as properties — no raise, no dropped or invented tool,
+  and agreement with `input_tools/1` and `module/2`.
 - `test/agent_call/renderable_property_test.exs`: the render chain's rules as
   properties over generated cases, with a reproducible seed on failure. No
   property-test dependency: cases are drawn from a seeded `:rand` state.

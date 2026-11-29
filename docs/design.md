@@ -2589,6 +2589,14 @@ correctness test. It is measured in two places:
   100 to 3,000 messages; and a streamed turn of 500 to 8,000 deltas. A fixture
   HTTP server stands in for the provider, so the numbers are the library's own
   overhead and not network latency.
+- `test/agent_call/dispatch_map_property_test.exs` states what `Dispatch.map/1`
+  must do with any tool list: return a dispatch map or a `:configuration` error,
+  never raise; keep every declared tool exactly once under the name its spec
+  carries; and keep `input_tools/1` and `module/2` in agreement with it. The
+  generator draws from malformed shapes as well as valid ones — improper lists,
+  entries that are not modules, specs without a name, a describe that raises —
+  and includes a module declaring two tools, without which a dispatcher that
+  kept only the first would pass.
 - `test/agent_call/renderable_property_test.exs` states the render chain's rules
   as properties over generated cases: any renderer output and any cap yields
   valid UTF-8 or a `:tool` error, a truncated result is a prefix of what the
