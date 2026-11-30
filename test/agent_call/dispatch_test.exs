@@ -389,8 +389,8 @@ defmodule AgentCall.DispatchTest do
       assert Dispatch.input_tools(%{}) == []
     end
 
-    test "a marked module's spec keeps a non-false strict option" do
-      assert {:ok, tools} = Dispatch.map([{TestTools.Ask, strict: :fine_tuned}])
+    test "a marked module's spec keeps a boolean strict option" do
+      assert {:ok, tools} = Dispatch.map([{TestTools.Ask, strict: true}])
 
       assert %{
                "ask" => %Dispatch.Tool{
@@ -401,6 +401,42 @@ defmodule AgentCall.DispatchTest do
              } = tools
 
       assert spec.parameters["additionalProperties"] == false
+    end
+
+    test "tool entry opts are the codec options llm_call threads, nothing else" do
+      # design.md §9.1: `{module, opts}` reuses the codec options `llm_call`
+      # already threads (`strict:`, a boolean), not `tool_call` run options.
+      # Anything else is refused here rather than reaching the codec, where it
+      # would come back as an `:llm` error blamed on the provider.
+      for opts <- [
+            [strict: :fine_tuned],
+            [strict: "yes"],
+            [strict: 1],
+            [bogus: 1],
+            [audit: :log],
+            [:not_a_keyword_pair]
+          ] do
+        assert {:error, %Error{kind: :configuration, message: message}} =
+                 Dispatch.map([{TestTools.Weather, opts}]),
+               "#{inspect(opts)} was accepted"
+
+        assert message =~ "strict" or message =~ "tool opts" or message =~ "option"
+      end
+    end
+
+    test "a bad tool entry option is a configuration error before any request" do
+      respond(Fixtures.openai_chat_text("done"))
+
+      bad = %Request{
+        model: "test",
+        messages: [%Message{role: :user, content: [%Content.Text{text: "go"}]}],
+        tools: [{TestTools.Weather, strict: :fine_tuned}]
+      }
+
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.run(TestProvider.for_test(), bad, [])
+
+      assert TestHTTPServer.requests() == []
     end
 
     test "a marked module and a gated module map together without a name collision" do

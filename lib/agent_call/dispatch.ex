@@ -62,6 +62,10 @@ defmodule AgentCall.Dispatch do
   """
   @type tools :: %{String.t() => Tool.t()}
 
+  # The entry options `llm_call` threads into its codecs (design §9.1). Anything
+  # else has no meaning on the wire, so `Dispatch.map/1` refuses it.
+  @codec_tool_options [:strict]
+
   @truncation_marker "\n[truncated]"
   @no_output "(no output)"
 
@@ -106,6 +110,13 @@ defmodule AgentCall.Dispatch do
   module, a `describe/2` raise and a duplicate name are `:configuration` errors.
   Nothing here crashes: `map/1` either returns a dispatch map or names what is
   wrong with the list it was given.
+
+  `{module, opts}` opts are the codec options `llm_call` threads, exactly
+  `strict:` with a boolean or `nil` value. Another key, or another value (for
+  instance `tool_call`'s own `strict: :fine_tuned` render mode), is a
+  `:configuration` error: the entry is forwarded to the codec verbatim, so
+  accepting it here would make the failure an `:llm` error attributed to the
+  provider instead.
   """
   @spec map([LlmCall.Request.tool_entry()]) :: {:ok, tools()} | {:error, Error.t()}
   def map(tools) when is_list(tools) do
@@ -739,11 +750,46 @@ defmodule AgentCall.Dispatch do
   end
 
   defp describe_module(module, opts) do
-    {:ok, Enum.map(ToolCall.describe(module, opts), &{&1.name, tool(module, &1, opts)})}
+    with :ok <- validate_entry_opts(module, opts) do
+      {:ok, Enum.map(ToolCall.describe(module, opts), &{&1.name, tool(module, &1, opts)})}
+    end
   rescue
     error ->
       {:error, configuration("cannot describe #{inspect(module)}: #{Exception.message(error)}")}
   end
+
+  # design.md §9.1: `{module, opts}` reuses the codec options `llm_call` already
+  # threads, which today is `strict:` as a boolean — not `tool_call` run options
+  # and not `tool_call`'s own `strict: :fine_tuned` render mode. Anything else
+  # has to be refused here: the entry is forwarded to the codec verbatim, so it
+  # would otherwise surface as an `:llm` error attributed to the provider, after
+  # `:run_started`, instead of a `:configuration` error naming the entry.
+  defp validate_entry_opts(module, opts) do
+    cond do
+      not Keyword.keyword?(opts) ->
+        {:error,
+         configuration("#{inspect(module)} options must be a keyword list, got: #{inspect(opts)}")}
+
+      (unknown = Keyword.keys(opts) -- @codec_tool_options) != [] ->
+        {:error,
+         configuration(
+           "#{inspect(module)} has an unknown tool option #{inspect(hd(unknown))}; " <>
+             "accepted: #{inspect(@codec_tool_options)}"
+         )}
+
+      not valid_strict?(Keyword.get(opts, :strict)) ->
+        {:error,
+         configuration(
+           "#{inspect(module)} strict: must be a boolean or nil, got: " <>
+             inspect(Keyword.get(opts, :strict))
+         )}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp valid_strict?(value), do: is_nil(value) or is_boolean(value)
 
   # The marker is a presence check, not a call: `__agent_call_input__/0` is never
   # invoked. A module that does not export it is a normal tool module.
@@ -760,8 +806,8 @@ defmodule AgentCall.Dispatch do
     }
   end
 
-  # `:fine_tuned` renders the strict subset, so the public spec reports it as
-  # strict; `nil` stays `nil` (the option was not given) and `false` stays false.
+  # The spec's `strict` mirrors the entry's, which `validate_entry_opts/2` has
+  # already narrowed to `nil` or a boolean.
   defp strict(nil), do: nil
   defp strict(value), do: value != false
 

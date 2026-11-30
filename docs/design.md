@@ -964,8 +964,12 @@ user message (turn target) or a tool result (tool target), never a new outcome.
 so `name -> %AgentCall.Dispatch.Tool{}` (the runner, the derived spec and the
 input marker) needs no extra declaration and cannot drift from the schema
 actually sent. `{module, opts}` reuses the codec options `llm_call` already
-threads (`strict:`), not `tool_call` run options; run options live in
-`tool_opts:`.
+threads, not `tool_call` run options; run options live in `tool_opts:`. That is
+exactly `strict:` with a boolean or `nil` value. Another key, or another value —
+including `tool_call`'s own `strict: :fine_tuned` render mode — is a
+`:configuration` error before the first event, because the entry is forwarded to
+the codec verbatim and would otherwise fail there as an `:llm` error attributed
+to the provider.
 
 - A `%LlmCall.ToolSpec{}` entry declares a tool with no runner. If the model
   calls it, the loop does **not** abort: the call becomes a `ToolResult` with
@@ -980,7 +984,7 @@ threads (`strict:`), not `tool_call` run options; run options live in
 
 | Situation | Behaviour |
 | --- | --- |
-| The `run/3` request's exact shape, nested message/tool structs, or improper `messages`/`tools` lists are malformed | `{:error, %Error{kind: :configuration}}` before `:run_started`; no request. |
+| The `run/3` request's exact shape, nested message/tool structs, a `{module, opts}` entry whose opts are not the codec's (`strict:` boolean or `nil`), or improper `messages`/`tools` lists are malformed | `{:error, %Error{kind: :configuration}}` before `:run_started`; no request. |
 | Context policy returns `{:cont, messages}` with a different list | Send the new list; emit `:context_updated`; the transcript becomes the model-visible context. |
 | Context policy returns `{:stop, reason}` | `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no request is made. `response` is `nil` if no turn ran. |
 | Context policy raises or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |

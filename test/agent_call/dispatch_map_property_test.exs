@@ -39,7 +39,6 @@ defmodule AgentCall.DispatchMapPropertyTest do
     AgentCall.TestTools.Preferences,
     {AgentCall.TestTools.Weather, []},
     {AgentCall.TestTools.Weather, [strict: true]},
-    {AgentCall.TestTools.Weather, [strict: :fine_tuned]},
     %ToolSpec{name: "search"},
     %ToolSpec{name: "lookup", strict: true}
   ]
@@ -58,6 +57,25 @@ defmodule AgentCall.DispatchMapPropertyTest do
     [],
     {"not a module", []}
   ]
+
+  describe "the entry list the generator calls valid" do
+    test "every entry the generator calls valid maps on its own" do
+      # Without this, an entry that started failing would quietly move every
+      # list containing it onto the `{:error, _}` branch, leaving the properties
+      # below green while covering nothing.
+      for entry <- @valid_entries do
+        assert {:ok, _map} = Dispatch.map([entry]),
+               "#{inspect(entry)} is in @valid_entries but map/1 refuses it"
+      end
+    end
+
+    test "every entry the generator calls invalid is refused on its own" do
+      for entry <- @invalid_entries do
+        assert {:error, %Error{kind: :configuration}} = Dispatch.map([entry]),
+               "#{inspect(entry)} is in @invalid_entries but map/1 accepted it"
+      end
+    end
+  end
 
   describe "map/1 over any tool list" do
     test "returns a dispatch map or a :configuration error, never raises" do

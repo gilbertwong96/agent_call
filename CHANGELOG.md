@@ -153,6 +153,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A `{module, opts}` tool entry whose options the codec cannot take is now a
+  `:configuration` error before the first event. The entry is forwarded to
+  `llm_call` verbatim, so `strict: :fine_tuned` (a `tool_call` render mode, not a
+  codec option) and any unknown key used to reach the codec and come back as an
+  `:llm` error attributed to the provider, after `:run_started`, with no
+  `:configuration` error to point at the entry. The accepted set is `strict:` with
+  a boolean or `nil`.
+
 - `Dispatch.map/1` reports an improper `tools` list as a `:configuration` error
   instead of raising `FunctionClauseError` from inside `Enumerable`. `is_list/1`
   accepts an improper list, so the reduce walked into a clause it has no clause
