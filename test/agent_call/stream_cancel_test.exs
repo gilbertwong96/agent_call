@@ -89,12 +89,78 @@ defmodule AgentCall.StreamCancelTest do
     assert %{thinking_bytes: 0, tool_calls: 0} = stream
   end
 
+  describe "through the loop" do
+    test "a mid-stream cancel returns :exhausted with a truncated result" do
+      TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
+
+      assert {:exhausted, result} =
+               AgentCall.run(TestProvider.for_test(), request(),
+                 stream: true,
+                 on_event: &send(self(), {:event, &1}),
+                 cancel_when: after_text()
+               )
+
+      assert result.truncated?
+      assert result.halt_reason == {:cancelled, :esc}
+      assert Response.text(result.response) == "Hel"
+      assert result.response.stop_reason == :unknown
+      assert result.steps == 0
+      assert result.usage == nil
+
+      assert [%Message{role: :user}, %Message{role: :assistant, content: content}] =
+               result.transcript
+
+      assert content == [%Content.Text{text: "Hel"}]
+
+      finished = Enum.find(events(), &(&1.type == :finished))
+      assert finished.data.halt_reason == {:cancelled, :esc}
+      assert finished.data.status == :exhausted
+    end
+
+    test "a turn that is read to the end is not truncated" do
+      TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
+
+      assert {:ok, result} =
+               AgentCall.run(TestProvider.for_test(), request(), stream: true)
+
+      refute result.truncated?
+      assert Response.text(result.response) == "Hello"
+      assert result.steps == 1
+    end
+
+    test "a turn-phase cancel keeps its own outcome" do
+      TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel"])))
+
+      assert {:exhausted, result} =
+               AgentCall.run(TestProvider.for_test(), request(),
+                 stream: true,
+                 cancel_when: fn %{phase: :turn} -> {:cancel, :before} end
+               )
+
+      refute result.truncated?
+      assert result.halt_reason == {:cancelled, :before}
+      assert result.response == nil
+      assert [_transcript] = result.transcript
+      assert TestHTTPServer.requests() == []
+    end
+  end
+
   defp read(request, cancel_when, opts \\ []) do
     {:ok, config} = Options.run([stream: true, cancel_when: cancel_when] ++ opts)
     Stream.run(TestProvider.for_test(), request, config, 1)
   end
 
   defp always, do: fn _info -> {:cancel, :esc} end
+
+  defp events, do: collect_events([])
+
+  defp collect_events(acc) do
+    receive do
+      {:event, event} -> collect_events([event | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 
   defp after_text do
     fn

@@ -374,14 +374,18 @@ defmodule AgentCall.Loop do
             dispatch(%{state | messages: state.messages ++ [assistant]}, response, calls)
         end
 
+      {:cancel, %Response{} = partial, reason} ->
+        finish(state, {:exhausted, truncated_result(state, partial, reason)})
+
       {:error, %Error{} = error} ->
         finish(state, {:error, error})
     end
   end
 
-  # Both reading modes answer with `{:ok, response} | {:error, Error}`: the
-  # request that the context policy allowed is the one that is sent, and a
-  # streamed turn's assembled response replaces the non-streaming one.
+  # Both reading modes answer with `{:ok, response} | {:error, Error}`; a stream
+  # the cancel policy halted adds `{:cancel, partial, reason}`. The request that
+  # the context policy allowed is the one that is sent, and a streamed turn's
+  # assembled response replaces the non-streaming one.
   defp response(state) do
     request = %{state.request | messages: state.messages, stream: state.config.stream}
 
@@ -714,6 +718,27 @@ defmodule AgentCall.Loop do
 
   defp halt_result(state, response, transcript, halt_reason) do
     %{result(state, response, transcript) | halt_reason: halt_reason}
+  end
+
+  # A halted read is not a completed turn: it adds no step and no usage, and the
+  # partial assistant turn joins the transcript only when it carries content. The
+  # turn is replayable because `Stream` already dropped what a provider rejects.
+  defp truncated_result(state, response, reason) do
+    %{
+      halt_result(
+        state,
+        response,
+        state.messages ++ assistant_turn(response),
+        {:cancelled, reason}
+      )
+      | truncated?: true
+    }
+  end
+
+  defp assistant_turn(%Response{content: []}), do: []
+
+  defp assistant_turn(%Response{content: content}) do
+    [%Message{role: :assistant, content: content}]
   end
 
   # The four endings share one terminal event, built from the outcome the
