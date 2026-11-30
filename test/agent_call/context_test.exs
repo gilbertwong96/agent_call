@@ -246,6 +246,38 @@ defmodule AgentCall.ContextTest do
     end
   end
 
+  test "a cont that also carries a tool list is accepted" do
+    respond(Fixtures.openai_chat_text("done"))
+
+    policy = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: policy
+             )
+  end
+
+  test "a cont with an empty tool list is accepted" do
+    respond(Fixtures.openai_chat_text("done"))
+
+    policy = fn messages, _info -> {:cont, messages, []} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: policy)
+  end
+
+  test "a cont with a non-list tool list is a configuration error without a request" do
+    for entries <- [:nope, %{}, 42] do
+      TestHTTPServer.reset()
+      policy = fn messages, _info -> {:cont, messages, entries} end
+
+      assert {:error, %Error{kind: :configuration}} =
+               AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: policy)
+
+      assert TestHTTPServer.requests() == []
+    end
+  end
+
   test "a malformed policy return is a configuration error without a request" do
     request = request([])
     on_event = fn event -> send(self(), {:event, event}) end

@@ -33,15 +33,27 @@ defmodule AgentCall.Context do
 
   @typedoc """
   Replace the messages sent to the model, or stop before the request.
+
+  A policy may also replace the tool entries for this turn and every later one.
+  The entries are the same shape as `LlmCall.Request.tools`; an empty list is
+  legal and means the model is offered no tools. `nil` leaves the run's current
+  set alone.
   """
-  @type decision :: {:cont, [LlmCall.Message.t()]} | {:stop, term()}
+  @type decision ::
+          {:cont, [LlmCall.Message.t()]}
+          | {:cont, [LlmCall.Message.t()], [LlmCall.Request.tool_entry()] | nil}
+          | {:stop, term()}
 
   @doc false
   @spec fit(
           ([LlmCall.Message.t()], info() -> decision()) | nil,
           [LlmCall.Message.t()],
           info()
-        ) :: {:ok, [LlmCall.Message.t()]} | {:stop, term()} | {:error, Error.t()}
+        ) ::
+          {:ok, [LlmCall.Message.t()]}
+          | {:ok, [LlmCall.Message.t()], [LlmCall.Request.tool_entry()] | nil}
+          | {:stop, term()}
+          | {:error, Error.t()}
   def fit(nil, messages, _info), do: {:ok, messages}
 
   def fit(policy, messages, info) when is_function(policy, 2) do
@@ -66,11 +78,22 @@ defmodule AgentCall.Context do
 
   defp validate_decision({:stop, reason}), do: {:stop, reason}
 
+  # The tool entries ride with the messages so the two decisions a policy makes
+  # about a turn cannot drift apart. The shape is checked here; building the
+  # dispatch map is the loop's job, because `Context` must not depend on
+  # `Dispatch`.
+  defp validate_decision({:cont, messages, entries}) when is_list(entries) or is_nil(entries) do
+    case validate_decision({:cont, messages}) do
+      {:ok, messages} -> {:ok, messages, entries}
+      {:error, _error} = error -> error
+    end
+  end
+
   defp validate_decision(other) do
     {:error,
      configuration(
-       "context: policy must return {:cont, messages} or {:stop, reason}, " <>
-         "got: #{inspect(other)}"
+       "context: policy must return {:cont, messages}, {:cont, messages, tools}, " <>
+         "or {:stop, reason}, got: #{inspect(other)}"
      )}
   end
 
