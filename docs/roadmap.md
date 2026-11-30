@@ -109,7 +109,7 @@ a pre-release if that becomes useful.
 
 ## 5. Criteria for a new capability
 
-A capability enters the core only when all three hold:
+A capability enters the core only when all four hold:
 
 1. It is expressible as data plus the existing outcome union, not as a new
    execution mode or a new return shape.
@@ -117,8 +117,18 @@ A capability enters the core only when all three hold:
    jobs.
 3. Its failure modes are testable against fixtures, and the tests assert what the
    model sees — not just what `run/3` returns.
+4. Any promise it makes about refusing caller input stops where the codec
+   decides. The test is whether a rule would judge differently for two dialects:
+   if it would, it belongs to `llm_call` and not here. `kind: :builtin` is legal
+   on Anthropic and Gemini and refused by OpenAI Chat, so `run/3`'s pre-request
+   check covers field *types* and the chosen dialect reports its verdict on
+   *values* as its own `:llm` error. Reproducing that verdict here would both
+   over-reject a spec another dialect accepts and leave the documented promise
+   out of step with the code.
 
 Anything that fails the first is a different library, not a feature here.
+Anything that fails the fourth is a promise this library cannot keep; scope the
+promise to what it can decide, rather than widening the check into a branch.
 
 ## 6. Definition of done for 0.1
 
