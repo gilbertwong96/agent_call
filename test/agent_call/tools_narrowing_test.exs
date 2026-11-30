@@ -124,15 +124,17 @@ defmodule AgentCall.ToolsNarrowingTest do
 
     assert Enum.map(pending.remaining, & &1.name) == ["gated", "echo"]
 
-    # The record carries the narrowed set, not the run's original one.
-    assert Enum.map(pending.request.tools, &entry_module/1) == [TestTools.Gated]
-
     assert {:ok, result} =
              AgentCall.resume(TestProvider.for_test(), pending, approval: :granted)
 
-    # `echo` was narrowed away, so its re-dispatch under the run's original set
-    # would have run the tool. It must read as an unknown name instead.
+    # `echo` was narrowed away, so re-dispatching it under the run's original set
+    # would have run the tool. It must read as an unknown name instead — this is
+    # the behavior, and it is asserted before the record's shape so a resume that
+    # restores the original set fails here and not on a field comparison.
     assert Enum.any?(tool_results(result), &(&1.content =~ ~s(no tool named "echo")))
+
+    # And the record carries the narrowed set, which is what makes the above true.
+    assert Enum.map(pending.request.tools, &entry_module/1) == [TestTools.Gated]
   end
 
   test "a checkpoint carries the narrowed set into resume_checkpoint/3" do
