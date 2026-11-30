@@ -153,6 +153,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The pre-request check is documented for what it is: it covers the request's
+  field *types*, not what a chosen dialect accepts. A `%LlmCall.ToolSpec{}` whose
+  values one codec refuses stays that codec's `:llm` error, because the rule is
+  protocol-specific — `kind: :builtin` is legal on Anthropic and Gemini and
+  refused by OpenAI Chat, and a non-string `provider_options` key or a non-JSON
+  `parameters` value is the same case. Validating those here would put a provider
+  branch in a protocol-neutral module and over-reject a spec another dialect
+  takes. A test pins that `map/1` keeps accepting `kind: :builtin`.
+
 - The `llm_call` requirement is `~> 0.4.0`. On a `0.x` dependency `~> 0.4` still
   admits 0.5 through 0.99, and `llm_call` shipped a breaking release on that same
   line (0.4.0 replaced the single `LlmCall.Finch` pool with one pool per scheme);

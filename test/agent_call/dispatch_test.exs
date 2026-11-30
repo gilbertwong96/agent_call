@@ -424,6 +424,15 @@ defmodule AgentCall.DispatchTest do
       end
     end
 
+    test "a spec value only some dialects accept is left to the codec" do
+      # `kind: :builtin` is legal on Anthropic and Gemini and refused by OpenAI
+      # Chat. Deciding it here would be a provider branch in a protocol-neutral
+      # module, so `map/1` accepts it and the chosen codec reports the `:llm`
+      # error when that dialect cannot take it.
+      assert {:ok, tools} = Dispatch.map([%ToolSpec{name: "builtin", kind: :builtin}])
+      assert %Dispatch.Tool{spec: %ToolSpec{kind: :builtin}} = tools["builtin"]
+    end
+
     test "a bad tool entry option is a configuration error before any request" do
       respond(Fixtures.openai_chat_text("done"))
 

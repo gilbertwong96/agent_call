@@ -117,6 +117,11 @@ defmodule AgentCall.Dispatch do
   `:configuration` error: the entry is forwarded to the codec verbatim, so
   accepting it here would make the failure an `:llm` error attributed to the
   provider instead.
+
+  That is where this stops. A `%LlmCall.ToolSpec{}`'s field types are checked,
+  but its values are the dialect's: `kind: :builtin` is legal on Anthropic and
+  Gemini and refused by OpenAI Chat, so a spec only some dialects accept is
+  reported by the chosen codec as an `:llm` error, not here.
   """
   @spec map([LlmCall.Request.tool_entry()]) :: {:ok, tools()} | {:error, Error.t()}
   def map(tools) when is_list(tools) do

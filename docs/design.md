@@ -975,6 +975,14 @@ including `tool_call`'s own `strict: :fine_tuned` render mode — is a
 the codec verbatim and would otherwise fail there as an `:llm` error attributed
 to the provider.
 
+This validation stops at the entry's options. A `%LlmCall.ToolSpec{}`'s field
+*types* are checked by the request shape check, but its field *values* are the
+dialect's business: `kind: :builtin` is legal on Anthropic and Gemini and refused
+by OpenAI Chat, `provider_options` keys must be strings for JSON, and
+`parameters` must be JSON-encodable. Judging any of those here would put a
+provider branch in a protocol-neutral module and over-reject a spec a different
+dialect accepts.
+
 - A `%LlmCall.ToolSpec{}` entry declares a tool with no runner. If the model
   calls it, the loop does **not** abort: the call becomes a `ToolResult` with
   `is_error: true` and content naming the missing runner, and the model sees why.
@@ -988,7 +996,7 @@ to the provider.
 
 | Situation | Behaviour |
 | --- | --- |
-| The `run/3` request's exact shape, nested message/tool structs, a `{module, opts}` entry whose opts are not the codec's (`strict:` boolean or `nil`), or improper `messages`/`tools` lists are malformed | `{:error, %Error{kind: :configuration}}` before `:run_started`; no request. |
+| The `run/3` request's exact shape, nested message/tool structs, a `{module, opts}` entry whose opts are not the codec's (`strict:` boolean or `nil`), or improper `messages`/`tools` lists are malformed | `{:error, %Error{kind: :configuration}}` before `:run_started`; no request. The check covers field *types*; a `%LlmCall.ToolSpec{}` whose *values* one dialect refuses is that dialect's `:llm` error, because the rule is protocol-specific — `kind: :builtin` is legal on Anthropic and Gemini and refused by OpenAI Chat, so refusing it earlier would be a provider branch here. A non-string `provider_options` key and a non-JSON `parameters` value are the same case. |
 | Context policy returns `{:cont, messages}` with a different list | Send the new list; emit `:context_updated`; the transcript becomes the model-visible context. |
 | Context policy returns `{:stop, reason}` | `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no request is made. `response` is `nil` if no turn ran. |
 | Context policy raises or returns a bad shape | `{:error, %Error{kind: :configuration}}`; the loop does not crash on caller code. |
