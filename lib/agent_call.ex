@@ -136,6 +136,11 @@ defmodule AgentCall do
   not before the re-dispatched head call; a policy stop there has the same nil
   `response` and `stop_reason`, with `halt_reason: {:context, reason}`.
 
+  Because of that ordering, the policy cannot change the tool set the
+  re-dispatched batch runs under: it may narrow from the next turn onward, but
+  `pending.remaining` is dispatched with the set the `Pending` carried. To
+  dispatch under a different set, narrow before the pause.
+
   A resumed run keeps the `Pending`'s `run_id` and accepts the run options of
   `run/3` except `run_id:`. A re-supplied `max_concurrency:` is a wave size and
   controls the resumed batch (default `1`): a parallel pause resumed without it

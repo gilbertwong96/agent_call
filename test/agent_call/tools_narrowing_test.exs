@@ -225,6 +225,117 @@ defmodule AgentCall.ToolsNarrowingTest do
     assert_received {:step, %Event{step: 2, data: %{tools: ["forecast"]}}}
   end
 
+  test "a narrowed set survives a streamed turn" do
+    TestHTTPServer.put_response(stream_response(Fixtures.openai_chat_text_stream(["done"])))
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Weather]} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]),
+               context: context,
+               stream: true
+             )
+
+    assert offered_names() == ["forecast"]
+  end
+
+  test "a narrowed set applies to a parallel batch" do
+    TestHTTPServer.put_responses([
+      respond_tuple(
+        Fixtures.openai_chat_tool_calls([
+          {"echo", %{"text" => "a"}, "call_1"},
+          {"echo", %{"text" => "b"}, "call_2"}
+        ])
+      ),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    # `Weather` is narrowed away; both `echo` calls must still run in the wave.
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context,
+               max_concurrency: 2
+             )
+
+    assert result.tool_calls == 2
+    refute Enum.any?(tool_results(result), & &1.is_error)
+  end
+
+  test "a resumed turn-phase prompt keeps the narrowed set without re-supplying context" do
+    # Turn 1 narrows to Echo and asks for input; the resume supplies no
+    # `context:`, so the narrowed set has to come from the record.
+    parent = self()
+
+    prompt = fn
+      %{phase: :turn, step: 1} -> {:ask, :who}
+      _info -> :cont
+    end
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    respond(Fixtures.openai_chat_text("done"))
+
+    assert {:pending, pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context,
+               prompt: prompt,
+               on_event: fn
+                 %Event{type: :input_required} = event -> send(parent, {:pending, event})
+                 _event -> :ok
+               end
+             )
+
+    assert_received {:pending, _event}
+    assert Enum.map(pending.request.tools, &entry_module/1) == [TestTools.Echo]
+
+    TestHTTPServer.reset()
+    respond(Fixtures.openai_chat_text("done"))
+
+    assert {:ok, _result} =
+             AgentCall.resume(TestProvider.for_test(), pending, input: {:answer, "gilbert"})
+
+    assert offered_names() == ["echo"]
+  end
+
+  test "resume_checkpoint dispatches under the narrowed set, not just offers it" do
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("echo", %{"text" => "one"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    parent = self()
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context,
+               on_event: fn
+                 %Event{type: :checkpoint, data: %{checkpoint: checkpoint}} ->
+                   send(parent, {:checkpoint, checkpoint})
+
+                 _event ->
+                   :ok
+               end
+             )
+
+    assert_received {:checkpoint, checkpoint}
+
+    # The model asks for the narrowed-away name; it must not run.
+    TestHTTPServer.reset()
+
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("forecast", %{"city" => "Oslo"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    assert {:ok, result} =
+             AgentCall.resume_checkpoint(TestProvider.for_test(), checkpoint, context: context)
+
+    assert Enum.any?(tool_results(result), &(&1.content =~ ~s(no tool named "forecast")))
+  end
+
   defp offered_names do
     [%{body: body} | _rest] = TestHTTPServer.requests()
     body |> JSON.decode!() |> Map.get("tools", []) |> Enum.map(& &1["function"]["name"])
@@ -249,6 +360,10 @@ defmodule AgentCall.ToolsNarrowingTest do
   end
 
   defp respond(body), do: TestHTTPServer.put_response(respond_tuple(body))
+
+  defp stream_response(body) do
+    {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
+  end
 
   defp respond_tuple(body) do
     {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}

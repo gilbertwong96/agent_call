@@ -372,7 +372,8 @@ schema derivation and execution policy. Neither is wrapped.
 
 `run(client, request, opts)` — `request.tools` is the single source of truth: the
 tools the model may call are the tools this loop can run. There is no second
-`tools:` list to keep in sync.
+`tools:` option to keep in sync; a `context:` policy may replace the request's
+list per turn (§9.7), and the loop's dispatch map follows that same list.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -792,6 +793,18 @@ the narrowed set — a resume after a narrowed turn dispatches under it, not und
 the run's original set. A policy may introduce an entry the original request did
 not declare. `:step_started` reports each turn's set as
 `data: %{tools: [String.t()]}`, which is how a gradual grant is audited.
+
+`:run_started` is emitted before the first turn, so it cannot know what a policy
+will narrow to. On `run/3` its `tools:` and `input_tools:` are the run's
+**original** declaration, not the first turn's set. On `resume/3` and
+`resume_checkpoint/3` there is no original left to report: they build the map
+from the record, so the reported set is the one the `Pending`/`Checkpoint`
+carried, which may already be narrowed. Either way a caller that needs the live
+set reads `:step_started`, or the request it sends.
+
+Calling the policy before `:run_started` would make the first case exact, and is
+deliberately not done: it would move the policy out of the turn boundary it is
+defined at.
 
 The returned list must be a non-empty list of `%LlmCall.Message{}`. Tool-call and
 tool-result pairing is the policy's responsibility: `llm_call` validates the
