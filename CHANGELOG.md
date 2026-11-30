@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.1.0 - 2026-11-27
+## Unreleased
+
+## 0.1.0 - 2026-11-30
 
 ### Added
 
@@ -138,41 +140,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The narrowed set is both what the model is offered and what the loop
   dispatches, and it travels on `Pending` and `Checkpoint` so a resume keeps it.
   `:step_started` reports each turn's set.
-- `test/agent_call/dispatch_map_property_test.exs`: what `Dispatch.map/1` must
-  do with any tool list, as properties — no raise, no dropped or invented tool,
-  and agreement with `input_tools/1` and `module/2`.
-- `test/agent_call/renderable_property_test.exs`: the render chain's rules as
-  properties over generated cases, with a reproducible seed on failure. No
-  property-test dependency: cases are drawn from a seeded `:rand` state.
-- `mix bench` and `test/agent_call/performance_test.exs`: a baseline for the
-  costs that cliff rather than slope — a checkpoint per completed turn, a capped
-  tool result, a long-transcript run and resume, and a streamed turn. The script
-  prints median and minimum times; the tests assert ratios between two
-  measurements taken on the same machine, so CI catches a change in shape
-  without pinning a runner's wall clock.
-
 ### Changed
 
-- The pre-request check is documented for what it is: it covers the request's
-  field *types*, not what a chosen dialect accepts. A `%LlmCall.ToolSpec{}` whose
-  values one codec refuses stays that codec's `:llm` error, because the rule is
-  protocol-specific — `kind: :builtin` is legal on Anthropic and Gemini and
+- A malformed tool entry is a `:configuration` error before the first event when
+  the problem is the entry's shape or options. A `%LlmCall.ToolSpec{}` whose
+  *values* one dialect refuses stays that codec's `:llm` error, because the rule
+  is protocol-specific: `kind: :builtin` is legal on Anthropic and Gemini and
   refused by OpenAI Chat, and a non-string `provider_options` key or a non-JSON
-  `parameters` value is the same case. Validating those here would put a provider
-  branch in a protocol-neutral module and over-reject a spec another dialect
-  takes. A test pins that `map/1` keeps accepting `kind: :builtin`.
-
-- The `llm_call` requirement is `~> 0.4.0`. On a `0.x` dependency `~> 0.4` still
-  admits 0.5 through 0.99, and `llm_call` shipped a breaking release on that same
-  line (0.4.0 replaced the single `LlmCall.Finch` pool with one pool per scheme);
-  `Checkpoint` also pins `llm_call` struct shapes, so an untested minor is not a
-  drop-in. The floor is 0.4 because this library's contract tells callers to read
-  `cause.retryable?`, and 0.4.0 is the release that stopped reporting pool
-  saturation and HTTP/2 connection failures as permanent — on 0.3.0 a caller
-  following these docs retries the wrong way. No agent_call code changed: the
-  `llm_call` functions used here (`complete/3`, `stream/3`, `StreamAssembler`,
-  the `LlmCall.JSON` decoder, the structs and codecs) are unchanged, and a test now pins
-  that the hint reaches `cause` untouched.
+  `parameters` value is the same case.
 
 ### Fixed
 
@@ -232,30 +207,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The README's examples use DeepSeek: the Quick start, usage, approval, input,
   thread and agent-tool snippets use `MyApp.DeepSeek`, `deepseek-chat` and
   `DEEPSEEK_API_KEY`, and the compiled example's default client matches.
-- The thread example's context policy no longer keeps a tail that starts with a
-  tool result; it drops to a clean user turn or keeps the whole transcript. A
-  runtime regression test covers the policy. The example thread, journal and
-  Research flows also accept an injected client; runtime tests exercise them
-  against a fixture provider. The example stores cap their history, expose
-  `fail_next/2` and `fail_next/1`, and `Journal.latest_checkpoint/2` filters by
-  `run_id`. The same tests cover `resume_thread/3` caller decisions, its
-  checkpoint branch, dead-store and invalid-store errors, a thread with two
-  approval pauses, the configurable `thread/3` approval limit, a rejected event
-  append and a failed terminal append in both stores, and
-  `Research.research/3` inner `:error` / `:exhausted` / input-cancel mapping.
+- The guide's example context policy no longer keeps a tail that starts with a
+  tool result; it drops to a clean user turn or keeps the whole transcript. The
+  example thread, journal and Research flows accept an injected client, the
+  example stores cap their history, and `Journal.latest_checkpoint/2` filters by
+  `run_id`.
 
-### Notes
+### Compatibility
 
-- This is the first release; there is no earlier published `Pending` to remain
-  compatible with.
-- One new runtime dependency: `:telemetry ~> 1.0` (it was already transitive
-  through the transport). No process, store or application config. The library
-  does not validate an input answer against a JSON schema; the caller's UI owns
-  that.
-- The package version is `0.1.0`; the P0 runtime controls and the
-  checkpoint/journal seam are part of this first release. No later package
-  version is published or implied.
-- The journal and thread store remain external: no process, store, ETS table or
-  application config. A persisted record is guaranteed to load in the release
-  that wrote it; cross-version resume is not promised while the package is
-  `0.x`.
+- Elixir 1.18+. Runtime dependencies are `llm_call ~> 0.4.0`, `tool_call ~> 0.4`
+  and `:telemetry ~> 1.0`.
+- A persisted `Checkpoint` or `Pending` is guaranteed to load in the release that
+  wrote it; cross-version resume is not promised while the package is `0.x`.
