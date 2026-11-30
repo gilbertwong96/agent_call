@@ -165,8 +165,12 @@ defmodule AgentCall.Loop do
 
   # The budget is checked before the request and again before dispatch: a turn
   # at `max_steps` still gets its answer, but its tool calls do not run.
-  defp turn(%{step: step, config: %{max_steps: max_steps}} = state) when step > max_steps do
-    finish(state, {:exhausted, halt_result(state, nil, state.messages, :budget)})
+  defp turn(state) do
+    if over_budget?(state) do
+      finish(state, {:exhausted, halt_result(state, nil, state.messages, :budget)})
+    else
+      turn_after_budget(state)
+    end
   end
 
   # The policy runs after the budget check and before the request, on every
@@ -174,9 +178,18 @@ defmodule AgentCall.Loop do
   # or stop the run; either way the loop never repairs caller code. The cancel
   # policy is checked after it and before the prompt, so a cancelled turn sends
   # no request.
-  defp turn(state) do
+  defp turn_after_budget(state) do
     Telemetry.turn(state.config, state.step, fn -> turn_unit(state) end)
   end
+
+  # `:infinity` is a budget the caller chose to remove, so the comparison has to
+  # be guarded by `is_integer/1` rather than by Erlang's term order, where
+  # `step > :infinity` happens to be false and `step == :infinity` false too.
+  defp over_budget?(%{step: step, config: %{max_steps: max}}),
+    do: is_integer(max) and step > max
+
+  defp at_budget?(%{step: step, config: %{max_steps: max}}),
+    do: is_integer(max) and step == max
 
   defp turn_unit(state) do
     case Context.fit(state.config.context, state.messages, context_info(state)) do
@@ -398,7 +411,7 @@ defmodule AgentCall.Loop do
   end
 
   defp dispatch_calls(state, response, calls) do
-    if state.step == state.config.max_steps do
+    if at_budget?(state) do
       finish(state, {:exhausted, halt_result(state, response, state.messages, :budget)})
     else
       run_calls(state, calls)
@@ -467,7 +480,7 @@ defmodule AgentCall.Loop do
   defp resume_input(state, %Pending{input: %Input{target: :turn}} = pending) do
     case state.config.input do
       {:answer, value} ->
-        if state.steps + 1 > state.config.max_steps do
+        if over_budget?(%{state | step: state.steps + 1}) do
           finish(state, {:exhausted, halt_result(state, nil, pending.transcript, :budget)})
         else
           resume_turn(state, value)

@@ -32,7 +32,7 @@ defmodule AgentCall.Cancel do
   @type info :: %{
           phase: :turn | :tools,
           step: pos_integer(),
-          max_steps: pos_integer(),
+          max_steps: pos_integer() | :infinity,
           usage: LlmCall.Usage.t() | nil,
           request: LlmCall.Request.t(),
           messages: [LlmCall.Message.t()],

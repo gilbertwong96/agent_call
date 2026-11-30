@@ -12,6 +12,10 @@ defmodule AgentCall.Options do
   `checkpoint/1` do not accept one, because a resumed run keeps the record's id.
   `checkpoint/1` also rejects the approval/input decision a pause takes: a
   checkpoint never paused.
+
+  `max_steps:` is a positive integer or `:infinity`. `:infinity` removes the
+  cap, which leaves the `context:` and `cancel_when:` policies as the only stops;
+  the loop itself never ends a run the caller did not bound.
   """
 
   alias AgentCall.Error
@@ -57,7 +61,7 @@ defmodule AgentCall.Options do
   @type input :: {:answer, term()} | {:cancel, term()}
 
   @type t :: %__MODULE__{
-          max_steps: pos_integer(),
+          max_steps: pos_integer() | :infinity,
           max_concurrency: pos_integer(),
           stream: boolean(),
           tool_opts: keyword(),
@@ -161,10 +165,13 @@ defmodule AgentCall.Options do
     end)
   end
 
+  defp validate_value(:max_steps, :infinity), do: :ok
+
   defp validate_value(:max_steps, value) when is_integer(value) and value > 0, do: :ok
 
   defp validate_value(:max_steps, value) do
-    {:error, configuration("max_steps: must be a positive integer, got: #{inspect(value)}")}
+    {:error,
+     configuration("max_steps: must be a positive integer or :infinity, got: #{inspect(value)}")}
   end
 
   defp validate_value(:max_concurrency, value) when is_integer(value) and value > 0, do: :ok

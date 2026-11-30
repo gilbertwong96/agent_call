@@ -49,6 +49,25 @@ defmodule AgentCall.BudgetTest do
     assert result.usage.input_tokens == 30
   end
 
+  test "an :infinity budget runs past the default cap" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "a"}, "call_1")),
+      response(Fixtures.openai_chat_tool_call("count", %{"text" => "b"}, "call_2")),
+      response(Fixtures.openai_chat_text("done"))
+    ])
+
+    request = request([TestTools.Counting])
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request, max_steps: :infinity)
+
+    assert result.steps == 3
+    assert result.tool_calls == 2
+    assert result.halt_reason == nil
+    assert TestTools.Counter.calls() == 2
+    assert [_, _, _] = TestHTTPServer.requests()
+  end
+
   test "max_steps: 1 answers once and runs no tool" do
     put_count_turns(1)
     request = request([TestTools.Counting])

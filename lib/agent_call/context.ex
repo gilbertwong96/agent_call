@@ -26,7 +26,7 @@ defmodule AgentCall.Context do
   """
   @type info :: %{
           step: pos_integer(),
-          max_steps: pos_integer(),
+          max_steps: pos_integer() | :infinity,
           usage: LlmCall.Usage.t() | nil,
           request: LlmCall.Request.t()
         }

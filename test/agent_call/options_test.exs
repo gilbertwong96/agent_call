@@ -60,6 +60,13 @@ defmodule AgentCall.OptionsTest do
       assert options.run_id == "run_option"
     end
 
+    test "accepts :infinity as the step budget" do
+      assert {:ok, %Options{max_steps: :infinity}} = Options.run(max_steps: :infinity)
+
+      assert {:ok, %Options{max_steps: :infinity}} =
+               Options.resume(approval: :granted, max_steps: :infinity)
+    end
+
     test "rejects every invalid value with a configuration error" do
       for opts <- [
             [max_steps: 0],
