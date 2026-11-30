@@ -213,16 +213,31 @@ defmodule AgentCall.Loop do
   end
 
   defp narrow_tools(state, messages, entries) do
-    case Dispatch.map(entries) do
-      {:ok, tools} ->
-        state
-        |> apply_context(messages)
-        |> apply_tool_set(entries, tools)
-        |> cancel_or_prompt()
+    # `Dispatch.map/1` accepts any `%ToolSpec{}` with a binary name; the request
+    # shape check is what rejects bad `parameters`/`strict`/`description`. Run it
+    # here too, or the same spec that is a `:configuration` error in
+    # `request.tools` would reach the codec and come back as an `:llm` error
+    # blamed on the provider — after `:step_started`.
+    #
+    # `messages: []` keeps it to the tools: the transcript was validated when
+    # the state was built and is not what changed.
+    probe = %{state.request | tools: entries, messages: []}
 
-      {:error, %Error{}} = error ->
-        finish(state, error)
+    with :ok <- Checkpoint.validate_live(probe) |> validation_error(),
+         {:ok, tools} <- Dispatch.map(entries) do
+      state
+      |> apply_context(messages)
+      |> apply_tool_set(entries, tools)
+      |> cancel_or_prompt()
+    else
+      {:error, %Error{}} = error -> finish(state, error)
     end
+  end
+
+  defp validation_error(:ok), do: :ok
+
+  defp validation_error({:error, reason}) do
+    {:error, %Error{kind: :configuration, message: "tool set is invalid: #{inspect(reason)}"}}
   end
 
   defp apply_tool_set(state, entries, tools) do

@@ -11,7 +11,7 @@ defmodule AgentCall.ToolsNarrowingTest do
 
   use ExUnit.Case, async: false
 
-  alias AgentCall.{Event, Fixtures, TestHTTPServer, TestProvider, TestTools}
+  alias AgentCall.{Error, Event, Fixtures, TestHTTPServer, TestProvider, TestTools}
   alias LlmCall.{Content, Message, Request, ToolResult, ToolSpec}
 
   setup do
@@ -87,6 +87,30 @@ defmodule AgentCall.ToolsNarrowingTest do
              AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
 
     assert TestHTTPServer.requests() == []
+  end
+
+  test "a malformed %ToolSpec{} is a :configuration error, like the same spec in request.tools" do
+    # `Dispatch.map/1` accepts any spec with a binary name; the request check is
+    # what rejects bad `parameters`. Without it here the failure surfaces as an
+    # `:llm` error attributed to the provider, after `:step_started`.
+    bad = %ToolSpec{name: "deploy", parameters: "not a map"}
+
+    respond(Fixtures.openai_chat_text("done"))
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]),
+               context: fn messages, _info -> {:cont, messages, [bad]} end
+             )
+
+    assert TestHTTPServer.requests() == []
+
+    # The same spec in `request.tools` already behaves this way, so the two
+    # paths agree.
+    TestHTTPServer.reset()
+    respond(Fixtures.openai_chat_text("done"))
+
+    assert {:error, %Error{kind: :configuration}} =
+             AgentCall.run(TestProvider.for_test(), %{request([]) | tools: [bad]}, [])
   end
 
   test "a nil third element leaves the tool set alone" do
