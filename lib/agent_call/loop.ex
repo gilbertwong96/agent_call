@@ -290,7 +290,8 @@ defmodule AgentCall.Loop do
       usage: state.last_usage,
       request: %{state.request | messages: state.messages},
       messages: state.messages,
-      calls: calls
+      calls: calls,
+      stream: nil
     }
   end
 

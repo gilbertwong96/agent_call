@@ -26,19 +26,37 @@ defmodule AgentCall.Stream do
   A stream that fails while it is read — including one that ends without its
   protocol terminator — is an `:llm` error carrying the `%LlmCall.Error{}` in
   `cause`; no response is invented for it.
+
+  A `cancel_when:` policy that asks to stop while the turn is being read halts
+  the fold, which closes the connection (`LlmCall.Stream` guarantees that for a
+  halting reducer and skips `finish_stream/2`). The turn answers with what
+  arrived: `assemble_truncated/1` drops every tool call, including ones the
+  assembler had already closed, and every thinking block without a signature,
+  because a transcript replayed with a dangling `tool_use` or an unsigned
+  thinking block is rejected by the provider that produced it. `stop_reason`
+  stays `:unknown` and `usage` is whatever the stream had reported, which for
+  most providers is `nil`: the counters arrive at the end of a turn.
   """
 
-  alias AgentCall.{Error, Event, Options, Telemetry}
+  alias AgentCall.{Cancel, Error, Event, Options, Telemetry}
   alias LlmCall.{Client, Content, Request, Response, StreamAssembler, StreamDelta, StreamEvent}
   alias LlmCall.ToolCall
+
+  # The events a `cancel_when:` policy sees: token boundaries, not structural
+  # ones, so a policy that answers `:cont` costs one call per token.
+  @cancel_events [:text_delta, :thinking_delta, :tool_call_delta]
 
   @doc """
   Reads `request` as a stream and returns the turn's response.
 
   `step` is the model turn the read belongs to; the delta events carry it.
+
+  A turn the `cancel_when:` policy stopped returns `{:cancel, response, reason}`
+  where `response` is truncated as described above; the caller decides what a
+  truncated turn means for its transcript.
   """
   @spec run(Client.t(), Request.t(), Options.t(), pos_integer()) ::
-          {:ok, Response.t()} | {:error, Error.t()}
+          {:ok, Response.t()} | {:cancel, Response.t(), term()} | {:error, Error.t()}
   def run(%Client{} = client, %Request{} = request, %Options{} = config, step)
       when is_integer(step) do
     Telemetry.stream(config, step, fn -> read(client, request, config, step) end)
@@ -51,7 +69,7 @@ defmodule AgentCall.Stream do
   defp read(client, request, config, step) do
     case LlmCall.stream(client, request, Options.call_options(config)) do
       {:ok, %LlmCall.Stream{} = stream} ->
-        {:ok, fold(stream, initial(client, config, step))}
+        fold(stream, initial(client, request, config, step))
 
       {:error, %LlmCall.Error{} = error} ->
         {:error, llm_error(error)}
@@ -59,11 +77,15 @@ defmodule AgentCall.Stream do
   end
 
   # The assembler is the only part of the response that needs client state: the
-  # decoder its fragments are read with.
-  defp initial(client, config, step) do
+  # decoder its fragments are read with. `halt` records a policy stop, and
+  # `progress` is what the policy sees without walking the parts it counts.
+  defp initial(client, request, config, step) do
     %{
       config: config,
       step: step,
+      request: request,
+      halt: nil,
+      progress: %{text_bytes: 0, thinking_bytes: 0, tool_calls: 0},
       assembler: StreamAssembler.new(json_decoder: &LlmCall.JSON.decode(client.config.json, &1)),
       parts: [],
       calls: [],
@@ -79,7 +101,16 @@ defmodule AgentCall.Stream do
   end
 
   defp fold(stream, acc) do
-    acc = Enum.reduce(stream, acc, &fold_event/2)
+    stream
+    |> Enum.reduce_while(acc, &fold_event/2)
+    |> close()
+  end
+
+  defp close(%{halt: nil} = acc), do: {:ok, assemble(acc)}
+  defp close(%{halt: %Error{} = error}), do: {:error, error}
+  defp close(%{halt: reason} = acc), do: {:cancel, assemble_truncated(acc), reason}
+
+  defp assemble(acc) do
     {:ok, _assembler, calls} = StreamAssembler.finish(acc.assembler)
 
     %Response{
@@ -89,7 +120,74 @@ defmodule AgentCall.Stream do
     }
   end
 
-  defp fold_event(%StreamEvent{type: :text_delta, delta: %StreamDelta.Text{text: text}}, acc) do
+  # The assembler is never finished here: a halted read has no turn to close.
+  # What survives is what a provider accepts without the rest of the turn — text,
+  # and thinking that still carries the signature that makes it replayable.
+  defp assemble_truncated(acc) do
+    content = acc.parts |> Enum.reverse() |> Enum.filter(&replayable?/1)
+
+    %Response{content: content, stop_reason: :unknown, usage: acc.usage}
+  end
+
+  defp replayable?(%Content.Text{text: text}), do: text != ""
+  defp replayable?(%Content.Thinking{signature: signature}), do: is_binary(signature)
+  defp replayable?(_part), do: false
+
+  # The policy is consulted on token boundaries only, after the delta is folded,
+  # so the counters it sees describe exactly the content the truncated turn keeps.
+  defp fold_event(%StreamEvent{} = event, acc) do
+    acc = count(event, apply_event(event, acc))
+    cancel(acc, event)
+  end
+
+  defp cancel(%{config: %{cancel_when: nil}} = acc, %StreamEvent{}), do: {:cont, acc}
+
+  defp cancel(acc, %StreamEvent{type: type} = event) when type in @cancel_events do
+    case Cancel.decide(acc.config.cancel_when, stream_info(acc, event)) do
+      :cont -> {:cont, acc}
+      {:cancel, reason} -> {:halt, %{acc | halt: reason}}
+      {:error, %Error{} = error} -> {:halt, %{acc | halt: error}}
+    end
+  end
+
+  defp cancel(acc, %StreamEvent{}), do: {:cont, acc}
+
+  defp stream_info(acc, %StreamEvent{type: type} = event) do
+    %{
+      phase: :stream,
+      step: acc.step,
+      max_steps: acc.config.max_steps,
+      usage: acc.usage,
+      request: acc.request,
+      messages: acc.request.messages,
+      calls: nil,
+      stream: Map.put(acc.progress, :event, type) |> Map.put(:delta, event_delta(event))
+    }
+  end
+
+  defp event_delta(%StreamEvent{delta: %StreamDelta.Text{text: text}}), do: text
+  defp event_delta(%StreamEvent{delta: %StreamDelta.Thinking{text: text}}), do: text
+  defp event_delta(%StreamEvent{delta: %StreamDelta.ToolCall{arguments: args}}), do: args
+  defp event_delta(%StreamEvent{}), do: nil
+
+  defp count(%StreamEvent{type: :text_delta, delta: %StreamDelta.Text{text: text}}, acc),
+    do: add_bytes(acc, :text_bytes, text)
+
+  defp count(%StreamEvent{type: :thinking_delta, delta: %StreamDelta.Thinking{text: text}}, acc),
+    do: add_bytes(acc, :thinking_bytes, text)
+
+  defp count(%StreamEvent{type: :tool_call_start}, acc),
+    do: update_progress(acc, :tool_calls, 1)
+
+  defp count(%StreamEvent{}, acc), do: acc
+
+  defp add_bytes(acc, key, text), do: update_progress(acc, key, byte_size(text))
+
+  defp update_progress(acc, key, increment) do
+    %{acc | progress: Map.update!(acc.progress, key, &(&1 + increment))}
+  end
+
+  defp apply_event(%StreamEvent{type: :text_delta, delta: %StreamDelta.Text{text: text}}, acc) do
     notify(acc, :text_delta, text)
     %{acc | parts: append_text(acc.parts, text), open_thinking: :closed}
   end
@@ -100,7 +198,7 @@ defmodule AgentCall.Stream do
   # block is keyed by the event index and stays open only across consecutive
   # thinking deltas, so a block after another content part cannot absorb this
   # one's text or signature.
-  defp fold_event(
+  defp apply_event(
          %StreamEvent{
            type: :thinking_delta,
            index: index,
@@ -114,7 +212,7 @@ defmodule AgentCall.Stream do
     %{acc | parts: parts, open_thinking: open_thinking}
   end
 
-  defp fold_event(%StreamEvent{type: :message_delta, delta: %StreamDelta.Raw{data: data}}, acc) do
+  defp apply_event(%StreamEvent{type: :message_delta, delta: %StreamDelta.Raw{data: data}}, acc) do
     %{
       acc
       | parts: [%Content.Raw{type: raw_type(data), data: data} | acc.parts],
@@ -124,7 +222,7 @@ defmodule AgentCall.Stream do
 
   # `usage` and `stop_reason` are whatever the provider's own events reported;
   # a delta that reports neither changes neither.
-  defp fold_event(
+  defp apply_event(
          %StreamEvent{type: :message_delta, delta: %StreamDelta.MessageDelta{} = delta},
          acc
        ) do
@@ -139,7 +237,7 @@ defmodule AgentCall.Stream do
   # Everything else belongs to the assembler: content boundaries, tool-call
   # fragments, and the stop events that let it finalize the calls they close.
   # Every one of them also closes an open thinking block.
-  defp fold_event(%StreamEvent{} = event, acc) do
+  defp apply_event(%StreamEvent{} = event, acc) do
     {:ok, assembler, calls} = StreamAssembler.feed(acc.assembler, event)
     %{acc | assembler: assembler, calls: acc.calls ++ calls, open_thinking: :closed}
   end
