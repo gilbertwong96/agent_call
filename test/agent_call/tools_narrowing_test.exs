@@ -1,0 +1,200 @@
+defmodule AgentCall.ToolsNarrowingTest do
+  @moduledoc """
+  A `context:` policy replacing `request.tools` per turn, design §9.7.
+
+  The set a policy returns is the set the model is offered **and** the set the
+  loop can dispatch. The two must never disagree: a tool that is not offered
+  must come back as `"no tool named ..."`, and one that is offered must run.
+  `Pending` and `Checkpoint` persist `state.request`, so the narrowed set is
+  what a resume dispatches under.
+  """
+
+  use ExUnit.Case, async: false
+
+  alias AgentCall.{Event, Fixtures, TestHTTPServer, TestProvider, TestTools}
+  alias LlmCall.{Content, Message, Request, ToolResult, ToolSpec}
+
+  setup do
+    server = TestHTTPServer.start()
+    on_exit(fn -> TestHTTPServer.stop(server) end)
+    :ok
+  end
+
+  test "a narrowed set is the one the model is offered" do
+    respond(Fixtures.openai_chat_text("done"))
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context
+             )
+
+    assert offered_names() == ["echo"]
+  end
+
+  test "a removed tool is not callable" do
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("forecast", %{"city" => "Oslo"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context
+             )
+
+    assert [tool_result] = tool_results(result)
+    assert tool_result.is_error
+    assert tool_result.content =~ ~s(no tool named "forecast")
+  end
+
+  test "an entry introduced later can be called" do
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("forecast", %{"city" => "Oslo"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    # `Weather` is not in the original request at all.
+    context = fn messages, _info -> {:cont, messages, [TestTools.Weather]} end
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
+
+    assert [tool_result] = tool_results(result)
+    refute tool_result.is_error
+    assert result.tool_calls == 1
+  end
+
+  test "an empty list means no tools, not an error" do
+    respond(Fixtures.openai_chat_text("done"))
+
+    context = fn messages, _info -> {:cont, messages, []} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
+
+    assert [%{body: body}] = TestHTTPServer.requests()
+    assert body |> JSON.decode!() |> Map.get("tools") |> then(&(&1 in [nil, []]))
+  end
+
+  test "a malformed entry is a configuration error before any request" do
+    context = fn messages, _info -> {:cont, messages, [:not_a_tool]} end
+
+    assert {:error, %AgentCall.Error{kind: :configuration}} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
+
+    assert TestHTTPServer.requests() == []
+  end
+
+  test "a nil third element leaves the tool set alone" do
+    respond(Fixtures.openai_chat_text("done"))
+
+    context = fn messages, _info -> {:cont, messages, nil} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
+
+    assert offered_names() == ["echo"]
+  end
+
+  test "a resume dispatches the remaining calls under the narrowed set" do
+    TestHTTPServer.put_responses([
+      respond_tuple(
+        Fixtures.openai_chat_tool_calls([
+          {"gated", %{"text" => "one"}, "call_1"},
+          {"echo", %{"text" => "two"}, "call_2"}
+        ])
+      ),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Gated]} end
+
+    # Serial on purpose: with `max_concurrency: 2` the plain `echo` call finishes
+    # inside the same wave and would be in `pending.results`, so it would never
+    # be dispatched on resume and the test would prove nothing.
+    assert {:pending, pending} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Gated, TestTools.Echo]),
+               context: context,
+               max_concurrency: 1
+             )
+
+    assert Enum.map(pending.remaining, & &1.name) == ["gated", "echo"]
+
+    # The record carries the narrowed set, not the run's original one.
+    assert Enum.map(pending.request.tools, &entry_module/1) == [TestTools.Gated]
+
+    assert {:ok, result} =
+             AgentCall.resume(TestProvider.for_test(), pending, approval: :granted)
+
+    # `echo` was narrowed away, so its re-dispatch under the run's original set
+    # would have run the tool. It must read as an unknown name instead.
+    assert Enum.any?(tool_results(result), &(&1.content =~ ~s(no tool named "echo")))
+  end
+
+  test "a checkpoint carries the narrowed set into resume_checkpoint/3" do
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("echo", %{"text" => "one"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    parent = self()
+
+    context = fn messages, _info -> {:cont, messages, [TestTools.Echo]} end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context,
+               on_event: fn
+                 %Event{type: :checkpoint, data: %{checkpoint: checkpoint}} ->
+                   send(parent, {:checkpoint, checkpoint})
+
+                 _event ->
+                   :ok
+               end
+             )
+
+    assert_received {:checkpoint, checkpoint}
+    assert Enum.map(checkpoint.request.tools, &entry_module/1) == [TestTools.Echo]
+
+    TestHTTPServer.reset()
+    respond(Fixtures.openai_chat_text("done"))
+
+    assert {:ok, _result} =
+             AgentCall.resume_checkpoint(TestProvider.for_test(), checkpoint, context: context)
+
+    assert offered_names() == ["echo"]
+  end
+
+  defp offered_names do
+    [%{body: body} | _rest] = TestHTTPServer.requests()
+    body |> JSON.decode!() |> Map.get("tools", []) |> Enum.map(& &1["function"]["name"])
+  end
+
+  defp tool_results(%AgentCall.Result{transcript: transcript}) do
+    for %Message{content: content} <- transcript,
+        %ToolResult{} = result <- content,
+        do: result
+  end
+
+  defp entry_module(module) when is_atom(module), do: module
+  defp entry_module({module, _opts}), do: module
+  defp entry_module(%ToolSpec{}), do: nil
+
+  defp request(tools) do
+    %Request{
+      model: "test",
+      messages: [%Message{role: :user, content: [%Content.Text{text: "ping"}]}],
+      tools: tools
+    }
+  end
+
+  defp respond(body), do: TestHTTPServer.put_response(respond_tuple(body))
+
+  defp respond_tuple(body) do
+    {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
+  end
+end

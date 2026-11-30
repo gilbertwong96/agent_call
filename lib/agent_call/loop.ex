@@ -184,6 +184,9 @@ defmodule AgentCall.Loop do
         state = apply_context(state, messages)
         cancel_or_prompt(state)
 
+      {:ok, messages, entries} ->
+        narrow_tools(state, messages, entries)
+
       {:stop, reason} ->
         finish(
           state,
@@ -194,6 +197,36 @@ defmodule AgentCall.Loop do
       {:error, %Error{}} = error ->
         finish(state, error)
     end
+  end
+
+  # The dispatch map and the request must never disagree: a tool the model was
+  # not offered must not be dispatchable, and one it was offered must not come
+  # back as `"no tool named ..."`.
+  #
+  # Writing the entries into `state.request` is also what makes a resume correct.
+  # `Pending` and `Checkpoint` persist that request, so a pause after a narrowed
+  # turn carries the narrowed set; rebuilding from the run's original set would
+  # make a removed tool callable again.
+  defp narrow_tools(state, messages, nil) do
+    state = apply_context(state, messages)
+    cancel_or_prompt(state)
+  end
+
+  defp narrow_tools(state, messages, entries) do
+    case Dispatch.map(entries) do
+      {:ok, tools} ->
+        state
+        |> apply_context(messages)
+        |> apply_tool_set(entries, tools)
+        |> cancel_or_prompt()
+
+      {:error, %Error{}} = error ->
+        finish(state, error)
+    end
+  end
+
+  defp apply_tool_set(state, entries, tools) do
+    %{state | tools: tools, request: %{state.request | tools: entries}}
   end
 
   defp cancel_or_prompt(state) do
