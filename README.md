@@ -294,10 +294,12 @@ transcript through, replace it with a compacted list, or stop the run:
 ```elixir
 AgentCall.run(client, request,
   context: fn messages, info ->
-    if length(messages) > 20 do
-      {:stop, {:too_many_messages, info.step}}
-    else
+    # Bounded on purpose: `length/1` walks the whole transcript, and the answer
+    # only depends on whether a 21st message exists.
+    if Enum.drop(messages, 20) == [] do
       {:cont, messages}
+    else
+      {:stop, {:too_many_messages, info.step}}
     end
   end
 )

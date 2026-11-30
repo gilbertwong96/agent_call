@@ -619,12 +619,13 @@ defmodule AgentCall.Example do
   end
 
   # The context policy runs before every request and may pass through, compact or
-  # stop.
+  # stop. The length test is bounded: dropping the first 20 and asking whether
+  # anything remains answers "more than 20" without walking the whole transcript.
   defp fit(messages, _info) do
-    if length(messages) > 20 do
-      {:stop, :too_many_messages}
-    else
+    if Enum.drop(messages, 20) == [] do
       {:cont, messages}
+    else
+      {:stop, :too_many_messages}
     end
   end
 
