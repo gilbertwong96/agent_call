@@ -161,7 +161,9 @@ conversation is routed.
 - Control through the observer. `on_event:` is read-only: it cannot halt, skip
   or alter a call, and a callback error cannot change the run. Stopping a run
   early is the `context:` or `cancel_when:` policy's decision, not an observer
-  return value.
+  return value. A `cancel_when:` policy may stop a run in the middle of a
+  streamed read (§23.1); that is still a policy decision at a boundary the
+  library names, not a value returned from the observer.
 - Built-in context management: token counting, model-window lookup, trimming,
   summarization, or a default compaction policy. The `context:` seam is the
   library's whole contribution; the caller implements the policy.
@@ -170,7 +172,10 @@ conversation is routed.
 - A public step machine. `run/3` is the only execution surface; approval is
   expressed as data, not as an insertion point.
 - Tool schema authoring. `tool_call` derives schemas from `@spec`/`@doc`;
-  `llm_call` projects them per dialect. Neither job moves here.
+  `llm_call` projects them per dialect. Neither job moves here. A
+  `%AgentCall.RuntimeTool{}` carries a schema the caller already holds — an MCP
+  `inputSchema`, an extension manifest — which this library neither derives nor
+  rewrites (§11.1).
 
 ## 5. Design principles
 
@@ -189,9 +194,13 @@ conversation is routed.
    broken approval is a tagged error to the caller.
 6. **The budget guards side effects.** The step limit is checked before a model
    turn and again before any tool runs; a turn that has reached the budget still
-   gets its answer, its tools do not run.
+   gets its answer, its tools do not run. `max_steps: :infinity` removes the cap,
+   which leaves the `context:` and `cancel_when:` policies as the only stops.
 7. **Streaming is a reading mode.** `stream: true` and `stream: false` produce the
-   same transcript and the same outcome shape from the same provider content.
+   same transcript and the same outcome shape from the same provider content. The
+   one exception is a `cancel_when:` decision taken during a streamed read: there
+   is no boundary inside a `stream: false` turn to stop at, so that outcome has
+   no twin. It reports `truncated?: true` and says so (§13).
 8. **Observation is not control.** The observer sees step, token and tool
    boundaries in order; its return value is ignored and its errors never change
    the outcome. The library keeps no event history.
@@ -227,8 +236,11 @@ Hard facts this design lives with, each verified against the dependency:
 | `LlmCall.Tools.expand/2` turns modules, `{module, opts}` and specs into `%LlmCall.ToolSpec{}`; a module that does not `use ToolCall` is a `:validation` error | `deps/llm_call/lib/llm_call/tools.ex` |
 | A stream that ends without its protocol terminator is an error, not a synthesized stop | `llm_call` design §12 |
 | Capabilities are protocol-level; a model's context limit surfaces as a provider error, never a local fact | `deps/llm_call/lib/llm_call/capabilities.ex` |
+| `:message_start` carries a `%LlmCall.StreamDelta.MessageStart{id, model}`, with `nil` fields when the protocol cannot know them | `deps/llm_call/lib/llm_call/stream_delta.ex` |
+| `LlmCall.Stream` closes the connection when the reducer answers `{:halt, acc}`, and skips `finish_stream/2` for it | `deps/llm_call/lib/llm_call/stream.ex` |
+| `ToolCall.Builder` runs in `@before_compile` and reads `Code.Typespec`/`Code.fetch_docs`, which `mix release` strips | `deps/tool_call/lib/tool_call/builder.ex` |
 
-Dependencies: `llm_call ~> 0.3` and `tool_call ~> 0.4`, both direct. Elixir
+Dependencies: `llm_call ~> 0.5` and `tool_call ~> 0.4`, both direct. Elixir
 `~> 1.18`, matching `llm_call`.
 
 Quality gate: the same VibeKit `mix ci` `llm_call` runs — `credo`, `dialyzer`,
@@ -377,9 +389,9 @@ list per turn (§9.7), and the loop's dispatch map follows that same list.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `max_steps:` | `8` | Model turns allowed. Must be a positive integer. |
+| `max_steps:` | `8` | Model turns allowed. A positive integer, or `:infinity` for no cap. |
 | `max_concurrency:` | `1` | Maximum number of a turn's tool calls run at once; a positive integer. Calls run in ordered waves of at most this size: a later wave waits for the previous one, and a pause stops later waves. See §23.2. |
-| `cancel_when:` | `nil` | `(AgentCall.Cancel.info() -> :cont \| {:cancel, term()})`, a caller policy checked at the safe boundaries; see §23.1. |
+| `cancel_when:` | `nil` | `(AgentCall.Cancel.info() -> :cont \| {:cancel, term()})`, a caller policy checked at the three safe boundaries; see §23.1. |
 | `run_id:` | generated | Non-empty string identifying the run on `Result`, `Pending`, `Event` and telemetry; `nil` generates one. `resume/3` keeps the `Pending`'s id. |
 | `stream:` | `false` | Run each turn over `LlmCall.stream/3` and assemble internally. |
 | `tool_opts:` | `[]` | Passed to `ToolCall.run/4`: `timeout:`, `audit:`, `task_supervisor:`, `validate_result:`, `context:`, `approval:`. |
@@ -392,7 +404,8 @@ list per turn (§9.7), and the loop's dispatch map follows that same list.
 
 An unknown key is a `:configuration` error, never forwarded: `llm_call` would
 reject it as a `:validation` error attributed to the provider, which reads as the
-wrong thing. `max_steps:` and `max_concurrency:` must be positive integers,
+wrong thing. `max_steps:` must be a positive integer or `:infinity`,
+`max_concurrency:` a positive integer,
 `max_result_bytes:` a non-negative one, `format_result:` a 1- or 2-arity function,
 `on_event:` a 1-arity function or `nil`, `cancel_when:` a 1-arity function or
 `nil`, `run_id:` a non-empty string or `nil`, and `stream:` a boolean; anything
@@ -450,7 +463,7 @@ whole value and the result is truncated afterwards.
 ### 9.2 `Result`
 
 ```elixir
-defstruct [:run_id, :response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :halt_reason]
+defstruct [:run_id, :response, :transcript, :usage, :steps, :tool_calls, :stop_reason, :halt_reason, :truncated?]
 
 @type t :: %__MODULE__{
         run_id: String.t(),
@@ -461,7 +474,8 @@ defstruct [:run_id, :response, :transcript, :usage, :steps, :tool_calls, :stop_r
         tool_calls: non_neg_integer(),
         stop_reason: LlmCall.stop_reason() | nil,
         halt_reason:
-          nil | :budget | {:context, term()} | {:input, term()} | {:cancelled, term()}
+          nil | :budget | {:context, term()} | {:input, term()} | {:cancelled, term()},
+        truncated?: boolean()
       }
 ```
 
@@ -494,6 +508,13 @@ model-visible context, not an audit log: the event stream is the full history.
 `{:exhausted, result}` carries the transcript so far, including the assistant turn
 whose tool calls did not run, so the caller can see what the model asked for and
 decide whether to raise the budget. `halt_reason` says why the loop stopped.
+
+`truncated?: true` marks the one ending no `stream: false` run can produce: a
+`cancel_when:` decision taken while a streamed turn was being read (§13).
+`response` holds what arrived, `stop_reason` is `:unknown` because the provider
+never reported one, `transcript` ends with that partial assistant turn with its
+tool calls and unsigned thinking blocks removed, and the turn counts toward
+neither `steps` nor `usage` — it never completed.
 
 ### 9.3 `Pending`
 
@@ -570,9 +591,16 @@ One error type at the boundary:
 (`:granted | :denied`) or `input:` (`{:answer, term} | {:cancel, term}`),
 matching `pending.kind`, plus whichever of `max_steps:`, `max_concurrency:`,
 `cancel_when:`, `stream:`, `tool_opts:`, `max_result_bytes:`, `format_result:`,
-`on_event:`, `context:`, `prompt:`, `codec:` and `headers:` the continued run
-needs. A missing, duplicated or wrong-kind decision is a `:configuration` error
-before anything runs.
+`on_event:`, `context:`, `prompt:`, `codec:`, `headers:` and `tools:` the
+continued run needs. A missing, duplicated or wrong-kind decision is a
+`:configuration` error before anything runs.
+
+`tools:` re-supplies the runtime tools the paused run declared (§11.1). The
+stored request carries their specs, never their runners, so a resume without it
+answers each of those calls with the readable missing-runner result. A
+re-supplied runner whose spec differs from the stored one is a `:configuration`
+error before anything is dispatched: it would run a different tool than the
+caller approved. A name the stored request never offered is ignored.
 
 `context:`, `prompt:`, `cancel_when:` and `max_concurrency:` are re-supplied, not
 stored in `Pending`: they are code or batch policy, and the resumed run is a new
@@ -925,10 +953,12 @@ Six rules the pseudocode pins, each of which a naive loop gets wrong:
    `{:cont, messages}` replaces the transcript; `{:stop, reason}` is an
    `:exhausted` run with `halt_reason: {:context, reason}`, never `:ok` and never
    an `:llm` error. Nothing else in the loop drops a message.
-5. **Cancellation is checked at two safe boundaries.** `:turn` is after the
+5. **Cancellation is checked at three safe boundaries.** `:turn` is after the
    budget/context check and before the turn prompt and request; `:tools` is
-   after the response and before any call starts, and before the budget guard.
-   No request or tool runs on a cancel, and the result carries
+   after the response and before any call starts, and before the budget guard;
+   `:stream` is inside a streamed read, on every text, thinking and tool-call
+   delta, after that delta is folded (§13). No request or tool runs on a cancel
+   at `:turn` or `:tools`, and the result carries
    `halt_reason: {:cancelled, reason}`. A resumed paused batch is not checked
    again; see §9.5.
 6. **Tool results are positional slots.** `run_calls` returns one slot per call,
@@ -992,6 +1022,32 @@ dialect accepts.
   raise is a `:configuration` error before the first request, not a `:validation`
   error attributed to a codec.
 
+### 11.1 Runtime tools
+
+`%AgentCall.RuntimeTool{}` is the one entry form that is this library's own: a
+`%LlmCall.ToolSpec{}`, a 3-arity runner, and an optional owner `module`. It
+exists because `ToolCall.Builder` runs in `@before_compile` and reads
+`Code.Typespec`/`Code.fetch_docs`, which `mix release` strips: a schema that only
+exists at runtime — an MCP server's `inputSchema`, an extension manifest — cannot
+become a `ToolCall` module. Nothing here derives or rewrites the spec; it is
+handed to `llm_call` as the caller wrote it.
+
+The runner has `ToolCall.run/4`'s contract — `{:ok, term} | {:error, term} |
+{:pending, %ToolCall.Approval.Request{}}` — so approval, `Pending` and `resume/3`
+reuse the pause path unchanged: the runner decides whether a call needs a human
+and sees the answer in `tool_opts[:approval]`. A raise, throw or exit from it is
+an `is_error` result the model reads, like a raising tool function.
+
+`Dispatch.map/1` lowers the entries once and returns both the dispatch map and
+the list a request may carry: a module or `{module, opts}` is forwarded verbatim,
+so `llm_call` keeps expanding it per dialect; a bare spec is carried through; and
+a runtime entry becomes its spec. That is what keeps `request.tools`, `Pending`
+and `Checkpoint` free of closures — a stored request holds the runner's spec,
+never the runner. `context:` narrowing rebuilds the map from entries, which
+cannot carry runners, so `Dispatch.rebind/2` carries one across by name. Only a
+runner travels: a name narrowed from a module to its spec stays runner-less,
+because a spec declares no module.
+
 ## 12. Tool results and failure handling
 
 | Situation | Behaviour |
@@ -1049,7 +1105,8 @@ reading modes disagree:
 | `Content.Raw` | provider events the codec did not map; `data` is the stream event, not the complete-mode block |
 | `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order, **appended after** every text, thinking and `Raw` part |
 | `usage`, `stop_reason` | the terminal event; never synthesized |
-| `response.id`, `response.model`, `response.raw` | **not recoverable** — `nil` in stream mode, documented rather than faked |
+| `response.id`, `response.model` | the `%StreamDelta.MessageStart{}` the codec emitted; `nil` when it announced none — Bedrock Converse reports no id in-stream, and OpenAI Chat and Gemini emit no `:message_start` at all |
+| `response.raw` | **not recoverable** — a stream has no single provider payload to keep, so it stays `nil` |
 
 Text and thinking keep the order the provider emitted them in. Tool calls keep
 `index` order among themselves, but a stream does not place them at their
@@ -1060,6 +1117,18 @@ that interleaves calls between those parts has a different part order from
 A `Content.Raw` part is the event the codec could not map, so its `data` can
 differ between the two reading modes for the same provider content; it is a
 passthrough, not a parity guarantee.
+
+A `cancel_when:` decision during the read is the one place the two modes cannot
+agree (§5.7). The policy is consulted on every text, thinking and tool-call
+delta, after that delta is folded, so the counters it sees describe exactly what
+the partial response keeps. Answering `{:cancel, reason}` halts the reducer:
+`llm_call` closes the connection and skips `finish_stream/2`. The turn is then
+assembled without the assembler's `finish/1` and keeps only text and thinking
+that still carries its signature — a dangling `tool_use` or an unsigned thinking
+block is a transcript the provider rejects. The run ends with
+`{:exhausted, %Result{truncated?: true, halt_reason: {:cancelled, reason}}}`, the
+partial assistant turn joins the transcript, and the turn adds no `steps` and no
+`usage` because it never completed.
 
 The assembler is built with the client's resolved JSON module
 (`client.config.json`) as its `json_decoder:`. Without it, every streamed call
@@ -1075,8 +1144,8 @@ it, and the loop maps that exception rather than inventing a terminal event.
 `finish/1` also closes the step: no `:step_finished` is emitted before it.
 
 The loop returns `{:ok, _}` or `{:exhausted, _}` with the same shape either way;
-only the response fields the stream cannot recover (`id`, `model`, `raw`) are
-`nil`. A caller can switch `stream:` on without changing anything else it does.
+the only response field a stream cannot recover is `raw`, which stays `nil`. A
+caller can switch `stream:` on without changing anything else it does.
 With `stream: true` the fold reports text and thinking as `:text_delta` /
 `:thinking_delta` events (§9.6); with `stream: false` those events do not exist
 and `:step_finished` carries the whole response. There is still no second return
@@ -1765,13 +1834,20 @@ and §21. Where they conflict, this section wins for the first release.
 
 ```elixir
 @type info :: %{
-        phase: :turn | :tools,
+        phase: :turn | :tools | :stream,
         step: pos_integer(),
-        max_steps: pos_integer(),
+        max_steps: pos_integer() | :infinity,
         usage: LlmCall.Usage.t() | nil,
         request: LlmCall.Request.t(),
         messages: [LlmCall.Message.t()],
-        calls: [LlmCall.ToolCall.t()] | nil
+        calls: [LlmCall.ToolCall.t()] | nil,
+        stream: %{
+          event: :text_delta | :thinking_delta | :tool_call_delta,
+          delta: String.t() | nil,
+          text_bytes: non_neg_integer(),
+          thinking_bytes: non_neg_integer(),
+          tool_calls: non_neg_integer()
+        } | nil
       }
 
 @type decision :: :cont | {:cancel, term()}
@@ -1783,6 +1859,12 @@ It is checked at **safe boundaries only**:
 the model request; `calls` is `nil`.
 - `phase: :tools` after the assistant response and before any tool in that turn
 starts; `calls` is the whole batch.
+- `phase: :stream` inside a streamed read, on every text, thinking and tool-call
+delta, after that delta is folded; `calls` is `nil` and `stream` reports the
+delta and the counters. This is the only phase that runs once per token, so the
+policy must not block: it reads a flag the caller already set (`:atomics`,
+`:counters`, `:persistent_term`, the process dictionary), not a `GenServer.call/2`
+into a process that may be the one running the loop.
 
 A cancel set while tools are running is observed at the next turn entry; the
 library does not kill tasks, and long tools are bounded by `tool_call`'s own
@@ -1793,9 +1875,12 @@ at `:tools`, no call has run.
 `{:exhausted, %Result{halt_reason: {:cancelled, reason}}}` and sends no request
 and runs no tool. At `:turn` before the first request, `response`/`stop_reason`
 are `nil`; after a completed turn they are that turn's response/reason. At
-`:tools`, the assistant turn is in the transcript and no tool result is. The
-cancel is terminal; there is no `resume/3` for it. A raise/throw/exit/malformed
-return is a `:configuration` error.
+`:tools`, the assistant turn is in the transcript and no tool result is. At
+`:stream` the result is `truncated?: true`: `response` holds what arrived with
+its tool calls and unsigned thinking blocks removed, and that partial assistant
+turn is the last entry of the transcript (§13). The cancel is terminal; there is
+no `resume/3` for it. A raise/throw/exit/malformed return is a `:configuration`
+error.
 
 The `:tools` check runs before the budget guard, so a turn that is both at
 `max_steps:` and cancelled reports `{:cancelled, reason}`, not `:budget`; no call

@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `AgentCall.RuntimeTool`: a tool whose schema exists only at runtime — an MCP
+  server's `inputSchema`, an extension manifest — paired with a 3-arity runner
+  that answers what `ToolCall.run/4` answers, so approval, `Pending` and
+  `resume/3` work unchanged. The entry is lowered to its `%LlmCall.ToolSpec{}`
+  before a request is built, which is what keeps `Pending` and `Checkpoint` free
+  of closures; `resume/3` and `resume_checkpoint/3` take `tools:` to put the
+  runners back, and refuse a runner whose spec drifted from the stored one.
+- `cancel_when:` gained a third boundary, `phase: :stream`: a cancel during a
+  streamed turn halts the read, which closes the connection, and returns
+  `{:exhausted, result}` carrying the text and signed thinking that arrived.
+- `Result.truncated?`, true only for that ending, and `Result` keeps the partial
+  assistant turn in its transcript.
+- `max_steps: :infinity` removes the step cap, leaving the `context:` and
+  `cancel_when:` policies as the only stops.
+- A streamed turn reports `response.id` and `response.model` from the
+  `:message_start` delta the codec emitted.
+
+### Changed
+
+- The `llm_call` floor is `~> 0.5.0`, the release that carries
+  `%LlmCall.StreamDelta.MessageStart{}`. `response.raw` is still `nil` in stream
+  mode: a stream has no single provider payload to keep.
+- `AgentCall.Dispatch.map/1` returns `{:ok, tools, entries}` — the dispatch map
+  and the lowered list a request may carry — because a runtime entry has to be
+  replaced by its spec.
+
 ## 0.1.0 - 2026-11-30
 
 ### Added

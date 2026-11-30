@@ -335,14 +335,23 @@ original set. An empty list is legal, `nil` leaves the set alone, and
 
 Three options extend the same loop without a new outcome:
 
-- `cancel_when:` is a one-arity policy checked at two safe boundaries: after the
-  budget/context check and before a turn's request (`phase: :turn`), and after
-  the assistant response and before any of its tools starts (`phase: :tools`).
-  It returns `:cont` or `{:cancel, reason}`. A cancel is
+- `cancel_when:` is a one-arity policy checked at three safe boundaries: after
+  the budget/context check and before a turn's request (`phase: :turn`), after
+  the assistant response and before any of its tools starts (`phase: :tools`),
+  and inside a streamed turn's read (`phase: :stream`, on every text, thinking
+  and tool-call delta). It returns `:cont` or `{:cancel, reason}`. A cancel is
   `{:exhausted, result}` with `result.halt_reason == {:cancelled, reason}`; no
-  request or tool runs at that boundary. A cancel set while tools are already
-  running is observed at the next turn. A raise, throw, exit or bad return is a
-  `:configuration` error.
+  request or tool runs at `:turn` or `:tools`. A cancel set while tools are
+  already running is observed at the next turn. A raise, throw, exit or bad
+  return is a `:configuration` error.
+
+  A `:stream` cancel is the one ending with partial content: it halts the read,
+  which closes the connection, and returns `result.truncated? == true` with the
+  text and signed thinking blocks that arrived. Their tool calls and unsigned
+  thinking blocks are dropped, because a provider rejects a transcript that
+  replays them. The phase runs once per token, so the policy must not block —
+  read a flag (`:atomics`, `:persistent_term`), not a `GenServer.call/2` into a
+  process that may be the one running the loop.
 
   ```elixir
   cancel_when = fn
@@ -384,6 +393,10 @@ Three options extend the same loop without a new outcome:
   {:ok, result} =
     AgentCall.resume(client, pending, approval: :granted, max_concurrency: 4)
   ```
+
+- `max_steps:` is a positive integer, default `8`, or `:infinity` for no cap.
+  The budget is what bounds a run the caller did not otherwise stop: with
+  `:infinity` only the `context:` and `cancel_when:` policies end it.
 
 - `run_id:` is a non-empty correlation string, generated when omitted. It is on
   `Result`, `Pending` and every `Event`, and is the `run_id` in telemetry
@@ -752,6 +765,49 @@ filters by `run_id`. `journal/3` likewise accepts an injected client, and
 `Research.research/3` accepts one plus extra inner options. The optional
 clients are what the runtime tests inject; production calls use DeepSeek.
 Neither adds a library process or schema.
+
+### Runtime tools
+
+A tool whose schema only exists at runtime — an MCP server's `inputSchema`, an
+extension manifest loaded at boot — has no module for `tool_call` to derive
+anything from. `AgentCall.RuntimeTool` pairs the finished spec with the function
+that runs it.
+
+```elixir
+tool =
+  AgentCall.RuntimeTool.new(
+    %LlmCall.ToolSpec{
+      name: "read_file",
+      description: "Read one file",
+      parameters: %{
+        "type" => "object",
+        "properties" => %{"path" => %{"type" => "string"}},
+        "required" => ["path"]
+      }
+    },
+    fn "read_file", %{"path" => path}, _opts -> {:ok, File.read!(path)} end,
+    module: MyApp.MCP
+  )
+
+AgentCall.run(client, %{request | tools: [tool]}, max_steps: 4)
+```
+
+The runner is called with the tool name, the decoded arguments and `tool_opts:`,
+and answers what `ToolCall.run/4` answers — `{:ok, value}`, `{:error, reason}` or
+`{:pending, %ToolCall.Approval.Request{}}`. So approval, `Pending` and
+`resume/3` work unchanged; a raise becomes an error result the model reads.
+
+Only the spec reaches the request, which is what keeps `Pending` and
+`Checkpoint` serializable. A resume puts the runners back with `tools:`:
+
+```elixir
+{:pending, pending} = AgentCall.run(client, %{request | tools: [tool]}, [])
+{:ok, result} = AgentCall.resume(client, pending, tools: [tool], approval: :granted)
+```
+
+A resume without `tools:` answers those calls with the readable missing-runner
+result, and a re-supplied runner whose spec differs from the stored one is a
+`:configuration` error before anything runs.
 
 ### Agents as tools
 
