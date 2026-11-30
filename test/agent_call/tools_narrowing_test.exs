@@ -171,6 +171,36 @@ defmodule AgentCall.ToolsNarrowingTest do
     assert offered_names() == ["echo"]
   end
 
+  test ":step_started reports the tool set for that turn" do
+    # Turn 1 must ask for a tool, otherwise the run finishes after one turn and
+    # there is no second `:step_started` to observe.
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("echo", %{"text" => "x"})),
+      respond_tuple(Fixtures.openai_chat_text("second"))
+    ])
+
+    parent = self()
+
+    # Pass the messages through untouched: replacing them would drop the history
+    # the next request builds on, and this test is about the tool set.
+    context = fn messages, %{step: step} ->
+      tools = if step == 1, do: [TestTools.Echo], else: [TestTools.Weather]
+      {:cont, messages, tools}
+    end
+
+    assert {:ok, _result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo, TestTools.Weather]),
+               context: context,
+               on_event: fn
+                 %Event{type: :step_started} = event -> send(parent, {:step, event})
+                 _event -> :ok
+               end
+             )
+
+    assert_received {:step, %Event{step: 1, data: %{tools: ["echo"]}}}
+    assert_received {:step, %Event{step: 2, data: %{tools: ["forecast"]}}}
+  end
+
   defp offered_names do
     [%{body: body} | _rest] = TestHTTPServer.requests()
     body |> JSON.decode!() |> Map.get("tools", []) |> Enum.map(& &1["function"]["name"])

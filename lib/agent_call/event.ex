@@ -17,6 +17,12 @@ defmodule AgentCall.Event do
   turns, not the `:tool_result` events already emitted in the failing turn, so a
   UI that counts those events can see a larger number.
 
+  `:step_started` carries the tool names this turn's request offers, sorted:
+  `%{tools: [String.t()]}`. A `context:` policy may have narrowed the set, so
+  this is not necessarily `:run_started`'s `tools:`, which reports the run's
+  original set. It is the set the loop will also dispatch, so a name missing
+  here is a name the model cannot call.
+
   `:checkpoint` is emitted after every completed tool turn, after all its
   `:tool_result` events and before the next turn's `:context_updated` or
   `:step_started`. Its `step` is the completed turn and its data is

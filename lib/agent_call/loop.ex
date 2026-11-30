@@ -315,7 +315,13 @@ defmodule AgentCall.Loop do
   end
 
   defp request_turn(state) do
-    notify(state, %Event{type: :step_started, step: state.step, data: %{}})
+    # The names this turn's request offers, which a `context:` policy may have
+    # narrowed. Not the run's original set: that is `:run_started`'s `tools:`.
+    notify(state, %Event{
+      type: :step_started,
+      step: state.step,
+      data: %{tools: state.tools |> Map.keys() |> Enum.sort()}
+    })
 
     case response(state) do
       {:ok, %Response{} = response} ->
