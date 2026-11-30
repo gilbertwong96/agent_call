@@ -53,17 +53,24 @@ defmodule AgentCall.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      # `~> 0.4.0`, not `~> 0.4`: on a 0.x dependency `~> 0.4` still allows
-      # 0.5 through 0.99, and `llm_call` just shipped a breaking release in this
-      # same line (0.4.0 replaced the single `LlmCall.Finch` pool with one pool
-      # per scheme). `Checkpoint` also pins `llm_call` struct shapes, so an
-      # untested minor is not a drop-in.
+      # `~> 0.5.0`, not `~> 0.5`: on a 0.x dependency `~> 0.5` still allows
+      # 0.6 through 0.99, and `llm_call` ships breaking 0.x minors (0.4.0 replaced
+      # the single `LlmCall.Finch` pool with one pool per scheme; 0.5.0 changed
+      # `:message_start` from a `nil` delta to a `%StreamDelta.MessageStart{}`).
+      # `Checkpoint` also pins `llm_call` struct shapes, so an untested minor is
+      # not a drop-in.
       #
-      # The floor is 0.4, not 0.3, because this library's contract tells callers
-      # to read `cause.retryable?` (design §9.4, §23), and 0.4.0 is the release
-      # that stopped reporting pool saturation and HTTP/2 connection failures as
-      # permanent. On 0.3.0 a caller following these docs retries the wrong way.
-      {:llm_call, "~> 0.4.0"},
+      # The floor is 0.5, not 0.4, because this library reads `id` and `model` off
+      # that delta for a streamed turn (design §13). A 0.4.0 stream reports both
+      # as nil, so on 0.4 a streamed and a completed turn disagree in fields this
+      # library promises to fill.
+      #
+      # 0.4.0 was the floor before it, for a reason still in force: this library's
+      # contract tells callers to read `cause.retryable?` (design §9.4, §23), and
+      # 0.4.0 is the release that stopped reporting pool saturation and HTTP/2
+      # connection failures as permanent. On 0.3.0 a caller following these docs
+      # retries the wrong way.
+      {:llm_call, "~> 0.5.0"},
       {:tool_call, "~> 0.4"},
       {:telemetry, "~> 1.0"},
       {:vibe_kit, "~> 0.1", only: [:dev, :test], runtime: false},
