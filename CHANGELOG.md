@@ -151,6 +151,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   measurements taken on the same machine, so CI catches a change in shape
   without pinning a runner's wall clock.
 
+### Changed
+
+- The `llm_call` requirement is `~> 0.4.0`. On a `0.x` dependency `~> 0.4` still
+  admits 0.5 through 0.99, and `llm_call` shipped a breaking release on that same
+  line (0.4.0 replaced the single `LlmCall.Finch` pool with one pool per scheme);
+  `Checkpoint` also pins `llm_call` struct shapes, so an untested minor is not a
+  drop-in. The floor is 0.4 because this library's contract tells callers to read
+  `cause.retryable?`, and 0.4.0 is the release that stopped reporting pool
+  saturation and HTTP/2 connection failures as permanent — on 0.3.0 a caller
+  following these docs retries the wrong way. No agent_call code changed: the
+  `llm_call` functions used here (`complete/3`, `stream/3`, `StreamAssembler`,
+  the `LlmCall.JSON` decoder, the structs and codecs) are unchanged, and a test now pins
+  that the hint reaches `cause` untouched.
+
 ### Fixed
 
 - A `{module, opts}` tool entry whose options the codec cannot take is now a

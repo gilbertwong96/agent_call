@@ -122,6 +122,46 @@ defmodule AgentCall.LoopTest do
              AgentCall.run(TestProvider.for_test(), request([]), codec: :missing)
   end
 
+  test "an llm error keeps llm_call's retryability hint untouched" do
+    # design §9.4 promises retryability is `cause.retryable?`, so this library
+    # must not swallow or rewrite it: a caller's retry policy reads the cause.
+    # A 429 with `retry-after` is the cheapest way to get a classified error.
+    TestHTTPServer.put_response(
+      {:ok,
+       %{
+         status: 429,
+         headers: [{"content-type", "application/json"}, {"retry-after", "2"}],
+         body: ~s({"error":{"message":"slow down"}})
+       }}
+    )
+
+    assert {:error, %Error{kind: :llm, cause: %LlmCall.Error{} = cause}} =
+             AgentCall.run(TestProvider.for_test(), request([]), [])
+
+    assert cause.status == 429
+    assert cause.retryable? == true
+    assert cause.retry_after_ms == 2_000
+
+    # The transport's own classification, not a copy: llm_call's hint is what a
+    # caller reads, so a permanent status stays permanent.
+    TestHTTPServer.reset()
+
+    TestHTTPServer.put_response(
+      {:ok,
+       %{
+         status: 400,
+         headers: [{"content-type", "application/json"}],
+         body: ~s({"error":{"message":"bad request"}})
+       }}
+    )
+
+    assert {:error, %Error{kind: :llm, cause: %LlmCall.Error{} = permanent}} =
+             AgentCall.run(TestProvider.for_test(), request([]), [])
+
+    assert permanent.status == 400
+    assert permanent.retryable? == false
+  end
+
   test "run/3 refuses invalid arguments as configuration errors" do
     assert {:error, %Error{kind: :configuration}} = AgentCall.run(nil, nil, [])
 

@@ -555,7 +555,11 @@ One error type at the boundary:
   tool name, a `Pending` whose approval/input no longer matches the head call or
   whose positional results do not describe the assistant calls and `remaining`).
 - `:llm` — `llm_call` refused or failed the call; `cause` holds the
-  `%LlmCall.Error{}`, so retryability is `cause.retryable?`.
+  `%LlmCall.Error{}`, so retryability is `cause.retryable?`. This library passes
+  the field through unchanged rather than re-deriving it: the classification
+  lives in `llm_call` (a status, a transport reason, the provider's own code) and
+  a copy here would drift. The requirement is therefore `llm_call ~> 0.4.0`, the
+  release whose classification is the one this contract describes.
 - `:tool` — the dispatcher itself is broken (a `tool_opts:` value
   `ToolCall.run/4` rejects, a `resolve` that raises, a renderer that raises,
   throws, exits or returns a non-binary).
