@@ -1045,9 +1045,17 @@ so `llm_call` keeps expanding it per dialect; a bare spec is carried through; an
 a runtime entry becomes its spec. That is what keeps `request.tools`, `Pending`
 and `Checkpoint` free of closures — a stored request holds the runner's spec,
 never the runner. `context:` narrowing rebuilds the map from entries, which
-cannot carry runners, so `Dispatch.rebind/2` carries one across by name. Only a
-runner travels: a name narrowed from a module to its spec stays runner-less,
-because a spec declares no module.
+cannot carry runners, so `Dispatch.rebind/2` carries one across by name, from the
+map the run declared rather than from the set the previous turn offered: a tool a
+policy drops and later grants back still runs. Only a runner travels: a name
+narrowed from a module to its spec stays runner-less, because a spec declares no
+module.
+
+A runner that answers `{:pending, other}` where `other` is not a
+`%ToolCall.Approval.Request{}` is a broken dispatcher, not a tool result: the
+pause it asked for could not be stored or resumed, so the run stops with a
+`:tool` error naming the tool. Only an `%ToolCall.Approval.Request{}` is a pause
+this library can persist.
 
 ## 12. Tool results and failure handling
 
@@ -2094,7 +2102,9 @@ The helper-only keys are not forwarded to `AgentCall.run/3`. `run_id:` is
 forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
 `context:`, `prompt:`, `cancel_when:`, `tool_opts:`, `format_result:`,
 `max_result_bytes:`, the step/stream/parallel options and `codec:`/`headers:`
-are re-supplied on every inner resume.
+are re-supplied on every inner resume, and so is `tools:` when the inner request
+declares a `%AgentCall.RuntimeTool{}`: the helper re-supplies the request's own
+entries, because a stored inner request carries their specs only (§11.1).
 
 A tool module is ordinary `ToolCall` code:
 
