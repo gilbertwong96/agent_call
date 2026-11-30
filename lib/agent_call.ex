@@ -59,7 +59,8 @@ defmodule AgentCall do
   entries for that turn and later ones, which is how a run grants tools
   progressively; `Pending` and `Checkpoint` carry the narrowed set.
 
-  `cancel_when:` is checked at the two safe boundaries. `max_concurrency:` runs
+  `cancel_when:` is checked at the three safe boundaries: before a request, before
+  a turn's tools, and inside a streamed read. `max_concurrency:` runs
   a turn's calls in ordered waves of at most that many (default `1`); a later
   wave waits for the previous one, and a pause stops later waves. With a value
   greater than `1`, a tool-phase `prompt:` and `format_result:` run in worker

@@ -579,8 +579,9 @@ One error type at the boundary:
   `%LlmCall.Error{}`, so retryability is `cause.retryable?`. This library passes
   the field through unchanged rather than re-deriving it: the classification
   lives in `llm_call` (a status, a transport reason, the provider's own code) and
-  a copy here would drift. The requirement is therefore `llm_call ~> 0.4.0`, the
-  release whose classification is the one this contract describes.
+  a copy here would drift. `llm_call ~> 0.4.0` is the release whose
+  classification is the one this contract describes; the floor is `~> 0.5.0`
+  today, for the `:message_start` identity a streamed turn reports (§13).
 - `:tool` — the dispatcher itself is broken (a `tool_opts:` value
   `ToolCall.run/4` rejects, a `resolve` that raises, a renderer that raises,
   throws, exits or returns a non-binary).
