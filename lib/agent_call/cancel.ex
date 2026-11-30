@@ -49,8 +49,9 @@ defmodule AgentCall.Cancel do
 
   `stream` is `nil` outside `:stream`. Inside it, `event` names the delta that
   triggered the call, `delta` is that delta's own fragment (text, thinking text,
-  or the tool-call arguments fragment), and `text_bytes`, `thinking_bytes` and
-  `tool_calls` count what the turn has kept so far.
+  or the tool-call arguments fragment), `text_bytes` and `thinking_bytes` count
+  the content the turn has kept so far, and `tool_calls` counts the calls it has
+  started.
   """
   @type info :: %{
           phase: :turn | :tools | :stream,

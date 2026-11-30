@@ -30,9 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The `llm_call` floor is `~> 0.5.0`, the release that carries
   `%LlmCall.StreamDelta.MessageStart{}`. `response.raw` is still `nil` in stream
   mode: a stream has no single provider payload to keep.
-- `AgentCall.Dispatch.map/1` returns `{:ok, tools, entries}` — the dispatch map
-  and the lowered list a request may carry — because a runtime entry has to be
-  replaced by its spec.
+- The dispatch map builder returns `{:ok, tools, entries}` — the map and the
+  lowered list a request may carry — because a runtime entry has to be replaced
+  by its spec.
 
 ## 0.1.0 - 2026-11-30
 

@@ -102,7 +102,7 @@ defmodule AgentCall.MixProject do
       # The example module is compiled in :dev so it cannot rot; it is not
       # public API and is reached from the README instead of from the docs.
       filter_modules:
-        ~r/^Elixir\.AgentCall(\.(?:Checkpoint|Context|Cancel|Error|Event|Input|Pending|Result|Thread|AgentTool))?$/,
+        ~r/^Elixir\.AgentCall(\.(?:Checkpoint|Context|Cancel|Error|Event|Input|Pending|Result|RuntimeTool|Thread|AgentTool))?$/,
       extras: ["README.md", "CHANGELOG.md", "docs/design.md", "docs/roadmap.md"],
       source_url: @source_url
     ]

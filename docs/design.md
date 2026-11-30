@@ -238,7 +238,7 @@ Hard facts this design lives with, each verified against the dependency:
 | Capabilities are protocol-level; a model's context limit surfaces as a provider error, never a local fact | `deps/llm_call/lib/llm_call/capabilities.ex` |
 | `:message_start` carries a `%LlmCall.StreamDelta.MessageStart{id, model}`, with `nil` fields when the protocol cannot know them | `deps/llm_call/lib/llm_call/stream_delta.ex` |
 | `LlmCall.Stream` closes the connection when the reducer answers `{:halt, acc}`, and skips `finish_stream/2` for it | `deps/llm_call/lib/llm_call/stream.ex` |
-| `ToolCall.Builder` runs in `@before_compile` and reads `Code.Typespec`/`Code.fetch_docs`, which `mix release` strips | `deps/tool_call/lib/tool_call/builder.ex` |
+| `ToolCall.Builder` runs in `@before_compile` and reads the module's compiled typespec and docs chunks, which `mix release` strips | `deps/tool_call/lib/tool_call/builder.ex` |
 
 Dependencies: `llm_call ~> 0.5` and `tool_call ~> 0.4`, both direct. Elixir
 `~> 1.18`, matching `llm_call`.
@@ -1027,9 +1027,9 @@ dialect accepts.
 
 `%AgentCall.RuntimeTool{}` is the one entry form that is this library's own: a
 `%LlmCall.ToolSpec{}`, a 3-arity runner, and an optional owner `module`. It
-exists because `ToolCall.Builder` runs in `@before_compile` and reads
-`Code.Typespec`/`Code.fetch_docs`, which `mix release` strips: a schema that only
-exists at runtime — an MCP server's `inputSchema`, an extension manifest — cannot
+exists because `ToolCall.Builder` runs in `@before_compile` and reads the
+module's compiled typespec and docs chunks, which `mix release` strips: a schema
+that only exists at runtime — an MCP server's `inputSchema`, an extension manifest — cannot
 become a `ToolCall` module. Nothing here derives or rewrites the spec; it is
 handed to `llm_call` as the caller wrote it.
 
