@@ -1,5 +1,10 @@
 # AgentCall
 
+[![CI](https://github.com/gilbertwong96/agent_call/actions/workflows/ci.yml/badge.svg)](https://github.com/gilbertwong96/agent_call/actions/workflows/ci.yml)
+[![Elixir](https://img.shields.io/badge/elixir-1.18+-purple.svg)](https://elixir-lang.org)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![Hex.pm](https://img.shields.io/hexpm/v/agent_call.svg)](https://hex.pm/packages/agent_call)
+
 Run the tool loop `llm_call` leaves to the caller. `AgentCall` sends the request,
 runs the tool calls the model asks for with `tool_call`, appends their results,
 and repeats until the model asks for no more tools or `max_steps:` is spent. It
