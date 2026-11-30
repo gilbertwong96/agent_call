@@ -64,7 +64,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
       # list containing it onto the `{:error, _}` branch, leaving the properties
       # below green while covering nothing.
       for entry <- @valid_entries do
-        assert {:ok, _map} = Dispatch.map([entry]),
+        assert {:ok, _map, _entries} = Dispatch.map([entry]),
                "#{inspect(entry)} is in @valid_entries but map/1 refuses it"
       end
     end
@@ -81,7 +81,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
     test "returns a dispatch map or a :configuration error, never raises" do
       for_each_case(fn seed, tools ->
         case Dispatch.map(tools) do
-          {:ok, map} ->
+          {:ok, map, _entries} ->
             assert is_map(map)
 
           {:error, %Error{kind: :configuration, message: message}} ->
@@ -94,7 +94,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
     test "every declared tool is in the map, once, under its spec's name" do
       for_each_case(fn seed, tools ->
         case Dispatch.map(tools) do
-          {:ok, map} ->
+          {:ok, map, _entries} ->
             for {name, tool} <- map do
               assert is_binary(name) and name != "",
                      "case #{seed}: the map has a non-binary name #{inspect(name)}"
@@ -117,7 +117,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
       for_each_case(
         fn seed, tools ->
           case Dispatch.map(tools) do
-            {:ok, map} ->
+            {:ok, map, _entries} ->
               declared =
                 tools
                 |> Enum.flat_map(&declared_names/1)
@@ -138,7 +138,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
     test "input_tools/1 and module/2 agree with the map" do
       for_each_case(fn seed, tools ->
         case Dispatch.map(tools) do
-          {:ok, map} ->
+          {:ok, map, _entries} ->
             # Anchored on the module, not on the map: reading `marked?` out of
             # the map and comparing it to `input_tools/1` would pass whatever
             # `marked?` was set to, since both come from the same field.
@@ -199,7 +199,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
       fn seed, tools ->
         case Dispatch.map(tools) do
           {:error, %Error{kind: :configuration}} -> :ok
-          {:ok, _map} -> flunk("case #{seed}: a non-list was accepted")
+          {:ok, _map, _entries} -> flunk("case #{seed}: a non-list was accepted")
         end
       end,
       entries: :not_a_list

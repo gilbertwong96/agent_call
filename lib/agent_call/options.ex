@@ -37,9 +37,12 @@ defmodule AgentCall.Options do
 
   @run_options [:run_id | @base_options]
 
-  @resume_options [:approval, :input | @base_options]
+  # `tools:` re-supplies the runtime tools a paused run was started with. It is
+  # not a run option: `run/3` takes its tools from `request.tools`, which are the
+  # entries the model is offered, and only a stored request has lost the runners.
+  @resume_options [:approval, :input, :tools | @base_options]
 
-  @checkpoint_options @base_options
+  @checkpoint_options [:tools | @base_options]
 
   defstruct max_steps: 8,
             max_concurrency: 1,
@@ -55,7 +58,8 @@ defmodule AgentCall.Options do
             codec: nil,
             headers: [],
             approval: nil,
-            input: nil
+            input: nil,
+            tools: nil
 
   @type approval :: :granted | :denied
   @type input :: {:answer, term()} | {:cancel, term()}
@@ -77,7 +81,8 @@ defmodule AgentCall.Options do
           codec: atom() | nil,
           headers: [{String.t(), String.t()}] | nil,
           approval: approval() | nil,
-          input: input() | nil
+          input: input() | nil,
+          tools: [AgentCall.RuntimeTool.t()] | nil
         }
 
   @doc """
@@ -172,6 +177,14 @@ defmodule AgentCall.Options do
   defp validate_value(:max_steps, value) do
     {:error,
      configuration("max_steps: must be a positive integer or :infinity, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:tools, nil), do: :ok
+
+  defp validate_value(:tools, value) when is_list(value), do: :ok
+
+  defp validate_value(:tools, value) do
+    {:error, configuration("tools: must be a list or nil, got: #{inspect(value)}")}
   end
 
   defp validate_value(:max_concurrency, value) when is_integer(value) and value > 0, do: :ok

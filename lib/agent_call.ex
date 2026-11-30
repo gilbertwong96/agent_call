@@ -5,6 +5,8 @@ defmodule AgentCall do
   See `docs/design.md` for the contract.
   """
 
+  alias AgentCall.Dispatch.Tool
+
   alias AgentCall.{
     Checkpoint,
     Dispatch,
@@ -74,9 +76,10 @@ defmodule AgentCall do
   @spec run(LlmCall.Client.t(), LlmCall.Request.t(), keyword()) :: outcome()
   def run(%LlmCall.Client{} = client, %LlmCall.Request{} = request, opts) when is_list(opts) do
     with :ok <- check_request_fields("request", request),
+         {:ok, tools, entries} <- Dispatch.map(request.tools),
+         request = %{request | tools: entries},
          :ok <- validate_request(request),
-         {:ok, config} <- Options.run(opts),
-         {:ok, tools} <- Dispatch.map(request.tools) do
+         {:ok, config} <- Options.run(opts) do
       Telemetry.run(config, fn ->
         notify_started(config, tools, false)
         Loop.run(client, request, config, tools)
@@ -159,7 +162,8 @@ defmodule AgentCall do
     with :ok <- check_pending_fields(pending),
          {:ok, config} <- Options.resume(opts),
          :ok <- check_decision(pending, config),
-         {:ok, tools} <- Dispatch.map(pending.request.tools) do
+         {:ok, stored, _entries} <- Dispatch.map(pending.request.tools),
+         {:ok, tools} <- re_supply(stored, config.tools) do
       config = %{config | run_id: pending.run_id || Options.generated_run_id()}
 
       Telemetry.run(config, fn ->
@@ -211,7 +215,8 @@ defmodule AgentCall do
       when is_list(opts) do
     with {:ok, config} <- Options.checkpoint(opts),
          :ok <- check_checkpoint(checkpoint),
-         {:ok, tools} <- Dispatch.map(checkpoint.request.tools) do
+         {:ok, stored, _entries} <- Dispatch.map(checkpoint.request.tools),
+         {:ok, tools} <- re_supply(stored, config.tools) do
       config = %{config | run_id: checkpoint.run_id}
 
       Telemetry.run(config, fn ->
@@ -366,6 +371,52 @@ defmodule AgentCall do
 
   defp check_decision(%Pending{kind: kind}, %Options{}) do
     {:error, configuration("Pending.kind must be :approval or :input, got: #{inspect(kind)}")}
+  end
+
+  # A stored request carries specs, not runners: `Dispatch.map/1` lowered them
+  # before the request was written. `tools:` is how a caller puts the runners
+  # back, and `Dispatch.rebind/2` only copies a runner whose name the stored
+  # request already offered.
+  defp re_supply(stored, nil), do: {:ok, stored}
+
+  defp re_supply(stored, supplied) do
+    with {:ok, tools, _entries} <- Dispatch.map(supplied),
+         :ok <- check_supplied_specs(tools, stored) do
+      {:ok, Dispatch.rebind(stored, tools)}
+    end
+  end
+
+  # A runner whose spec no longer matches the one the model was offered would
+  # execute a different tool than the caller approved, so the mismatch is named
+  # rather than dispatched. A name the stored request never offered is ignored:
+  # it cannot be called, and refusing it would force a caller to filter its own
+  # tool list before every resume.
+  defp check_supplied_specs(supplied, stored) do
+    Enum.reduce_while(supplied, :ok, fn
+      {name, %Tool{runner: runner, spec: spec}}, :ok when is_function(runner) ->
+        case Map.fetch(stored, name) do
+          {:ok, %Tool{spec: ^spec}} ->
+            {:cont, :ok}
+
+          {:ok, %Tool{}} ->
+            {:halt, {:error, drifted(name)}}
+
+          :error ->
+            {:cont, :ok}
+        end
+
+      _entry, :ok ->
+        {:cont, :ok}
+    end)
+  end
+
+  defp drifted(name) do
+    %Error{
+      kind: :configuration,
+      message:
+        "tools: supplies a runner for #{inspect(name)} whose spec differs from the one " <>
+          "the paused run offered; a resumed call must run the tool the caller saw"
+    }
   end
 
   # A checkpoint is a struct a caller may have received from `load/1` or built

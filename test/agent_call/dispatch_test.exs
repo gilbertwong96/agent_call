@@ -344,12 +344,20 @@ defmodule AgentCall.DispatchTest do
 
   describe "Dispatch.map/1" do
     test "records the spec, the runner and the input marker of every tool" do
-      assert {:ok, tools} =
+      assert {:ok, tools, entries} =
                Dispatch.map([
                  TestTools.Echo,
                  {TestTools.Weather, strict: true},
                  %ToolSpec{name: "search"}
                ])
+
+      # Lowering keeps every entry as it was given: a module is still a module,
+      # because `llm_call` expands it per dialect.
+      assert entries == [
+               TestTools.Echo,
+               {TestTools.Weather, strict: true},
+               %ToolSpec{name: "search"}
+             ]
 
       assert %{
                "echo" => %Dispatch.Tool{module: TestTools.Echo, marked?: false, spec: echo},
@@ -376,7 +384,7 @@ defmodule AgentCall.DispatchTest do
     end
 
     test "a marked module's tools are input tools with the module's spec" do
-      assert {:ok, tools} = Dispatch.map([TestTools.Ask, %ToolSpec{name: "search"}])
+      assert {:ok, tools, _entries} = Dispatch.map([TestTools.Ask, %ToolSpec{name: "search"}])
 
       assert %{
                "ask" => %Dispatch.Tool{
@@ -392,7 +400,7 @@ defmodule AgentCall.DispatchTest do
     end
 
     test "a marked module's spec keeps a boolean strict option" do
-      assert {:ok, tools} = Dispatch.map([{TestTools.Ask, strict: true}])
+      assert {:ok, tools, _entries} = Dispatch.map([{TestTools.Ask, strict: true}])
 
       assert %{
                "ask" => %Dispatch.Tool{
@@ -431,7 +439,7 @@ defmodule AgentCall.DispatchTest do
       # Chat. Deciding it here would be a provider branch in a protocol-neutral
       # module, so `map/1` accepts it and the chosen codec reports the `:llm`
       # error when that dialect cannot take it.
-      assert {:ok, tools} = Dispatch.map([%ToolSpec{name: "builtin", kind: :builtin}])
+      assert {:ok, tools, _entries} = Dispatch.map([%ToolSpec{name: "builtin", kind: :builtin}])
       assert %Dispatch.Tool{spec: %ToolSpec{kind: :builtin}} = tools["builtin"]
     end
 
@@ -451,7 +459,7 @@ defmodule AgentCall.DispatchTest do
     end
 
     test "a marked module and a gated module map together without a name collision" do
-      assert {:ok, tools} = Dispatch.map([TestTools.Ask, TestTools.Gated])
+      assert {:ok, tools, _entries} = Dispatch.map([TestTools.Ask, TestTools.Gated])
 
       assert Enum.sort(Map.keys(tools)) == ["ask", "gated"]
       assert Dispatch.input_tools(tools) == ["ask"]
@@ -886,7 +894,7 @@ defmodule AgentCall.DispatchTest do
   defp call_for, do: %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{}}
 
   defp tool_map(entries) do
-    {:ok, tools} = Dispatch.map(entries)
+    {:ok, tools, _entries} = Dispatch.map(entries)
     tools
   end
 

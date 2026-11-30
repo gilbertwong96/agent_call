@@ -283,7 +283,7 @@ defmodule AgentCall.RenderablePropertyTest do
     # through `run_calls/4`, which is where the dispatch map is consulted; the
     # point is that they are capped and checked like everything else.
     for_each_case(fn seed, opts ->
-      {:ok, tools} = Dispatch.map([%LlmCall.ToolSpec{name: "declared"}])
+      {:ok, tools, _entries} = Dispatch.map([%LlmCall.ToolSpec{name: "declared"}])
       {:ok, config} = Options.run(max_result_bytes: opts.cap)
 
       calls = [

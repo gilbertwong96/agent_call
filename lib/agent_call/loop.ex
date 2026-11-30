@@ -237,10 +237,10 @@ defmodule AgentCall.Loop do
     probe = %{state.request | tools: entries, messages: []}
 
     with :ok <- Checkpoint.validate_live(probe) |> validation_error(),
-         {:ok, tools} <- Dispatch.map(entries) do
+         {:ok, narrowed, _entries} <- Dispatch.map(entries) do
       state
       |> apply_context(messages)
-      |> apply_tool_set(entries, tools)
+      |> apply_tool_set(entries, Dispatch.rebind(narrowed, state.tools))
       |> cancel_or_prompt()
     else
       {:error, %Error{}} = error -> finish(state, error)

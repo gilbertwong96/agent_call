@@ -2,15 +2,18 @@ defmodule AgentCall.Dispatch do
   @moduledoc """
   Builds the dispatch map and runs tool calls with call-order result slots.
 
-  The map comes from the same modules `llm_call` expands into schemas, so it
-  cannot drift from what the model was offered. A duplicate name would make the
-  transcript unreplayable, so it is refused before the first request.
+  The map and the entries a request carries come from one lowering pass over the
+  same list, so they cannot drift from what the model was offered. A module or
+  `{module, opts}` is forwarded as it is, a `%LlmCall.ToolSpec{}` is carried
+  through, and a `%AgentCall.RuntimeTool{}` becomes its spec in the request
+  while its runner stays in the map. A duplicate name would make the transcript
+  unreplayable, so it is refused before the first request.
 
   Every failure a tool can produce becomes a `%LlmCall.ToolResult{}` the model
-  can read: a bad argument payload, a raising tool and a hallucinated name do
-  not abort the loop. Only a broken dispatcher — invalid `tool_opts:`, a
-  `resolve/4` raise, a renderer that returns a non-binary — is an
-  `AgentCall.Error`, because no text the model reads can repair it.
+  can read: a bad argument payload, a raising tool, a raising runtime runner and
+  a hallucinated name do not abort the loop. Only a broken dispatcher — invalid
+  `tool_opts:`, a `resolve/4` raise, a renderer that returns a non-binary — is
+  an `AgentCall.Error`, because no text the model reads can repair it.
 
   A call to a tool whose module uses `AgentCall.Input` never runs: it pauses the
   turn with an `%AgentCall.Input{}` for the caller to answer.
@@ -36,25 +39,28 @@ defmodule AgentCall.Dispatch do
   defmodule Tool do
     @moduledoc """
     One declared tool: the spec the model was offered, the module that runs it,
-    and whether that module is a marked `AgentCall.Input` module.
+    the function that runs a runtime tool, and whether the module is a marked
+    `AgentCall.Input` module.
 
     `module` is `nil` for a bare `%LlmCall.ToolSpec{}`, which declares a tool
-    with no runner. `marked?` is true only for a module that exports
-    `__agent_call_input__/0`; every tool such a module declares is an input
-    tool.
+    with no runner, and for a `%AgentCall.RuntimeTool{}`, whose `runner` is the
+    3-arity function instead. Exactly one of the two can be set; `marked?` is
+    true only for a module that exports `__agent_call_input__/0`, so a runtime
+    tool is never an input tool.
     """
 
-    defstruct [:module, :spec, marked?: false]
+    defstruct [:module, :spec, :runner, marked?: false]
 
     @type t :: %__MODULE__{
             module: module() | nil,
             spec: LlmCall.ToolSpec.t(),
+            runner: AgentCall.RuntimeTool.run() | nil,
             marked?: boolean()
           }
   end
 
   alias __MODULE__.Tool
-  alias AgentCall.{Error, Event, Input, Options, Telemetry}
+  alias AgentCall.{Error, Event, Input, Options, RuntimeTool, Telemetry}
   alias LlmCall.{ToolResult, ToolSpec}
 
   @typedoc """
@@ -101,15 +107,25 @@ defmodule AgentCall.Dispatch do
   @type outcome :: {:ok, term()} | {:error, term()} | :not_invoked
 
   @doc """
-  Maps each declared tool name to a `AgentCall.Dispatch.Tool`.
+  Maps each declared tool name to a `AgentCall.Dispatch.Tool`, and lowers the
+  entries a request can carry.
 
-  Accepts the same tool entries as `LlmCall.Request.tools`. A bare
-  `%LlmCall.ToolSpec{}` declares a tool with no runner, so its module is `nil`;
-  a name absent from the map is a call no declaration provides. A malformed
-  entry, an improper list, a spec with no name, a module that is not a `ToolCall`
-  module, a `describe/2` raise and a duplicate name are `:configuration` errors.
-  Nothing here crashes: `map/1` either returns a dispatch map or names what is
-  wrong with the list it was given.
+  Accepts the same tool entries as `LlmCall.Request.tools`, plus
+  `%AgentCall.RuntimeTool{}`. A bare `%LlmCall.ToolSpec{}` declares a tool with
+  no runner, so its module is `nil`; a name absent from the map is a call no
+  declaration provides. A malformed entry, an improper list, a spec with no
+  name, a module that is not a `ToolCall` module, a runtime tool whose runner is
+  not a 3-arity function, a `describe/2` raise and a duplicate name are
+  `:configuration` errors. Nothing here crashes: `map/1` either returns a
+  dispatch map with the lowered entries or names what is wrong with the list it
+  was given.
+
+  The returned entries are the list the request must carry, in declaration
+  order: every entry unchanged except a `%AgentCall.RuntimeTool{}`, which becomes
+  its `%LlmCall.ToolSpec{}`. Lowering is what keeps `request.tools` sendable —
+  `llm_call` validates and expands it — and what keeps a `Pending` or a
+  `Checkpoint` serializable, since the runner stays in the dispatch map and never
+  reaches a stored request.
 
   `{module, opts}` opts are the codec options `llm_call` threads, exactly
   `strict:` with a boolean or `nil` value. Another key, or another value (for
@@ -123,7 +139,8 @@ defmodule AgentCall.Dispatch do
   Gemini and refused by OpenAI Chat, so a spec only some dialects accept is
   reported by the chosen codec as an `:llm` error, not here.
   """
-  @spec map([LlmCall.Request.tool_entry()]) :: {:ok, tools()} | {:error, Error.t()}
+  @spec map([LlmCall.Request.tool_entry() | RuntimeTool.t()]) ::
+          {:ok, tools(), [LlmCall.Request.tool_entry()]} | {:error, Error.t()}
   def map(tools) when is_list(tools) do
     # `is_list/1` accepts an improper list, and the reduce would then walk into
     # a `FunctionClauseError` inside `Enumerable`. Every other malformed `tools`
@@ -141,15 +158,23 @@ defmodule AgentCall.Dispatch do
   end
 
   defp collect(tools) do
-    Enum.reduce_while(tools, {:ok, %{}}, fn entry, {:ok, map} ->
+    entries = Enum.map(tools, &lower/1)
+
+    Enum.reduce_while(tools, {:ok, %{}, entries}, fn entry, {:ok, map, entries} ->
       with {:ok, described} <- describe(entry),
            {:ok, map} <- add(map, described) do
-        {:cont, {:ok, map}}
+        {:cont, {:ok, map, entries}}
       else
         {:error, _error} = error -> {:halt, error}
       end
     end)
   end
+
+  # Only the runtime entry form needs lowering: a module or `{module, opts}` is
+  # forwarded verbatim so `llm_call` keeps expanding it per dialect, `strict:`
+  # included, and a bare spec is already what the request carries.
+  defp lower(%RuntimeTool{spec: spec}), do: spec
+  defp lower(entry), do: entry
 
   defp proper_list?([]), do: true
   defp proper_list?([_entry | rest]), do: proper_list?(rest)
@@ -167,10 +192,38 @@ defmodule AgentCall.Dispatch do
   end
 
   @doc """
+  Carries a runtime tool's runner over to a rebuilt map.
+
+  A `context:` policy replaces the entries the model may see, and an entry that
+  is a `%LlmCall.ToolSpec{}` carries no runner: the policy cannot supply one,
+  because the runner is not part of what it was given. `rebind/2` copies the
+  runner, and with it the owner `module`, from `previous` for every name in both
+  maps, so narrowing a tool set does not turn a runtime tool into a bare spec.
+
+  Only a runner travels. A name whose previous entry was a module tool stays
+  runner-less when the policy narrowed to its spec, because a spec does not
+  declare a module and resurrecting one would make a tool the policy did not
+  name dispatchable.
+  """
+  @spec rebind(tools(), tools()) :: tools()
+  def rebind(narrowed, previous) when is_map(narrowed) and is_map(previous) do
+    Map.new(narrowed, fn {name, %Tool{} = tool} ->
+      case Map.fetch(previous, name) do
+        {:ok, %Tool{runner: runner, module: module}} when is_function(runner) ->
+          {name, %{tool | runner: runner, module: module}}
+
+        _absent_or_module_tool ->
+          {name, tool}
+      end
+    end)
+  end
+
+  @doc """
   Returns the runner module declared for `name`, or `nil`.
 
-  A name no declaration provides and a bare `%LlmCall.ToolSpec{}` both have no
-  runner.
+  A name no declaration provides, a bare `%LlmCall.ToolSpec{}` and a
+  `%AgentCall.RuntimeTool{}` all answer `nil`: a runtime tool has an owner
+  identifier, not a module, and the library never dispatches on it.
   """
   @spec module(tools(), String.t()) :: module() | nil
   def module(tools, name) when is_map(tools) do
@@ -594,6 +647,11 @@ defmodule AgentCall.Dispatch do
     )
   end
 
+  defp dispatch({:ok, %Tool{runner: run}}, call, _tools, config, tool_opts)
+       when is_function(run) do
+    invoke_runner(run, call, config, tool_opts)
+  end
+
   defp dispatch({:ok, %Tool{module: nil}}, call, _tools, config, _tool_opts) do
     {:ok, result(call, renderable(missing_runner(call.name), config.max_result_bytes), true)}
   end
@@ -620,12 +678,19 @@ defmodule AgentCall.Dispatch do
   end
 
   defp invoke(module, call, config, tool_opts) do
-    case dispatch_tool(module, call, tool_opts) do
-      {:ok, {:pending, _request} = pending} -> pending
-      {:ok, outcome} -> render(call, outcome, config)
-      {:error, %Error{}} = error -> error
-    end
+    settle(dispatch_tool(module, call, tool_opts), call, config)
   end
+
+  defp invoke_runner(run, call, config, tool_opts) do
+    settle(call_runner(run, call, tool_opts), call, config)
+  end
+
+  # Whichever kind of runner produced the answer, it means the same thing: a
+  # pause is passed up untouched, a value is rendered for the model, and a
+  # broken dispatcher is the caller's to see.
+  defp settle({:ok, {:pending, _request} = pending}, _call, _config), do: pending
+  defp settle({:ok, outcome}, call, config), do: render(call, outcome, config)
+  defp settle({:error, %Error{}} = error, _call, _config), do: error
 
   # Only `ToolCall.run/4` is guarded: invalid `tool_opts:`, a `resolve/4` raise or
   # any other exception escaping it is a broken dispatcher, not a tool result.
@@ -635,6 +700,17 @@ defmodule AgentCall.Dispatch do
     exception -> {:error, tool_error(name, Exception.message(exception))}
   catch
     kind, value -> {:error, tool_error(name, "#{kind} #{inspect(value)}")}
+  end
+
+  # A caller-supplied function is not a broken dispatcher: a raise or throw is
+  # the tool failing, so it becomes an `is_error` result the model can read,
+  # the same shape `tool_call` gives a raising tool function.
+  defp call_runner(run, %LlmCall.ToolCall{name: name, arguments: arguments}, tool_opts) do
+    {:ok, run.(name, arguments, tool_opts)}
+  rescue
+    exception -> {:ok, {:error, {:exception, Exception.message(exception)}}}
+  catch
+    kind, value -> {:ok, {:error, {kind, value}}}
   end
 
   defp with_renderable(%LlmCall.ToolCall{name: name} = call, content, is_error, config) do
@@ -733,6 +809,14 @@ defmodule AgentCall.Dispatch do
     %ToolResult{call_id: call.id, name: call.name, content: content, is_error: is_error}
   end
 
+  defp describe(%RuntimeTool{} = tool) do
+    with {:ok, spec} <- runtime_spec(tool),
+         :ok <- runtime_runner(tool),
+         :ok <- runtime_owner(tool) do
+      {:ok, [{spec.name, %Tool{spec: spec, runner: tool.run, module: tool.module}}]}
+    end
+  end
+
   defp describe(%ToolSpec{name: name} = spec) when is_binary(name) do
     {:ok, [{name, %Tool{spec: spec}}]}
   end
@@ -749,8 +833,37 @@ defmodule AgentCall.Dispatch do
   defp describe(entry) do
     {:error,
      configuration(
-       "a tool entry must be a module, {module, opts} or %LlmCall.ToolSpec{}, " <>
-         "got: #{inspect(entry)}"
+       "a tool entry must be a module, {module, opts}, %LlmCall.ToolSpec{} or " <>
+         "%AgentCall.RuntimeTool{}, got: #{inspect(entry)}"
+     )}
+  end
+
+  defp runtime_spec(%RuntimeTool{spec: %ToolSpec{name: name} = spec}) when is_binary(name),
+    do: {:ok, spec}
+
+  defp runtime_spec(%RuntimeTool{spec: spec}) do
+    {:error,
+     configuration(
+       "a %AgentCall.RuntimeTool{} must carry a named %LlmCall.ToolSpec{}, " <>
+         "got: #{inspect(spec)}"
+     )}
+  end
+
+  defp runtime_runner(%RuntimeTool{run: run}) when is_function(run, 3), do: :ok
+
+  defp runtime_runner(%RuntimeTool{run: run}) do
+    {:error,
+     configuration("a %AgentCall.RuntimeTool{} needs a 3-arity runner, got: #{inspect(run)}")}
+  end
+
+  defp runtime_owner(%RuntimeTool{module: nil}), do: :ok
+  defp runtime_owner(%RuntimeTool{module: module}) when is_atom(module), do: :ok
+
+  defp runtime_owner(%RuntimeTool{module: module}) do
+    {:error,
+     configuration(
+       "a %AgentCall.RuntimeTool{} module must be an atom or nil, " <>
+         "got: #{inspect(module)}"
      )}
   end
 
@@ -833,6 +946,7 @@ defmodule AgentCall.Dispatch do
     end)
   end
 
+  defp declarer(%Tool{runner: runner}) when is_function(runner), do: "a %AgentCall.RuntimeTool{}"
   defp declarer(%Tool{module: nil}), do: "a bare %LlmCall.ToolSpec{}"
   defp declarer(%Tool{module: module}), do: inspect(module)
 
