@@ -1,6 +1,7 @@
 # AgentCall
 
 [![CI](https://github.com/gilbertwong96/agent_call/actions/workflows/ci.yml/badge.svg)](https://github.com/gilbertwong96/agent_call/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/gilbertwong96/agent_call/graph/badge.svg)](https://codecov.io/gh/gilbertwong96/agent_call)
 [![Elixir](https://img.shields.io/badge/elixir-1.18+-purple.svg)](https://elixir-lang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Hex.pm](https://img.shields.io/hexpm/v/agent_call.svg)](https://hex.pm/packages/agent_call)

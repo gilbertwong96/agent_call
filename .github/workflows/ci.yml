@@ -38,7 +38,30 @@ jobs:
         run: mix deps.get
 
       - name: Run the quality gate
+        if: matrix.elixir == '1.20.5'
         run: mix ci
+
+      # The formatter reflows between Elixir releases, so the format check is a
+      # property of the newest toolchain; the older one still compiles, tests and
+      # passes every other gate.
+      - name: Run the quality gate without the format check
+        if: matrix.elixir != '1.20.5'
+        run: mix ci.compat
 
       - name: Build the docs
         run: MIX_ENV=dev mix docs --warnings-as-errors
+
+      # `--export-coverage` writes a `.coverdata` rather than the human report, so
+      # the export is its own run instead of part of `mix ci`.
+      - name: Export coverage as lcov
+        if: matrix.elixir == '1.20.5'
+        run: |
+          mix test --cover --export-coverage default
+          MIX_ENV=test mix run --no-start scripts/cover_to_lcov.exs
+
+      - name: Upload coverage to Codecov
+        if: matrix.elixir == '1.20.5'
+        uses: codecov/codecov-action@v7
+        with:
+          files: cover/lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
