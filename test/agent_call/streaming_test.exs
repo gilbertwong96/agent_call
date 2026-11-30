@@ -309,6 +309,38 @@ defmodule AgentCall.StreamingTest do
              Enum.at(events, 2)
   end
 
+  test "a streamed turn reports the response id and model the provider announced" do
+    TestHTTPServer.put_response(stream(Fixtures.anthropic_text_stream(["done"])))
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               anthropic_request(),
+               codec: :anthropic,
+               stream: true
+             )
+
+    assert result.response.id == "msg_stream"
+    assert result.response.model == "test"
+    # A stream keeps no single provider payload to report as `raw`.
+    assert result.response.raw == nil
+  end
+
+  test "a codec that announced no identity leaves both fields nil" do
+    TestHTTPServer.put_response(stream(Fixtures.anthropic_stream([%{"type" => "message_stop"}])))
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               anthropic_request(),
+               codec: :anthropic,
+               stream: true
+             )
+
+    assert result.response.id == nil
+    assert result.response.model == nil
+  end
+
   test "two streamed thinking blocks around a tool call keep their own signatures" do
     TestHTTPServer.put_responses([
       stream(Fixtures.anthropic_thinking_tool_thinking_stream("echo", %{"text" => "hi"})),

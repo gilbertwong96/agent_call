@@ -16,10 +16,12 @@ defmodule AgentCall.Stream do
   part sits between the two.
 
   Text and thinking are reported as `:text_delta` / `:thinking_delta` events as
-  they arrive; `:step_finished` is the loop's and follows `finish/1`. A
-  response's `id`, `model` and `raw` are not recoverable from a stream and stay
-  `nil`, and `usage` and `stop_reason` come from the stream's own events rather
-  than being synthesized. Text and thinking keep provider order; tool calls are
+  they arrive; `:step_finished` is the loop's and follows `finish/1`. `id` and
+  `model` come from the `%StreamDelta.MessageStart{}` the codec emitted, so they
+  are `nil` for a codec that announced no identity (Bedrock Converse, or OpenAI
+  Chat and Gemini, which emit no `:message_start` at all). `raw` stays `nil`:
+  a stream has no single provider payload to keep. `usage` and `stop_reason`
+  come from the stream's own events rather than being synthesized. Text and thinking keep provider order; tool calls are
   assembled after them in index order, so an interleaved provider turn has a
   different part order from `complete/3`.
 
@@ -84,6 +86,10 @@ defmodule AgentCall.Stream do
       config: config,
       step: step,
       request: request,
+      # What the provider announced before its first delta. A codec that cannot
+      # know it emits the delta with both fields nil, so they stay nil here.
+      id: nil,
+      model: nil,
       halt: nil,
       progress: %{text_bytes: 0, thinking_bytes: 0, tool_calls: 0},
       assembler: StreamAssembler.new(json_decoder: &LlmCall.JSON.decode(client.config.json, &1)),
@@ -114,6 +120,8 @@ defmodule AgentCall.Stream do
     {:ok, _assembler, calls} = StreamAssembler.finish(acc.assembler)
 
     %Response{
+      id: acc.id,
+      model: acc.model,
       content: Enum.reverse(acc.parts) ++ assembled_calls(acc.calls ++ calls),
       stop_reason: acc.stop_reason,
       usage: acc.usage
@@ -126,7 +134,13 @@ defmodule AgentCall.Stream do
   defp assemble_truncated(acc) do
     content = acc.parts |> Enum.reverse() |> Enum.filter(&replayable?/1)
 
-    %Response{content: content, stop_reason: :unknown, usage: acc.usage}
+    %Response{
+      id: acc.id,
+      model: acc.model,
+      content: content,
+      stop_reason: :unknown,
+      usage: acc.usage
+    }
   end
 
   defp replayable?(%Content.Text{text: text}), do: text != ""
@@ -232,6 +246,13 @@ defmodule AgentCall.Stream do
         usage: delta.usage || acc.usage,
         open_thinking: :closed
     }
+  end
+
+  defp apply_event(
+         %StreamEvent{type: :message_start, delta: %StreamDelta.MessageStart{} = delta},
+         acc
+       ) do
+    %{acc | id: delta.id, model: delta.model, open_thinking: :closed}
   end
 
   # Everything else belongs to the assembler: content boundaries, tool-call
