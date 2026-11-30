@@ -385,7 +385,7 @@ tools the model may call are the tools this loop can run. There is no second
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
 | `format_result:` | `&__MODULE__.default_format/2` | `(term() -> String.t())` or `(term(), non_neg_integer() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
-| `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; see §9.7. |
+| `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; may also replace the tool entries for the turn; see §9.7. |
 | `prompt:` | `nil` | `(AgentCall.Input.info() -> :cont \| {:ask, term()})`, caller/policy prompts at the turn or tool boundary; see §22. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
 
@@ -664,7 +664,7 @@ or a job and lets the observer hand events to the UI process.
 | --- | --- | --- |
 | `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, max_concurrency: pos_integer, tools: [String.t()], context?: boolean, prompt?: boolean, cancel?: boolean, input_tools: [String.t()]}` |
 | `:context_updated` | when the policy returns a different message list | `%{before: non_neg_integer, after: non_neg_integer}` |
-| `:step_started` | before each model request | `%{}`; the step is on the event |
+| `:step_started` | before each model request | `%{tools: [String.t()]}`, the sorted names this turn offers; the step is on the event |
 | `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
 | `:thinking_delta` | as thinking text arrives, only with `stream: true` | `%{text: String.t()}` |
 | `:tool_call_started` | before a call is dispatched | `%{call: LlmCall.ToolCall.t(), module: module() \| nil}` |
@@ -751,6 +751,7 @@ defaulting to `1`.
 
 @type decision ::
         {:cont, [LlmCall.Message.t()]}
+        | {:cont, [LlmCall.Message.t()], [LlmCall.Request.tool_entry()] | nil}
         | {:stop, term()}
 ```
 
@@ -766,6 +767,12 @@ argument. It decides:
   the no-op policy; returning a shorter list with old turns dropped, or a
   summarized one, is compaction. The returned list becomes the loop's messages
   and therefore the transcript.
+- `{:cont, messages, tools}` — additionally replace the tool entries for this
+  turn and every later one, until the policy returns a different list. The
+  entries take the same shape as `LlmCall.Request.tools`; an empty list is
+  legal and means the model is offered no tools; `nil` leaves the current set
+  alone, so `{:cont, messages, nil}` equals `{:cont, messages}`. A malformed
+  entry is a `:configuration` error before the request.
 - `{:stop, reason}` — stop before the request. The run returns
   `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no model call is
   made. If the policy stops before the first turn, `response` and `stop_reason`
@@ -776,6 +783,15 @@ window, what to keep, whether to summarize, and whether to stop. The library
 does none of it. `info.usage` is the provider's own count for the last request,
 which a policy can use instead of tokenizing everything; the current tool
 results are not in it yet.
+
+A narrowed set is the set the model is offered **and** the set the loop
+dispatches: a name absent from it is answered with the same `"no tool named
+..."` result as a hallucinated one, never by running the tool. The entries are
+written into the request the run carries, so `Pending` and `Checkpoint` persist
+the narrowed set — a resume after a narrowed turn dispatches under it, not under
+the run's original set. A policy may introduce an entry the original request did
+not declare. `:step_started` reports each turn's set as
+`data: %{tools: [String.t()]}`, which is how a gradual grant is audited.
 
 The returned list must be a non-empty list of `%LlmCall.Message{}`. Tool-call and
 tool-result pairing is the policy's responsibility: `llm_call` validates the

@@ -133,6 +133,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `AgentCall.Checkpoint`, `AgentCall.Error`, `AgentCall.Event`,
   `AgentCall.Context`, `AgentCall.Cancel`, `AgentCall.Input`,
   `AgentCall.AgentTool` and `AgentCall.Thread`.
+- `context:` may return `{:cont, messages, tools}` to replace the tool set for
+  that turn and every later one, so a single run can grant tools progressively.
+  The narrowed set is both what the model is offered and what the loop
+  dispatches, and it travels on `Pending` and `Checkpoint` so a resume keeps it.
+  `:step_started` reports each turn's set.
 - `test/agent_call/dispatch_map_property_test.exs`: what `Dispatch.map/1` must
   do with any tool list, as properties — no raise, no dropped or invented tool,
   and agreement with `input_tools/1` and `module/2`.

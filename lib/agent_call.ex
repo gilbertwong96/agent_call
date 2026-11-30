@@ -53,6 +53,10 @@ defmodule AgentCall do
   are the tools this loop can run. Options are those of design §9.1, §23.1 and
   §23.2.
 
+  `context:` may also return `{:cont, messages, tools}` to replace the tool
+  entries for that turn and later ones, which is how a run grants tools
+  progressively; `Pending` and `Checkpoint` carry the narrowed set.
+
   `cancel_when:` is checked at the two safe boundaries. `max_concurrency:` runs
   a turn's calls in ordered waves of at most that many (default `1`); a later
   wave waits for the previous one, and a pause stops later waves. With a value

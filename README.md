@@ -301,6 +301,28 @@ A stop returns `{:exhausted, result}` with `halt_reason: {:context, reason}` and
 makes no request. `Result.transcript` is the context the model actually saw; the
 event stream is the full history.
 
+A third element replaces the tool set for this turn and every later one — the
+way to grant tools progressively inside one run:
+
+```elixir
+AgentCall.run(client, request,
+  context: fn messages, %{step: step} ->
+    tools =
+      if step < 3,
+        do: [MyApp.Tools.Search],
+        else: [MyApp.Tools.Search, MyApp.Tools.Deploy]
+
+    {:cont, messages, tools}
+  end
+)
+```
+
+The narrowed set is both what the model is offered and what the loop dispatches:
+a removed name is answered with `"no tool named ..."`, never run. It travels on
+`Pending` and `Checkpoint`, so a resume keeps it instead of restoring the run's
+original set. An empty list is legal, `nil` leaves the set alone, and
+`:step_started` reports each turn's set as `data: %{tools: [...]}`.
+
 ### Runtime controls
 
 Three options extend the same loop without a new outcome:
