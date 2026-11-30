@@ -312,14 +312,16 @@ defmodule AgentCall.DispatchTest do
         arguments: %{"question" => "which?", "options" => ["a", "b"]}
       }
 
-      assert {:pending,
-              %Input{
-                source: :model,
-                target: {:tool, ^call},
-                call: ^call,
-                spec: %ToolSpec{name: "ask"}
-              }, [nil], [^call]} =
+      assert {:pending, %Input{} = input, [nil], [^call]} =
                Dispatch.run_calls([call], tool_map([TestTools.Ask]), options([]), 1)
+
+      # The fields are asserted apart from the match: a `%Input{}` written out
+      # inside the pattern makes the Elixir 1.18 and 1.20 formatters disagree on
+      # where the tuple breaks, and neither layout satisfies both.
+      assert input.source == :model
+      assert input.target == {:tool, call}
+      assert input.call == call
+      assert %ToolSpec{name: "ask"} = input.spec
 
       assert TestTools.Counter.calls() == 0
     end
