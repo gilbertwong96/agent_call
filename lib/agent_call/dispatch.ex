@@ -42,11 +42,13 @@ defmodule AgentCall.Dispatch do
     the function that runs a runtime tool, and whether the module is a marked
     `AgentCall.Input` module.
 
-    `module` is `nil` for a bare `%LlmCall.ToolSpec{}`, which declares a tool
-    with no runner, and for a `%AgentCall.RuntimeTool{}`, whose `runner` is the
-    3-arity function instead. Exactly one of the two can be set; `marked?` is
-    true only for a module that exports `__agent_call_input__/0`, so a runtime
-    tool is never an input tool.
+    A tool runs through `module` or through `runner`, never both: `module` is
+    the `ToolCall` module, and `runner` is the 3-arity function a
+    `%AgentCall.RuntimeTool{}` carries. A bare `%LlmCall.ToolSpec{}` has
+    neither, which is why calling it answers a missing-runner result. A runtime
+    tool's `module` is its owner identifier, not a dispatcher. `marked?` is true
+    only for a module that exports `__agent_call_input__/0`, so a runtime tool is
+    never an input tool.
     """
 
     defstruct [:module, :spec, :runner, marked?: false]
@@ -221,9 +223,11 @@ defmodule AgentCall.Dispatch do
   @doc """
   Returns the runner module declared for `name`, or `nil`.
 
-  A name no declaration provides, a bare `%LlmCall.ToolSpec{}` and a
-  `%AgentCall.RuntimeTool{}` all answer `nil`: a runtime tool has an owner
-  identifier, not a module, and the library never dispatches on it.
+  A name no declaration provides and a bare `%LlmCall.ToolSpec{}` answer `nil`.
+  A `%AgentCall.RuntimeTool{}` answers the owner identifier it was built with,
+  which is what `:tool_call_started` and the `[:agent_call, :tool]` telemetry
+  metadata report; the library never dispatches on it, and a runtime tool with
+  no owner answers `nil` like a bare spec.
   """
   @spec module(tools(), String.t()) :: module() | nil
   def module(tools, name) when is_map(tools) do
@@ -705,12 +709,29 @@ defmodule AgentCall.Dispatch do
   # A caller-supplied function is not a broken dispatcher: a raise or throw is
   # the tool failing, so it becomes an `is_error` result the model can read,
   # the same shape `tool_call` gives a raising tool function.
+  #
+  # A pause is the exception. Only an `%ToolCall.Approval.Request{}` describes a
+  # pause this library can persist and resume; anything else is a broken
+  # dispatcher, and passing it on would raise inside the loop.
   defp call_runner(run, %LlmCall.ToolCall{name: name, arguments: arguments}, tool_opts) do
-    {:ok, run.(name, arguments, tool_opts)}
+    case run.(name, arguments, tool_opts) do
+      {:pending, %ToolCall.Approval.Request{}} = pending -> {:ok, pending}
+      {:pending, other} -> {:error, malformed_pause(name, other)}
+      outcome -> {:ok, outcome}
+    end
   rescue
     exception -> {:ok, {:error, {:exception, Exception.message(exception)}}}
   catch
     kind, value -> {:ok, {:error, {kind, value}}}
+  end
+
+  defp malformed_pause(name, value) do
+    %Error{
+      kind: :tool,
+      message:
+        "the runtime tool declared for #{inspect(name)} answered " <>
+          "{:pending, #{inspect(value)}}; a pause must be a %ToolCall.Approval.Request{}"
+    }
   end
 
   defp with_renderable(%LlmCall.ToolCall{name: name} = call, content, is_error, config) do

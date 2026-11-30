@@ -74,6 +74,30 @@ defmodule AgentCall.StreamCancelTest do
     assert partial.content == []
   end
 
+  test "a cancel whose reason is nil still stops the read" do
+    TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
+
+    # `nil` is a legal reason (`{:cancel, term()}`), so the halt cannot be judged
+    # by whether the payload is nil.
+    nil_reason = fn
+      %{phase: :stream, stream: %{text_bytes: bytes}} when bytes > 0 -> {:cancel, nil}
+      _info -> :cont
+    end
+
+    assert {:cancel, partial, nil} = read(request(), nil_reason)
+    assert Response.text(partial) == "Hel"
+  end
+
+  test "a cancel whose reason is an AgentCall.Error is still a cancel" do
+    TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
+
+    reason = %AgentCall.Error{kind: :configuration, message: "stop"}
+    error_reason = fn _info -> {:cancel, reason} end
+
+    assert {:cancel, partial, %AgentCall.Error{message: "stop"}} = read(request(), error_reason)
+    assert Response.text(partial) == "Hel"
+  end
+
   test "a policy sees the delta that stopped it and the counters that include it" do
     TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
 

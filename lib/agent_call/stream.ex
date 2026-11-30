@@ -112,9 +112,12 @@ defmodule AgentCall.Stream do
     |> close()
   end
 
+  # `halt` is tagged, not the bare payload: a policy may cancel with `nil` (or
+  # with anything else) as its reason, so an untagged field cannot tell "no stop"
+  # from "stopped for nil" or a cancel from the policy's own error.
   defp close(%{halt: nil} = acc), do: {:ok, assemble(acc)}
-  defp close(%{halt: %Error{} = error}), do: {:error, error}
-  defp close(%{halt: reason} = acc), do: {:cancel, assemble_truncated(acc), reason}
+  defp close(%{halt: {:error, error}}), do: {:error, error}
+  defp close(%{halt: {:cancel, reason}} = acc), do: {:cancel, assemble_truncated(acc), reason}
 
   defp assemble(acc) do
     {:ok, _assembler, calls} = StreamAssembler.finish(acc.assembler)
@@ -159,8 +162,8 @@ defmodule AgentCall.Stream do
   defp cancel(acc, %StreamEvent{type: type} = event) when type in @cancel_events do
     case Cancel.decide(acc.config.cancel_when, stream_info(acc, event)) do
       :cont -> {:cont, acc}
-      {:cancel, reason} -> {:halt, %{acc | halt: reason}}
-      {:error, %Error{} = error} -> {:halt, %{acc | halt: error}}
+      {:cancel, reason} -> {:halt, %{acc | halt: {:cancel, reason}}}
+      {:error, %Error{} = error} -> {:halt, %{acc | halt: {:error, error}}}
     end
   end
 

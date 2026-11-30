@@ -110,6 +110,74 @@ defmodule AgentCall.RuntimeToolTest do
     assert [%ToolResult{is_error: false}] = tool_results(result.transcript)
   end
 
+  test "a runner that answers a malformed pause is a broken dispatcher, not a crash" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"}))
+    ])
+
+    tool = weather(fn _, _, _ -> {:pending, :not_a_request} end)
+
+    assert {:error, %Error{kind: :tool, message: message}} =
+             AgentCall.run(TestProvider.for_test(), request([tool]), [])
+
+    assert message =~ "weather"
+    assert message =~ "ToolCall.Approval.Request"
+  end
+
+  test "a policy may narrow to the runtime entry itself and the request still holds a spec" do
+    TestHTTPServer.put_response(response(Fixtures.openai_chat_text("done")))
+
+    tool = weather(fn _, _, _ -> {:ok, "sunny"} end)
+    context = fn messages, _info -> {:cont, messages, [tool]} end
+    prompt = fn %{phase: :turn} -> {:ask, :who_goes_there} end
+
+    assert {:pending, pending} =
+             AgentCall.run(TestProvider.for_test(), request([]),
+               context: context,
+               prompt: prompt,
+               on_event: &send(self(), {:event, &1})
+             )
+
+    # What the policy handed back is a struct with a closure: the request must
+    # carry its lowered spec, or the pause cannot be stored at all.
+    assert [%ToolSpec{name: "weather"}] = pending.request.tools
+    assert is_binary(AgentCall.Checkpoint.dump(pending))
+  end
+
+  test "a runtime tool narrowed away and granted again still runs" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("echo", %{"text" => "hi"})),
+      response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      response(Fixtures.openai_chat_text("21.5"))
+    ])
+
+    tool = weather(fn _, _, _ -> {:ok, "sunny"} end)
+
+    # Turn 1 offers the module tool alone, so the runtime tool leaves the set;
+    # turn 2 grants it back. Its runner has to survive the turn it was absent.
+    context = fn messages, %{step: step} ->
+      entries =
+        case step do
+          1 -> [AgentCall.TestTools.Echo]
+          _granted -> [AgentCall.TestTools.Echo, spec()]
+        end
+
+      {:cont, messages, entries}
+    end
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request([AgentCall.TestTools.Echo, tool]),
+               context: context
+             )
+
+    assert result.tool_calls == 2
+
+    assert [%ToolResult{is_error: false}, %ToolResult{is_error: false, content: content}] =
+             tool_results(result.transcript)
+
+    assert content =~ "sunny"
+  end
+
   test "a checkpoint from a runtime-tool run stores specs only and reloads" do
     TestHTTPServer.put_responses([
       response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),

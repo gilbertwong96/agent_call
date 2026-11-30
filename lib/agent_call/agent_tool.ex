@@ -25,9 +25,14 @@ defmodule AgentCall.AgentTool do
   observes an inner terminal `%AgentCall.Result{}`; a failure in that observer
   is ignored. `on_event:` is forwarded to every inner run and resume, and the
   inner `run_id:` is supplied only to the first run.
+
+  An inner request may declare `%AgentCall.RuntimeTool{}` entries. The helper
+  re-supplies them on every inner resume, because a stored inner request carries
+  their specs only; without that, an inner runtime tool would run before a pause
+  and answer a missing-runner result after one.
   """
 
-  alias AgentCall.{Error, Pending, Result}
+  alias AgentCall.{Error, Pending, Result, RuntimeTool}
   alias LlmCall.{Content, Message}
 
   @helper_options [:on_pending, :on_result]
@@ -77,11 +82,22 @@ defmodule AgentCall.AgentTool do
          {:ok, request} <- append_input(request, messages) do
       on_pending = Keyword.get(helper_opts, :on_pending)
       on_result = Keyword.get(helper_opts, :on_result)
-      resume_opts = Keyword.delete(inner_opts, :run_id)
+      resume_opts = inner_opts |> Keyword.delete(:run_id) |> runtime_tools(request.tools)
 
       client
       |> AgentCall.run(request, inner_opts)
       |> handle_outcome(client, resume_opts, on_pending, on_result)
+    end
+  end
+
+  # `run/3` reads the tools from the request, so only `resume/3` needs them
+  # handed back. The whole list goes, not just the runtime entries: `resume/3`
+  # lowers it the same way `run/3` did, so the non-runtime entries are inert.
+  defp runtime_tools(opts, tools) do
+    if Enum.any?(tools, &is_struct(&1, RuntimeTool)) do
+      Keyword.put(opts, :tools, tools)
+    else
+      opts
     end
   end
 

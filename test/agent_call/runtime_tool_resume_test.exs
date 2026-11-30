@@ -126,6 +126,25 @@ defmodule AgentCall.RuntimeToolResumeTest do
     assert [_, %ToolResult{is_error: false}] = tool_results(result.transcript)
   end
 
+  test "an inner agent's runtime tool still runs after an inner pause", %{counter: counter} do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      response(Fixtures.openai_chat_text("21.5"))
+    ])
+
+    assert {:ok, "21.5"} =
+             AgentCall.AgentTool.run(
+               TestProvider.for_test(),
+               request([approvable(counter)]),
+               "go",
+               on_pending: fn %Pending{kind: :approval} -> {:approval, :granted} end
+             )
+
+    # The helper re-supplies the inner runtime tools on the inner resume; without
+    # that the approved call would answer the missing-runner result instead.
+    assert Agent.get(counter, & &1) == 1
+  end
+
   test "tools: is refused on run/3, where request.tools already carries them" do
     assert {:error, %Error{kind: :configuration, message: message}} =
              AgentCall.run(TestProvider.for_test(), request([]), tools: [])

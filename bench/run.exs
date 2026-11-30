@@ -136,7 +136,7 @@ defmodule Bench.Data do
   end
 
   def tools(entries) do
-    {:ok, tools} = AgentCall.Dispatch.map(entries)
+    {:ok, tools, _entries} = AgentCall.Dispatch.map(entries)
     tools
   end
 

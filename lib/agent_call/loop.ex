@@ -59,6 +59,10 @@ defmodule AgentCall.Loop do
       request: request,
       config: config,
       tools: tools,
+      # What the caller declared, which `context:` narrowing may offer less of
+      # but never adds to. Runners are carried from here, so a tool a policy
+      # drops and later re-grants still runs (§11.1).
+      declared: tools,
       messages: request.messages,
       step: 1,
       steps: 0,
@@ -94,6 +98,7 @@ defmodule AgentCall.Loop do
       request: pending.request,
       config: config,
       tools: tools,
+      declared: tools,
       messages: pending.transcript,
       step: pending.steps,
       steps: pending.steps,
@@ -129,6 +134,7 @@ defmodule AgentCall.Loop do
       request: checkpoint.request,
       config: config,
       tools: tools,
+      declared: tools,
       messages: checkpoint.transcript,
       step: checkpoint.steps + 1,
       steps: checkpoint.steps,
@@ -234,17 +240,25 @@ defmodule AgentCall.Loop do
     #
     # `messages: []` keeps it to the tools: the transcript was validated when
     # the state was built and is not what changed.
-    probe = %{state.request | tools: entries, messages: []}
-
-    with :ok <- Checkpoint.validate_live(probe) |> validation_error(),
-         {:ok, narrowed, _entries} <- Dispatch.map(entries) do
+    #
+    # The lowered entries are what the request must carry: a policy may hand back
+    # a `%AgentCall.RuntimeTool{}`, which `llm_call` cannot encode and a
+    # `Pending` cannot store.
+    with {:ok, narrowed, lowered} <- Dispatch.map(entries),
+         :ok <- validate_narrowed(state.request, lowered) do
       state
       |> apply_context(messages)
-      |> apply_tool_set(entries, Dispatch.rebind(narrowed, state.tools))
+      |> apply_tool_set(lowered, Dispatch.rebind(narrowed, state.declared))
       |> cancel_or_prompt()
     else
       {:error, %Error{}} = error -> finish(state, error)
     end
+  end
+
+  defp validate_narrowed(request, lowered) do
+    %{request | tools: lowered, messages: []}
+    |> Checkpoint.validate_live()
+    |> validation_error()
   end
 
   defp validation_error(:ok), do: :ok
