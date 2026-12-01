@@ -12,6 +12,7 @@ defmodule AgentCall.InputIntegrationTest do
   use ExUnit.Case, async: false
 
   alias AgentCall.{
+    Error,
     Event,
     Fixtures,
     Input,
@@ -47,6 +48,33 @@ defmodule AgentCall.InputIntegrationTest do
     server = TestHTTPServer.start()
     on_exit(fn -> TestHTTPServer.stop(server) end)
     :ok
+  end
+
+  test "an answer whose renderer fails is a :tool error and runs none of the rest" do
+    TestHTTPServer.put_responses([
+      tool_calls([{"ask", ask_args(), "call_1"}, {"count", %{"text" => "two"}, "call_2"}]),
+      text("done")
+    ])
+
+    assert {:pending, %Pending{kind: :input} = pending} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               request([TestTools.Ask, TestTools.Counting]),
+               []
+             )
+
+    # A renderer that returns a non-binary is a broken dispatcher: the answer
+    # cannot become text, so the resumed turn stops rather than sending half of
+    # it. `Input`'s own docs say the answer is rendered like a tool result.
+    assert {:error, %Error{kind: :tool, message: message}} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               input: {:answer, "staging"},
+               format_result: fn _value -> :not_a_binary end
+             )
+
+    assert message =~ "must return a binary"
+    assert TestTools.Counter.calls() == 0
+    assert [_one_request] = TestHTTPServer.requests()
   end
 
   test "a three-call turn answers the marked call and finishes one user turn in call order" do

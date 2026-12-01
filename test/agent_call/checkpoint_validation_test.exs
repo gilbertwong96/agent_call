@@ -57,11 +57,200 @@ defmodule AgentCall.CheckpointValidationTest do
     )
   end
 
+  test "a record whose request carries one malformed field is refused" do
+    # One mutation per shape the request validators name, so a clause that is
+    # added or dropped shows up here rather than in a corrupted record that
+    # decodes and then reaches a codec. The `make_ref/0` mutations reach the
+    # branches that fire when a field's own shape walk fails, which a value of
+    # the wrong type would not: that is the next clause along.
+    mutations = [
+      {"output", &put_in(&1.request.output, :nope)},
+      {"a system of the wrong type", &put_in(&1.request.system, 42)},
+      {"a system list holding something that is not a struct",
+       &put_in(&1.request.system, [%{__struct__: Nope}])},
+      {"tool_choice", &put_in(&1.request.tool_choice, :nope)},
+      {"an allowed list holding something that is not a struct",
+       &put_in(&1.request.tool_choice, {:allowed, [%{__struct__: Nope}]})},
+      {"modalities", &put_in(&1.request.modalities, :nope)},
+      {"a modalities list holding something that is not a struct",
+       &put_in(&1.request.modalities, [%{__struct__: Nope}])},
+      {"reasoning", &put_in(&1.request.reasoning, :nope)},
+      {"params", &put_in(&1.request.params, :nope)},
+      {"a param value that is not wire-shaped", &put_in(&1.request.params, %{"a" => :atom})},
+      {"a param list holding something that is not a struct",
+       &put_in(&1.request.params, %{"a" => [%{__struct__: Nope}]})},
+      {"a message part that is not a content part",
+       &put_in(&1.transcript, [%Message{role: :user, content: [%{}]}])},
+      {"a result whose content is an improper list",
+       fn record ->
+         part = %LlmCall.ToolResult{
+           call_id: "c",
+           name: "n",
+           content: [%Content.Text{text: "t"} | :tail]
+         }
+
+         %{record | results: [part], remaining: []}
+       end},
+      {"a result whose content carries a non-text part",
+       fn record ->
+         part = %LlmCall.ToolResult{
+           call_id: "c",
+           name: "n",
+           content: [%Content.Thinking{text: "t"}]
+         }
+
+         %{record | results: [part], remaining: []}
+       end}
+    ]
+
+    for {label, mutate} <- mutations do
+      assert {:error, _reason} = Checkpoint.validate(mutate.(pending([]))),
+             "accepted a record whose #{label} is malformed"
+    end
+
+    assert {:error, :not_a_record} = Checkpoint.validate(:not_a_record)
+    assert Checkpoint.validate_term(%{}) == :ok
+  end
+
+  test "the wire shapes a request may legitimately carry are accepted" do
+    # The other side of the same validators: every shape here returns true and
+    # used to be reachable only from a run, never from a stored record.
+    head = fn arguments_error ->
+      %LlmCall.ToolCall{id: "c", name: "count", arguments: %{}, arguments_error: arguments_error}
+    end
+
+    for arguments_error <- [
+          {:invalid_json, "unexpected byte"},
+          {:too_large, 4_096},
+          :no_json_decoder
+        ] do
+      record = pending(results: [nil], remaining: [head.(arguments_error)])
+      assert Checkpoint.validate(record) == :ok, "refused #{inspect(arguments_error)}"
+    end
+
+    nil_param = %{pending([]) | request: %{request() | params: %{"a" => nil}}}
+    assert Checkpoint.validate(nil_param) == :ok
+
+    for part <- [
+          %Content.Image{source: {:file_id, "file_1"}},
+          %Content.File{source: {:url, "https://example.test/a.pdf"}},
+          %Content.Video{source: {:base64, "AAAA"}}
+        ] do
+      record = %{pending([]) | transcript: [%Message{role: :user, content: [part]}]}
+
+      assert Checkpoint.validate(record) == :ok, "refused #{inspect(part)}"
+    end
+  end
+
+  test "dump and load round-trip the compression settings a caller may choose" do
+    record = pending([])
+
+    for opts <- [[compress: true], [compress: false], [compress: 9], [compress: :auto]] do
+      assert {:ok, loaded} = record |> Checkpoint.dump(opts) |> Checkpoint.load()
+      assert loaded == record
+    end
+
+    # A payload holding a media source is written uncompressed under `:auto`,
+    # because deflating already-compressed bytes costs more than it saves.
+    for part <- [
+          %Content.File{source: {:url, "https://example.test/a.pdf"}},
+          %Content.Video{source: {:base64, "AAAA"}}
+        ] do
+      media = %{pending([]) | transcript: [%Message{role: :user, content: [part]}]}
+      assert {:ok, loaded} = media |> Checkpoint.dump() |> Checkpoint.load()
+      assert loaded == media
+    end
+  end
+
+  test "a pending whose transcript is not a proper list is refused by name" do
+    # `is_list/1` accepts an improper list, so the proper-list check is what
+    # stands between a decoded record and `Enum.split_with/2` raising.
+    pending = pending(transcript: [message("hi") | :tail])
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: message}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+
+    assert message =~ "not a proper list"
+  end
+
+  test "a result slot with no call id and no name matches nothing" do
+    assistant = %Message{role: :assistant, content: [head()]}
+    slot = %LlmCall.ToolResult{call_id: nil, name: nil, content: "x"}
+
+    pending =
+      pending(
+        transcript: [message("hi"), assistant],
+        results: [slot],
+        remaining: [head()]
+      )
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: message}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+
+    # A slot with neither identifier cannot be paired with the call it answers,
+    # and guessing by position would attach a result to the wrong call.
+    assert message =~ "does not match the assistant call"
+  end
+
   test "resume rejects a fake head without crashing" do
     pending = pending(remaining: [%{__struct__: LlmCall.ToolCall}])
 
     assert {:error, %AgentCall.Error{kind: :configuration}} =
              AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+  end
+
+  test "a caller argument that is not the documented shape is a configuration error" do
+    client = %LlmCall.Client{}
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: message}} =
+             AgentCall.resume(client, :not_a_pending, [])
+
+    assert message =~ "resume/3 expects"
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: checkpoint_message}} =
+             AgentCall.resume_checkpoint(client, :not_a_checkpoint, [])
+
+    assert checkpoint_message =~ "resume_checkpoint/3 expects"
+  end
+
+  test "a hand-built pending whose scalars or pause payload disagree with its kind is refused" do
+    client = %LlmCall.Client{}
+
+    # Negative counters, an input pause carrying an approval, and an approval
+    # pause with no call left to dispatch are all shapes only a hand-built
+    # record can have; each names the field rather than crashing.
+    for {label, record, opts} <- [
+          {"negative steps", pending(steps: -1), [approval: :granted]},
+          {"an input pause with an approval",
+           pending(kind: :input, input: nil, results: [], remaining: []),
+           [input: {:answer, "a"}]},
+          {"an approval pause with no remaining call", pending(remaining: []),
+           [approval: :granted]}
+        ] do
+      assert {:error, %AgentCall.Error{kind: :configuration}} =
+               AgentCall.resume(client, record, opts),
+             "accepted a pending with #{label}"
+    end
+  end
+
+  test "a call with neither identifier cannot be paired with its result" do
+    # The mirror of the slot case: here the *call* has no id and no name, so
+    # position is the only thing left and position is what these checks refuse to
+    # guess from.
+    call = %LlmCall.ToolCall{id: nil, name: nil, arguments: %{}}
+    slot = %LlmCall.ToolResult{call_id: "call_1", name: "count", content: "x"}
+
+    pending =
+      pending(
+        transcript: [message("hi"), %Message{role: :assistant, content: [call]}],
+        results: [slot],
+        remaining: [call]
+      )
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: message}} =
+             AgentCall.resume(%LlmCall.Client{}, pending, approval: :granted)
+
+    assert message =~ "does not match the assistant call"
   end
 
   test "resume rejects a fake usage without crashing" do

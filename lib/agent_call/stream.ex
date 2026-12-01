@@ -278,20 +278,23 @@ defmodule AgentCall.Stream do
   # is dropped rather than attached to an earlier block: an empty thinking part
   # would report a block the provider never sent, and a signature attached to
   # the wrong block makes the transcript unreplayable.
-  defp append_thinking(parts, {:open, index}, index, %StreamDelta.Thinking{} = delta) do
-    case parts do
-      [%Content.Thinking{} = block | rest] ->
-        block = %{
-          block
-          | text: block.text <> delta.text,
-            signature: delta.signature || block.signature
-        }
+  # The block a delta extends is in the clause head because `{:open, index}` and a
+  # `Content.Thinking` head always travel together: every other event closes the
+  # block, so a delta that finds `{:open, index}` with another part in front is
+  # not a state the fold can reach.
+  defp append_thinking(
+         [%Content.Thinking{} = block | rest],
+         {:open, index},
+         index,
+         %StreamDelta.Thinking{} = delta
+       ) do
+    block = %{
+      block
+      | text: block.text <> delta.text,
+        signature: delta.signature || block.signature
+    }
 
-        {[block | rest], {:open, index}}
-
-      _parts ->
-        append_thinking(parts, :closed, index, delta)
-    end
+    {[block | rest], {:open, index}}
   end
 
   defp append_thinking(parts, _open_thinking, _index, %StreamDelta.Thinking{text: ""}),

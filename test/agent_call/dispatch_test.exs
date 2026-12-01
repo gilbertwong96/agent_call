@@ -305,6 +305,31 @@ defmodule AgentCall.DispatchTest do
       assert remaining == [gated, last]
     end
 
+    test "run_calls/5 spends head_approval on the first call only" do
+      head = %LlmCall.ToolCall{id: "call_1", name: "gated", arguments: %{"text" => "one"}}
+      rest = %LlmCall.ToolCall{id: "call_2", name: "gated", arguments: %{"text" => "two"}}
+      tools = tool_map([TestTools.Gated])
+
+      # The decision the caller took on the pause belongs to the call that
+      # paused, so the second call of the same turn must ask again rather than
+      # inherit it.
+      assert {:pending, %ToolCall.Approval.Request{tool: "gated"}, [result, nil], [^rest]} =
+               Dispatch.run_calls([head, rest], tools, options([]), 1, :granted)
+
+      assert %ToolResult{call_id: "call_1", content: "one", is_error: false} = result
+    end
+
+    test "run_calls/5 keeps tool_opts and consults no prompt policy" do
+      head = %LlmCall.ToolCall{id: "call_1", name: "gated", arguments: %{"text" => "one"}}
+
+      # Denying the head is the other half of the same override: it must reach
+      # `ToolCall.run/4` as a decision, not as an approval request.
+      assert {:ok, [%ToolResult{is_error: true, content: content}]} =
+               Dispatch.run_calls([head], tool_map([TestTools.Gated]), options([]), 1, :denied)
+
+      assert content =~ "approval_denied"
+    end
+
     test "a marked input call pauses with the call and its spec instead of running" do
       call = %LlmCall.ToolCall{
         id: "call_1",

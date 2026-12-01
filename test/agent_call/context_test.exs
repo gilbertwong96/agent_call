@@ -286,6 +286,10 @@ defmodule AgentCall.ContextTest do
       {:cont, :bad},
       {:cont, []},
       {:cont, [:not_a_message]},
+      # The three-element form checks its entries and its messages: a bad
+      # message must not slip through on an otherwise valid tool set.
+      {:cont, [], [TestTools.Echo]},
+      {:cont, [:not_a_message], [TestTools.Echo]},
       {:stop},
       :bad
     ]

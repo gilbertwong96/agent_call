@@ -85,7 +85,7 @@ defmodule AgentCall.RuntimeToolResumeTest do
     # stored request decides what may be called.
     assert {:ok, result} =
              AgentCall.resume(TestProvider.for_test(), pending,
-               tools: [tool, stranger],
+               tools: [tool, stranger, AgentCall.TestTools.Echo],
                approval: :granted
              )
 

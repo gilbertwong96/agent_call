@@ -368,9 +368,6 @@ defmodule AgentCall.Dispatch do
       {:ok, content} ->
         with_renderable(call, content, false, config)
 
-      {:invalid_utf8} ->
-        {:error, invalid_utf8_error(inspect(call.name))}
-
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
     end
@@ -397,9 +394,6 @@ defmodule AgentCall.Dispatch do
           :invalid_utf8 -> {:error, invalid_utf8_error("the input answer")}
           content -> {:ok, content}
         end
-
-      {:invalid_utf8} ->
-        {:error, invalid_utf8_error("the input answer")}
 
       {:error, message} ->
         {:error, %Error{kind: :tool, message: message}}
@@ -432,20 +426,13 @@ defmodule AgentCall.Dispatch do
 
     result = call_format(format_result, value, max_result_bytes + 1)
 
-    # Only the library's own bounded renderer may signal invalid text. A
-    # caller's renderer returning the same atom is returning a non-binary, which
-    # is a different bug with a different fix, so the two are told apart by who
-    # the renderer is rather than by the value alone.
+    # A renderer answers with text or with something else. `:invalid_utf8` is a
+    # sentinel `renderable/2` raises *after* truncation, never a value a renderer
+    # hands back, so a caller returning it is returning a non-binary like any
+    # other and gets the same message.
     case result do
       content when is_binary(content) ->
         {:ok, content}
-
-      :invalid_utf8 ->
-        if library_renderer?(format_result) do
-          {:invalid_utf8}
-        else
-          {:error, "#{name} must return a binary for #{subject}, got: :invalid_utf8"}
-        end
 
       other ->
         {:error, "#{name} must return a binary for #{subject}, got: #{inspect(other)}"}
@@ -463,8 +450,6 @@ defmodule AgentCall.Dispatch do
 
   # A capture compares by identity, so this recognises the function this library
   # installed rather than any renderer that happens to behave the same.
-  defp library_renderer?(renderer), do: renderer == (&AgentCall.default_format/2)
-
   defp format_arity(format_result) when is_function(format_result, 2), do: 2
   defp format_arity(_format_result), do: 1
 
@@ -769,9 +754,9 @@ defmodule AgentCall.Dispatch do
     end
   end
 
-  # A bounded formatter that cannot produce valid text from the bytes it was
-  # given says so with `:invalid_utf8`, the same sentinel the post-truncation
-  # check uses.
+  # The post-truncation check is where invalid bytes are caught: a formatter's
+  # own return is either text or a non-binary, so `format/4` never has to judge
+  # the bytes.
 
   # Everything a caller's renderer returned reaches the model as text, so the
   # text that is actually sent has to be valid UTF-8: every codec's JSON encoder

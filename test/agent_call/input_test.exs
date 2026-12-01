@@ -63,6 +63,13 @@ defmodule AgentCall.InputTest do
     assert duplicate_input =~ "duplicate option: :input"
   end
 
+  test "decide/2 names a prompt that is not a function instead of crashing" do
+    assert {:error, %Error{kind: :configuration, message: message}} =
+             AgentCall.Input.decide(:nope, %{})
+
+    assert message =~ "1-arity function"
+  end
+
   test "prompt is a 1-arity function or nil" do
     assert {:ok, %Options{prompt: nil}} = Options.run([])
 

@@ -281,6 +281,17 @@ defmodule AgentCall.CancelTest do
     assert TestHTTPServer.requests() == []
   end
 
+  test "decide/2 names a policy that is not a function instead of crashing" do
+    # `Options` refuses such a policy, so this is the second layer: a caller
+    # reaching `Cancel.decide/2` directly still gets a tagged error.
+    for policy <- [:nope, {fn _ -> :cont end, 1}] do
+      assert {:error, %Error{kind: :configuration, message: message}} =
+               AgentCall.Cancel.decide(policy, %{})
+
+      assert message =~ "1-arity function"
+    end
+  end
+
   test "a :tools policy error is a configuration error after the response and runs no tool" do
     TestHTTPServer.put_response(
       response(Fixtures.openai_chat_tool_call("count", %{"text" => "one"}))

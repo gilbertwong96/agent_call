@@ -309,6 +309,65 @@ defmodule AgentCall.StreamingTest do
              Enum.at(events, 2)
   end
 
+  test "a signature with no block to sign is dropped, not attached to an earlier one" do
+    TestHTTPServer.put_response(
+      stream(
+        Fixtures.anthropic_stream([
+          %{
+            "type" => "message_start",
+            "message" => %{"id" => "msg_stream", "model" => "test"}
+          },
+          %{
+            "type" => "content_block_start",
+            "index" => 0,
+            "content_block" => %{"type" => "thinking", "thinking" => ""}
+          },
+          %{
+            "type" => "content_block_delta",
+            "index" => 0,
+            "delta" => %{"type" => "thinking_delta", "thinking" => "first"}
+          },
+          %{"type" => "content_block_stop", "index" => 0},
+          # The block is closed, so this signature has nothing to sign.
+          %{
+            "type" => "content_block_delta",
+            "index" => 0,
+            "delta" => %{"type" => "signature_delta", "signature" => "sig_late"}
+          },
+          %{
+            "type" => "content_block_start",
+            "index" => 1,
+            "content_block" => %{"type" => "text", "text" => ""}
+          },
+          %{
+            "type" => "content_block_delta",
+            "index" => 1,
+            "delta" => %{"type" => "text_delta", "text" => "answer"}
+          },
+          %{"type" => "content_block_stop", "index" => 1},
+          %{
+            "type" => "message_delta",
+            "delta" => %{"stop_reason" => "end_turn", "stop_sequence" => nil}
+          },
+          %{"type" => "message_stop"}
+        ])
+      )
+    )
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), anthropic_request(),
+               codec: :anthropic,
+               stream: true
+             )
+
+    # Attaching it to the earlier block would sign text the provider never
+    # signed, and an unsigned block is what the provider rejects on replay.
+    assert result.response.content == [
+             %Content.Thinking{text: "first", signature: nil},
+             %Content.Text{text: "answer"}
+           ]
+  end
+
   test "a streamed turn reports the response id and model the provider announced" do
     TestHTTPServer.put_response(stream(Fixtures.anthropic_text_stream(["done"])))
 

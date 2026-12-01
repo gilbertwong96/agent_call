@@ -64,6 +64,25 @@ defmodule AgentCall.StreamCancelTest do
     assert Response.tool_calls(partial) == []
   end
 
+  test "a truncated turn drops a Raw provider block that arrived before the halt" do
+    TestHTTPServer.put_response(
+      stream(
+        Fixtures.openai_chat_stream([
+          # An unknown delta key becomes a `Content.Raw` part: a passthrough a
+          # replay neither needs nor is promised. It carries no text, so no
+          # policy call happens here; the cancel lands on the delta after it.
+          Fixtures.openai_chat_delta_chunk(%{"mystery" => 1}),
+          Fixtures.openai_chat_delta_chunk(%{"content" => "Hel"}),
+          Fixtures.openai_chat_delta_chunk(%{"content" => "lo"})
+        ])
+      )
+    )
+
+    assert {:cancel, partial, :esc} = read(request(), after_text())
+
+    assert partial.content == [%Content.Text{text: "Hel"}]
+  end
+
   test "a truncated turn drops a thinking block that never got its signature" do
     TestHTTPServer.put_response(
       stream(Fixtures.anthropic_thinking_stream(["Hmm", "mm"], "sig_1"))

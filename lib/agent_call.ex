@@ -652,6 +652,9 @@ defmodule AgentCall do
     end
   end
 
+  # `check_pending_transcript/1` refuses a non-list transcript before this runs,
+  # so this clause is a guarantee rather than a path: it keeps a reordering of the
+  # checks from crashing in `List.last/1` on a caller's record.
   defp assistant_calls(_transcript) do
     {:error, configuration("Pending.transcript is not a list of %LlmCall.Message{}")}
   end
@@ -793,6 +796,9 @@ defmodule AgentCall do
     end
   end
 
+  # `check_remaining/1` has already refused an empty or non-`ToolCall` head, so
+  # this clause is the same guarantee `assistant_calls/1`'s catch-all is: a
+  # reordering of the checks cannot crash on a caller's record.
   defp check_approval_head(%Pending{remaining: remaining}) do
     {:error,
      configuration(

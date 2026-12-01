@@ -60,6 +60,11 @@ defmodule AgentCall.OptionsTest do
       assert options.run_id == "run_option"
     end
 
+    test "accepts a nil run_id, which is how a generated one is asked for" do
+      assert {:ok, %Options{run_id: id}} = Options.run(run_id: nil)
+      assert is_binary(id) and id != ""
+    end
+
     test "accepts tools: nil and refuses a non-list" do
       assert {:ok, %Options{tools: nil}} = Options.resume(approval: :granted, tools: nil)
 
