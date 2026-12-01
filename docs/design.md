@@ -605,7 +605,9 @@ stored request carries their specs, never their runners, so a resume without it
 answers each of those calls with the readable missing-runner result. A
 re-supplied runner whose spec differs from the stored one is a `:configuration`
 error before anything is dispatched: it would run a different tool than the
-caller approved. A name the stored request never offered is ignored.
+caller approved. A name the stored request never offered is ignored, and an entry
+that is not a runtime tool is inert rather than refused, so a caller may pass the
+list it already holds.
 
 `context:`, `prompt:`, `cancel_when:` and `max_concurrency:` are re-supplied, not
 stored in `Pending`: they are code or batch policy, and the resumed run is a new

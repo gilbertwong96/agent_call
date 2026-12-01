@@ -162,7 +162,9 @@ defmodule AgentCall do
   declared. The stored request carries their specs only, so a resume without it
   answers those calls with the readable missing-runner result, and a runner whose
   spec differs from the stored one is a `:configuration` error before anything is
-  dispatched. A name the stored request does not offer is ignored.
+  dispatched. A name the stored request does not offer is ignored, and an entry
+  that is not a runtime tool is inert rather than refused: a caller may pass the
+  list it already holds.
   """
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
