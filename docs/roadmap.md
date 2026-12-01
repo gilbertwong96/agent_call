@@ -4,28 +4,30 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.1.0` (prepared; not yet published).
+Current release line: `0.1.0`, published 2026-11-30. `0.2.0` is prepared from
+the work in §17 and not yet published.
 
 ## 1. Where this stands
 
-- `0.1.0` is prepared (not yet published): `run/3`, `resume/3`, the public
-  types, live events, the caller-owned context policy, approval and input
-  pauses, streaming, the four-codec replay matrix, and the P0 runtime controls
-  (cancellation, parallel tools, `run_id`, telemetry); the agent-as-tool helper
-  (§24) and the checkpoint/journal seam (§25) are implemented.
+- `0.1.0` is on Hex (2026-11-30): `run/3`, `resume/3`, the public types, live
+  events, the caller-owned context policy, approval and input pauses, streaming,
+  the four-codec replay matrix, and the P0 runtime controls (cancellation,
+  parallel tools, `run_id`, telemetry); the agent-as-tool helper (§24) and the
+  checkpoint/journal seam (§25) are part of it.
+- `0.2.0` is prepared and unpublished (§17): runtime tools, a cancel inside a
+  streamed turn, `max_steps: :infinity`, `id`/`model` on a streamed turn, and the
+  `llm_call ~> 0.5.0` floor.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
 - CI is wired; `priv/plts/` is ignored.
-- P0 runtime controls are implemented per design §23 and prepared as part of
-  0.1.0; the release checks stop before publishing.
-- The agent-as-tool helper is implemented per design §24; it is part of 0.1.0,
+- The P0 runtime controls are implemented per design §23 and shipped in `0.1.0`.
+- The agent-as-tool helper is implemented per design §24; it shipped in `0.1.0`,
   including the outer-loop integration and the release docs.
-- The checkpoint/journal seam is implemented per design §25; it is part of
-  0.1.0.
-- The caller-owned thread/context adapter is implemented per design §26; it is
-  part of 0.1.0.
-- Not published to Hex yet.
+- The checkpoint/journal seam is implemented per design §25; it shipped in
+  `0.1.0`.
+- The caller-owned thread/context adapter is implemented per design §26; it
+  shipped in `0.1.0`.
 
 ## 2. Delivery order for 0.1
 
@@ -157,7 +159,7 @@ union: approval stays binary, and user input becomes data plus one `resume/3`.
 | 4 | **Tool prompts.** `prompt:` at `{:tool, call}`; ask pauses before approval; answer is the call's result and the tool does not run; cancel is `is_error`; `:cont` still reaches approval; the input-tool check wins. | Ordering tests with a marked input tool, a tool prompt and an approval in one turn. |
 | 5 | **Integration and release.** Multi-pause and re-pause; serialization; counters/`last_usage`; streaming turns that call an input tool; replay of an input result through the four codecs; README/CHANGELOG/docs; version 0.1.0. | `mix ci`, docs and `mix hex.build`; the four-codec replay includes an input result; no new runtime dependency. |
 
-0.1.0 is prepared, not published. The P0 runtime controls are part of the first
+0.1.0 was published on 2026-11-30. The P0 runtime controls are part of that
 release; see §9.
 
 ## 8. Definition of done for the 0.1.0 input extension
@@ -279,3 +281,33 @@ All three slices are delivered; the table stays as the delivery record.
 - The terminal `Result` is appended after the outcome; the event stream and the
   result are separate records.
 - `mix ci`, docs and `mix hex.build` pass at `0.1.0`; no publish.
+
+## 17. 0.2.0 — runtime tools and a stop inside a stream
+
+Everything here was found by building an agent harness on top of `0.1.0`. The
+version is `0.2.0`, not `0.1.1`: the `llm_call` floor moves, `Dispatch.map/1`
+changes shape, and a public module arrives. A record written by `0.1.0` still
+loads: `Pending`, `Checkpoint` and the validator are unchanged since that
+release, and `llm_call` 0.5.0 left every struct a record embeds untouched, so the
+envelope version stays `1`. Cross-version resume is still not promised for later
+`0.x` releases.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **A tool declared at runtime.** `AgentCall.RuntimeTool`; lowering to `%LlmCall.ToolSpec{}` before a request is built; `tools:` on `resume/3` and `resume_checkpoint/3`; a supplied runner whose spec drifted is a `:configuration` error. | A lowered request; a portable `Pending` and `Checkpoint`; a re-supplied runner; drift refused; a runner cannot take over a module tool's slot. |
+| 2 | **A stop inside a streamed turn.** `cancel_when:` at `phase: :stream`; the halt closes the read; `{:exhausted, result}` with `Result.truncated?` and the partial turn kept in the transcript. | Each phase cancels where it says it does; a truncated turn still encodes through both streaming codecs; a thinking-only truncation leaves `content` empty. |
+| 3 | **An uncapped budget.** `max_steps: :infinity`, leaving `context:` and `cancel_when:` as the only stops. | A model that calls tools forever still ends; both guards behave at the cap. |
+| 4 | **Identity on a streamed turn.** `id` and `model` from `:message_start`, and the `llm_call ~> 0.5.0` floor that carries the delta. | Stream and complete agree on both fields; the requirement refuses 0.4. |
+| 5 | **Release.** CHANGELOG, README, design, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.2.0`; tag, Hex and the GitHub release follow this record. |
+
+All five slices are delivered; the table stays as the delivery record.
+
+Two read-only review rounds and two coverage sweeps ran between them. What they
+changed is in the CHANGELOG; the shape of the work is worth recording: three
+branches were deleted as unreachable rather than tested (`format/4`'s
+`:invalid_utf8` sentinel and the two clauses that consumed it,
+`append_thinking`'s `{:open, index}` recursion, and `event_delta/1`'s catch-all),
+and two catch-alls were kept and documented as guarantees about a caller's record
+rather than as paths. A first reading that called the improper-list branches
+unreachable was wrong: `is_list/1` accepts an improper list, which is why
+`proper_list?/1` exists.

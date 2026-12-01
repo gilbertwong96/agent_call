@@ -17,7 +17,7 @@ global state.
 
 ```elixir
 def deps do
-  [{:agent_call, "~> 0.1.0"}]
+  [{:agent_call, "~> 0.2.0"}]
 end
 ```
 

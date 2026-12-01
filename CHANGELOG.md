@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-01
+
+### Breaking changes
+
+- The `llm_call` floor is `~> 0.5.0`. That release replaced `:message_start`'s
+  `nil` delta with `%LlmCall.StreamDelta.MessageStart{id, model}`, and a streamed
+  turn now reports the identity it carries. An app that matches the delta itself
+  must match the struct; one that ignores it needs no change. On `~> 0.4.0` a
+  streamed turn reports `id` and `model` as `nil`, so the two releases disagree
+  in fields `Result.response` promises to fill.
+- `Dispatch.map/1` returns `{:ok, tools, entries}` — the dispatch map and the
+  lowered list a request may carry — because a runtime entry has to reach the
+  request as the `%LlmCall.ToolSpec{}` it wraps. A caller that only needs the map
+  matches the three-tuple.
+
 ### Added
 
 - `AgentCall.RuntimeTool`: a tool whose schema exists only at runtime — an MCP
@@ -23,16 +38,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `max_steps: :infinity` removes the step cap, leaving the `context:` and
   `cancel_when:` policies as the only stops.
 - A streamed turn reports `response.id` and `response.model` from the
-  `:message_start` delta the codec emitted.
-
-### Changed
-
-- The `llm_call` floor is `~> 0.5.0`, the release that carries
-  `%LlmCall.StreamDelta.MessageStart{}`. `response.raw` is still `nil` in stream
+  `:message_start` delta the codec emitted. `response.raw` stays `nil` in stream
   mode: a stream has no single provider payload to keep.
-- The dispatch map builder returns `{:ok, tools, entries}` — the map and the
-  lowered list a request may carry — because a runtime entry has to be replaced
-  by its spec.
 
 ## 0.1.0 - 2026-11-30
 

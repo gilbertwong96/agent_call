@@ -2,11 +2,12 @@ defmodule AgentCall.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/gilbertwong96/agent_call"
+  @version "0.2.0"
 
   def project do
     [
       app: :agent_call,
-      version: "0.1.0",
+      version: @version,
       elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
@@ -102,9 +103,12 @@ defmodule AgentCall.MixProject do
       # The example module is compiled in :dev so it cannot rot; it is not
       # public API and is reached from the README instead of from the docs.
       filter_modules:
-        ~r/^Elixir\.AgentCall(\.(?:Checkpoint|Context|Cancel|Error|Event|Input|Pending|Result|RuntimeTool|Thread|AgentTool))?$/,
+        ~r/^Elixir\.AgentCall(\.(?:Checkpoint|Context|Cancel|Error|Event|Input|Pending|Result|RuntimeTool|Thread|Usage|AgentTool))?$/,
       extras: ["README.md", "CHANGELOG.md", "docs/design.md", "docs/roadmap.md"],
-      source_url: @source_url
+      source_url: @source_url,
+      # Pin the "view source" links to the release rather than the default
+      # branch, which moves on after the tag.
+      source_ref: "v#{@version}"
     ]
   end
 
