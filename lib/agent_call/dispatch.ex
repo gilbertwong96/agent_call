@@ -210,15 +210,18 @@ defmodule AgentCall.Dispatch do
   @spec rebind(tools(), tools()) :: tools()
   def rebind(narrowed, previous) when is_map(narrowed) and is_map(previous) do
     Map.new(narrowed, fn {name, %Tool{} = tool} ->
-      case Map.fetch(previous, name) do
-        {:ok, %Tool{runner: runner, module: module}} when is_function(runner) ->
-          {name, %{tool | runner: runner, module: module}}
-
-        _absent_or_module_tool ->
-          {name, tool}
-      end
+      {name, carry(tool, Map.get(previous, name))}
     end)
   end
+
+  # A name the entry already dispatches by module keeps that module: a runtime
+  # runner may only fill a slot that has none, so the two forms can never swap
+  # which code runs a tool.
+  defp carry(%Tool{module: nil} = tool, %Tool{runner: runner, module: module})
+       when is_function(runner),
+       do: %{tool | runner: runner, module: module}
+
+  defp carry(%Tool{} = tool, _previous), do: tool
 
   @doc """
   Returns the runner module declared for `name`, or `nil`.

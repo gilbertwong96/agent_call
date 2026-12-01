@@ -61,10 +61,12 @@ defmodule AgentCall.RuntimeTool do
 
   The spec's `name` is the call's name and must be a non-empty binary; a runner
   that is not a 3-arity function is refused here rather than at the first call,
-  because there is nothing the model could do with either mistake.
+  because there is nothing the model could do with either mistake. `opts` accepts
+  `module:` and nothing else: a misspelled owner would otherwise be dropped
+  silently and reported as "no owner" later.
   """
   @spec new(LlmCall.ToolSpec.t(), run(), keyword()) :: t()
   def new(%LlmCall.ToolSpec{} = spec, run, opts \\ []) when is_function(run, 3) do
-    %__MODULE__{spec: spec, run: run, module: Keyword.get(opts, :module)}
+    %__MODULE__{spec: spec, run: run, module: Keyword.validate!(opts, [:module])[:module]}
   end
 end

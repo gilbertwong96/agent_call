@@ -178,6 +178,32 @@ defmodule AgentCall.RuntimeToolTest do
     assert content =~ "sunny"
   end
 
+  test "two calls to a runtime tool run in one parallel wave" do
+    TestHTTPServer.put_responses([
+      response(
+        Fixtures.openai_chat_tool_calls([
+          {"weather", %{"city" => "Oslo"}, "call_1"},
+          {"weather", %{"city" => "Rome"}, "call_2"}
+        ])
+      ),
+      response(Fixtures.openai_chat_text("21.5"))
+    ])
+
+    tool = weather(fn "weather", %{"city" => city}, _opts -> {:ok, city} end)
+
+    assert {:ok, result} =
+             AgentCall.run(TestProvider.for_test(), request([tool]), max_concurrency: 2)
+
+    assert result.tool_calls == 2
+    assert Enum.sort(Enum.map(tool_results(result.transcript), & &1.content)) == ["Oslo", "Rome"]
+  end
+
+  test "new/3 refuses an option it does not read" do
+    assert_raise ArgumentError, fn ->
+      RuntimeTool.new(spec(), fn _, _, _ -> {:ok, nil} end, owner: MyApp)
+    end
+  end
+
   test "a checkpoint from a runtime-tool run stores specs only and reloads" do
     TestHTTPServer.put_responses([
       response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
