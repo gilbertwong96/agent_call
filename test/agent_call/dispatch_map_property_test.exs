@@ -25,7 +25,7 @@ defmodule AgentCall.DispatchMapPropertyTest do
 
   use ExUnit.Case, async: true
 
-  alias AgentCall.{Dispatch, Error}
+  alias AgentCall.{Dispatch, Error, RuntimeTool}
   alias LlmCall.ToolSpec
 
   @default_cases 300
@@ -40,7 +40,12 @@ defmodule AgentCall.DispatchMapPropertyTest do
     {AgentCall.TestTools.Weather, []},
     {AgentCall.TestTools.Weather, [strict: true]},
     %ToolSpec{name: "search"},
-    %ToolSpec{name: "lookup", strict: true}
+    %ToolSpec{name: "lookup", strict: true},
+    %RuntimeTool{
+      spec: %ToolSpec{name: "runtime"},
+      run: &__MODULE__.run_runtime/3,
+      module: AgentCall.TestTools.Echo
+    }
   ]
 
   @invalid_entries [
@@ -194,6 +199,25 @@ defmodule AgentCall.DispatchMapPropertyTest do
     end
   end
 
+  test "entries are the input with each runtime entry lowered and nothing else moved" do
+    for_each_case(fn seed, tools ->
+      case Dispatch.map(tools) do
+        {:ok, _map, entries} ->
+          expected =
+            Enum.map(tools, fn
+              %RuntimeTool{spec: spec} -> spec
+              entry -> entry
+            end)
+
+          assert entries == expected,
+                 "case #{seed}: lowering #{inspect(tools)} gave #{inspect(entries)}"
+
+        {:error, _error} ->
+          :ok
+      end
+    end)
+  end
+
   test "a non-list tools value is a :configuration error" do
     for_each_case(
       fn seed, tools ->
@@ -209,6 +233,11 @@ defmodule AgentCall.DispatchMapPropertyTest do
   # The names an entry declares, read from the tool module or the bare spec.
   # Used only to state the "nothing dropped" property; it deliberately mirrors
   # what `map/1` is expected to find rather than calling it.
+  @doc false
+  def run_runtime(_name, _args, _opts), do: {:ok, :ran}
+
+  defp declared_names(%RuntimeTool{spec: %ToolSpec{name: name}}) when is_binary(name), do: [name]
+
   defp declared_names(%ToolSpec{name: name}) when is_binary(name), do: [name]
 
   defp declared_names({module, _opts}) when is_atom(module), do: declared_names(module)

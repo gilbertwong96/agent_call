@@ -383,9 +383,12 @@ schema derivation and execution policy. Neither is wrapped.
 ### 9.1 `run/3`
 
 `run(client, request, opts)` — `request.tools` is the single source of truth: the
-tools the model may call are the tools this loop can run. There is no second
-`tools:` option to keep in sync; a `context:` policy may replace the request's
-list per turn (§9.7), and the loop's dispatch map follows that same list.
+tools the model may call are the tools this loop can run. `run/3` takes no
+`tools:` option of its own, so there is no second list to keep in sync; a
+`context:` policy may replace the request's list per turn (§9.7), and the loop's
+dispatch map follows that same list. `resume/3`'s `tools:` is not a second list
+either: it re-supplies the runners of the entries the stored request already
+carries, and cannot offer a tool the request does not name (§9.5).
 
 | Option | Default | Meaning |
 | --- | --- | --- |

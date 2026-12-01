@@ -333,7 +333,7 @@ original set. An empty list is legal, `nil` leaves the set alone, and
 
 ### Runtime controls
 
-Three options extend the same loop without a new outcome:
+These options extend the same loop without a new outcome:
 
 - `cancel_when:` is a one-arity policy checked at three safe boundaries: after
   the budget/context check and before a turn's request (`phase: :turn`), after
