@@ -167,7 +167,9 @@ end
 {:ok, config} = Options.run([])
 echo_call = %LlmCall.ToolCall{id: "call_1", name: "echo", arguments: %{"text" => "x"}}
 
-IO.puts("agent_call baseline — Elixir #{System.version()}, OTP #{:erlang.system_info(:otp_release)}")
+IO.puts(
+  "agent_call baseline — Elixir #{System.version()}, OTP #{:erlang.system_info(:otp_release)}"
+)
 
 # 1 ---------------------------------------------------------------------------
 # Dumping a checkpoint once per completed turn. A text transcript should be
@@ -181,17 +183,23 @@ Bench.header()
 for turns <- [1, 5, 20] do
   checkpoints = for turn <- 1..turns, do: Data.checkpoint(turn)
 
-  Bench.row("text transcript, #{turns} turn(s)", fn ->
-    Enum.each(checkpoints, &Checkpoint.dump/1)
-  end, note: "#{byte_size(Checkpoint.dump(List.last(checkpoints)))} B")
+  Bench.row(
+    "text transcript, #{turns} turn(s)",
+    fn ->
+      Enum.each(checkpoints, &Checkpoint.dump/1)
+    end,
+    note: "#{byte_size(Checkpoint.dump(List.last(checkpoints)))} B"
+  )
 
   Bench.row("text transcript, #{turns} turn(s), no compression", fn ->
     Enum.each(checkpoints, &Checkpoint.dump(&1, compress: false))
   end)
 
-  Bench.row("media transcript, #{turns} turn(s)", fn ->
-    Enum.each(checkpoints, &Checkpoint.dump/1)
-  end,
+  Bench.row(
+    "media transcript, #{turns} turn(s)",
+    fn ->
+      Enum.each(checkpoints, &Checkpoint.dump/1)
+    end,
     note: "#{byte_size(Checkpoint.dump(List.last(checkpoints), compress: false))} B raw"
   )
 end
@@ -221,9 +229,11 @@ Bench.title("2. tool results (cap is 8 KiB by default)")
 Bench.header()
 
 for {label, value} <- Data.large_results() do
-  Bench.row("default_format/1 #{label}", fn ->
-    AgentCall.default_format(value)
-  end,
+  Bench.row(
+    "default_format/1 #{label}",
+    fn ->
+      AgentCall.default_format(value)
+    end,
     note: "unbounded, the reference"
   )
 
@@ -240,11 +250,15 @@ Bench.row("Dispatch.render 8 KiB binary", fn ->
   {:ok, _} = Dispatch.render(echo_call, {:ok, String.duplicate("x", 8_192)}, config)
 end)
 
-Bench.row("Dispatch.render 8 MiB of 4-byte code points", fn ->
-  {:ok, big} = Options.run(max_result_bytes: 4 * 1024 * 1024)
-  value = String.duplicate("😀", 2_000_000)
-  {:ok, _} = Dispatch.render(echo_call, {:ok, value}, big)
-end, iterations: 3)
+Bench.row(
+  "Dispatch.render 8 MiB of 4-byte code points",
+  fn ->
+    {:ok, big} = Options.run(max_result_bytes: 4 * 1024 * 1024)
+    value = String.duplicate("😀", 2_000_000)
+    {:ok, _} = Dispatch.render(echo_call, {:ok, value}, big)
+  end,
+  iterations: 3
+)
 
 # 3 ---------------------------------------------------------------------------
 # A transcript that grows across turns. Every turn re-validates it and sends it,
@@ -262,15 +276,23 @@ for messages <- [100, 1_000, 3_000] do
   AgentCall.TestHTTPServer.reset()
   AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
 
-  Bench.row("run/3, #{messages} messages", fn ->
-    AgentCall.TestHTTPServer.reset()
-    AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
-    {:ok, _} = AgentCall.run(client, request, run_id: "bench")
-  end, iterations: 3)
+  Bench.row(
+    "run/3, #{messages} messages",
+    fn ->
+      AgentCall.TestHTTPServer.reset()
+      AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
+      {:ok, _} = AgentCall.run(client, request, run_id: "bench")
+    end,
+    iterations: 3
+  )
 
-  Bench.row("Checkpoint.validate_live/1, #{messages}", fn ->
-    :ok = Checkpoint.validate_live(request)
-  end, iterations: 3)
+  Bench.row(
+    "Checkpoint.validate_live/1, #{messages}",
+    fn ->
+      :ok = Checkpoint.validate_live(request)
+    end,
+    iterations: 3
+  )
 end
 
 # A pending pause is the resume path: its transcript is validated before the
@@ -302,11 +324,15 @@ for messages <- [100, 1_000, 3_000] do
   AgentCall.TestHTTPServer.reset()
   AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
 
-  Bench.row("resume/3 preflight + 1 request, #{messages}", fn ->
-    AgentCall.TestHTTPServer.reset()
-    AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
-    {:ok, _} = AgentCall.resume(client, pending, approval: :granted)
-  end, iterations: 3)
+  Bench.row(
+    "resume/3 preflight + 1 request, #{messages}",
+    fn ->
+      AgentCall.TestHTTPServer.reset()
+      AgentCall.TestHTTPServer.put_response(respond.(AgentCall.Fixtures.openai_chat_text("done")))
+      {:ok, _} = AgentCall.resume(client, pending, approval: :granted)
+    end,
+    iterations: 3
+  )
 end
 
 # 4 ---------------------------------------------------------------------------
@@ -334,11 +360,15 @@ for deltas <- [500, 2_000, 8_000] do
   AgentCall.TestHTTPServer.reset()
   AgentCall.TestHTTPServer.put_response(stream_response.(body))
 
-  Bench.row("#{deltas} deltas (#{size_label.(deltas)} of text)", fn ->
-    AgentCall.TestHTTPServer.reset()
-    AgentCall.TestHTTPServer.put_response(stream_response.(body))
-    {:ok, _} = AgentCall.run(client, Data.request([]), stream: true, run_id: "bench")
-  end, iterations: 3)
+  Bench.row(
+    "#{deltas} deltas (#{size_label.(deltas)} of text)",
+    fn ->
+      AgentCall.TestHTTPServer.reset()
+      AgentCall.TestHTTPServer.put_response(stream_response.(body))
+      {:ok, _} = AgentCall.run(client, Data.request([]), stream: true, run_id: "bench")
+    end,
+    iterations: 3
+  )
 end
 
 # 5 ---------------------------------------------------------------------------
@@ -355,22 +385,37 @@ for turns <- [1, 4, 16] do
   AgentCall.TestHTTPServer.reset()
   AgentCall.TestHTTPServer.put_responses(responses)
 
-  Bench.row("#{turns} turn(s)", fn ->
-    AgentCall.TestHTTPServer.reset()
-    AgentCall.TestHTTPServer.put_responses(responses)
-    {:ok, _} = AgentCall.run(client, Data.request([]), max_steps: turns, run_id: "bench")
-  end, iterations: 3)
+  Bench.row(
+    "#{turns} turn(s)",
+    fn ->
+      AgentCall.TestHTTPServer.reset()
+      AgentCall.TestHTTPServer.put_responses(responses)
+      {:ok, _} = AgentCall.run(client, Data.request([]), max_steps: turns, run_id: "bench")
+    end,
+    iterations: 3
+  )
 end
 
 Bench.row("8 echo calls, max_concurrency 1", fn ->
-  {:ok, _} = Dispatch.run_calls(List.duplicate(echo_call, 8), Data.tools([AgentCall.TestTools.Echo]), config, 1)
+  {:ok, _} =
+    Dispatch.run_calls(
+      List.duplicate(echo_call, 8),
+      Data.tools([AgentCall.TestTools.Echo]),
+      config,
+      1
+    )
 end)
 
 Bench.row("8 echo calls, max_concurrency 4", fn ->
   {:ok, config} = Options.run(max_concurrency: 4)
 
   {:ok, _} =
-    Dispatch.run_calls(List.duplicate(echo_call, 8), Data.tools([AgentCall.TestTools.Echo]), config, 1)
+    Dispatch.run_calls(
+      List.duplicate(echo_call, 8),
+      Data.tools([AgentCall.TestTools.Echo]),
+      config,
+      1
+    )
 end)
 
 AgentCall.TestHTTPServer.stop(server)

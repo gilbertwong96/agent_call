@@ -51,6 +51,13 @@ jobs:
       - name: Build the docs
         run: MIX_ENV=dev mix docs --warnings-as-errors
 
+      # The package file list is part of the release, and a wrong `files:` is
+      # invisible until publish. Build the tarball on one leg so a missing
+      # README, LICENSE or docs page fails here instead.
+      - name: Build the package
+        if: matrix.elixir == '1.20.5'
+        run: mix hex.build
+
       # `--export-coverage` writes a `.coverdata` rather than the human report, so
       # the export is its own run instead of part of `mix ci`.
       - name: Export coverage as lcov
