@@ -41,9 +41,10 @@ defmodule AgentCall.Cancel do
 
   `step` is the turn about to start (`:turn`), the turn that produced the calls
   (`:tools`), or the turn being read (`:stream`); `max_steps` is the budget.
-  `usage` is the last response's own usage, `nil` before the first request and
-  usually `nil` during a stream, because a provider reports counters at the end
-  of a turn. `request` and `messages` describe the context the request would
+  `usage` is the last response's own usage, `nil` before the first request. During
+  a stream it is what the turn being read has reported so far, which is usually
+  nothing: a provider reports counters at the end of a turn, after the point a
+  halt can reach. `request` and `messages` describe the context the request would
   carry. `calls` is `nil` at a turn boundary and the whole batch at a tools
   boundary.
 
