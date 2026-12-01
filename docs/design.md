@@ -516,8 +516,9 @@ decide whether to raise the budget. `halt_reason` says why the loop stopped.
 `cancel_when:` decision taken while a streamed turn was being read (§13).
 `response` holds what arrived, `stop_reason` is `:unknown` because the provider
 never reported one, `transcript` ends with that partial assistant turn with its
-tool calls and unsigned thinking blocks removed, and the turn counts toward
-neither `steps` nor `usage` — it never completed.
+tool calls and unsigned thinking blocks removed — or is left as it was when
+nothing survives that filter — and the turn counts toward neither `steps` nor
+`usage`: it never completed.
 
 ### 9.3 `Pending`
 

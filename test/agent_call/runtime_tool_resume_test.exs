@@ -70,6 +70,29 @@ defmodule AgentCall.RuntimeToolResumeTest do
     assert content =~ "no runner module"
   end
 
+  test "a supplied runtime tool the stored request never offered is ignored" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      response(Fixtures.openai_chat_text("21.5"))
+    ])
+
+    tool = approvable()
+    stranger = RuntimeTool.new(%ToolSpec{name: "not_offered"}, fn _, _, _ -> {:ok, nil} end)
+
+    assert {:pending, pending} = AgentCall.run(TestProvider.for_test(), request([tool]), [])
+
+    # A caller passing its whole tool list must not have to filter it first: the
+    # stored request decides what may be called.
+    assert {:ok, result} =
+             AgentCall.resume(TestProvider.for_test(), pending,
+               tools: [tool, stranger],
+               approval: :granted
+             )
+
+    assert result.tool_calls == 1
+    assert [%ToolResult{is_error: false}] = tool_results(result.transcript)
+  end
+
   test "a re-supplied spec that drifted from the stored one is a configuration error" do
     TestHTTPServer.put_responses([
       response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),

@@ -63,6 +63,20 @@ defmodule AgentCall.RuntimeToolTest do
     assert content =~ "boom"
   end
 
+  test "a throwing runner becomes a result the model can read" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      response(Fixtures.openai_chat_text("sorry"))
+    ])
+
+    tool = weather(fn _, _, _ -> throw(:nope) end)
+
+    assert {:ok, result} = AgentCall.run(TestProvider.for_test(), request([tool]), [])
+
+    assert [%ToolResult{is_error: true, content: content}] = tool_results(result.transcript)
+    assert content =~ "nope"
+  end
+
   test "a runtime tool and a ToolCall module cannot declare the same name" do
     tool = RuntimeTool.new(spec("echo"), fn _, _, _ -> {:ok, nil} end)
 

@@ -60,6 +60,15 @@ defmodule AgentCall.OptionsTest do
       assert options.run_id == "run_option"
     end
 
+    test "accepts tools: nil and refuses a non-list" do
+      assert {:ok, %Options{tools: nil}} = Options.resume(approval: :granted, tools: nil)
+
+      assert {:error, %Error{kind: :configuration, message: message}} =
+               Options.resume(approval: :granted, tools: :not_a_list)
+
+      assert message =~ "tools"
+    end
+
     test "accepts :infinity as the step budget" do
       assert {:ok, %Options{max_steps: :infinity}} = Options.run(max_steps: :infinity)
 

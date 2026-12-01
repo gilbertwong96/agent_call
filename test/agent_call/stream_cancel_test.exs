@@ -74,6 +74,50 @@ defmodule AgentCall.StreamCancelTest do
     assert partial.content == []
   end
 
+  test "a truncated turn with nothing replayable does not touch the transcript" do
+    TestHTTPServer.put_response(stream(Fixtures.anthropic_thinking_stream(["Hmm"], "sig_1")))
+
+    # The block's signature arrives in its own delta and never does, so the only
+    # content this turn produced is a thinking block a provider would reject.
+    thinking_only = fn
+      %{phase: :stream, stream: %{event: :thinking_delta}} -> {:cancel, :esc}
+      _info -> :cont
+    end
+
+    assert {:exhausted, result} =
+             AgentCall.run(TestProvider.for_test(), anthropic_request(),
+               codec: :anthropic,
+               stream: true,
+               cancel_when: thinking_only
+             )
+
+    assert result.truncated?
+    assert result.response.content == []
+    assert result.steps == 0
+    assert [%Message{role: :user}] = result.transcript
+  end
+
+  test "a policy can stop on a tool-call delta and sees its arguments fragment" do
+    TestHTTPServer.put_response(
+      stream(Fixtures.openai_chat_tool_call_stream("echo", %{"text" => "hi"}))
+    )
+
+    seen = fn info ->
+      send(self(), {:info, info})
+      {:cancel, :half_a_call}
+    end
+
+    assert {:cancel, partial, :half_a_call} = read(request(), seen)
+
+    assert_received {:info, %{stream: stream}}
+    assert stream.event == :tool_call_delta
+    assert stream.tool_calls == 1
+    assert is_binary(stream.delta) and stream.delta != ""
+    assert stream.text_bytes == 0
+    # A call that never closed is not content.
+    assert partial.content == []
+  end
+
   test "a cancel whose reason is nil still stops the read" do
     TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
 
@@ -96,6 +140,18 @@ defmodule AgentCall.StreamCancelTest do
 
     assert {:cancel, partial, %AgentCall.Error{message: "stop"}} = read(request(), error_reason)
     assert Response.text(partial) == "Hel"
+  end
+
+  test "a policy that raises mid-read is a configuration error, not a crash" do
+    TestHTTPServer.put_response(stream(Fixtures.openai_chat_text_stream(["Hel", "lo"])))
+
+    raising = fn _info -> raise "policy bug" end
+
+    assert {:error, %AgentCall.Error{kind: :configuration, message: message}} =
+             read(request(), raising)
+
+    assert message =~ "cancel_when"
+    assert message =~ "policy bug"
   end
 
   test "a policy sees the delta that stopped it and the counters that include it" do

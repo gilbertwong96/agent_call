@@ -25,8 +25,9 @@ defmodule AgentCall.Result do
   because the provider never reported one, and `transcript` ends with that
   partial assistant turn — when it carries any — with its tool calls and
   unsigned thinking blocks removed, so the next request a caller sends is still
-  valid. A cancel on the first delta leaves `response.content` empty and the
-  transcript as it was. The turn adds no
+  valid. When nothing survives that filter — an unsigned thinking block, a call
+  that never closed — `response.content` is empty and the transcript is left as it
+  was. The turn adds no
   `steps` and no `usage`: it never completed. No `stream: false` run can produce
   this outcome, because there is no boundary inside one to stop at.
 

@@ -185,7 +185,6 @@ defmodule AgentCall.Stream do
   defp event_delta(%StreamEvent{delta: %StreamDelta.Text{text: text}}), do: text
   defp event_delta(%StreamEvent{delta: %StreamDelta.Thinking{text: text}}), do: text
   defp event_delta(%StreamEvent{delta: %StreamDelta.ToolCall{arguments: args}}), do: args
-  defp event_delta(%StreamEvent{}), do: nil
 
   defp count(%StreamEvent{type: :text_delta, delta: %StreamDelta.Text{text: text}}, acc),
     do: add_bytes(acc, :text_bytes, text)
