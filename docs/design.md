@@ -1235,7 +1235,8 @@ The suite must not need a live API. A local fixture server per codec, as
   report complete.
 - **A replay test per codec:** the transcript `run/3` builds must encode again
   through `LlmCall.encode(codec, %{request | messages: transcript}, config)` for
-  the four bundled dialects. `Codec.Conformance.assert_replays/3` builds its own
+  the four bundled dialects, including a transcript whose last turn a cancel
+  truncated. `Codec.Conformance.assert_replays/3` builds its own
   assistant fixtures and cannot consume a transcript, so it is the wrong tool
   here.
 - **A multi-call pause test:** three calls, the second needs approval — the
@@ -1247,6 +1248,14 @@ The suite must not need a live API. A local fixture server per codec, as
   error at either boundary is `:configuration`; a cancel wins over an equally
   due budget stop; a resumed run checks `cancel_when:` at new turn entries and
   before a new tool batch, never before the paused batch it re-dispatches.
+- **Mid-stream cancellation:** a `:stream` cancel halts the read, which closes the
+  connection — asserted through `llm_call`'s `[:llm_call, :stream, :stop]` reporting
+  `outcome: :halted` — and returns `{:exhausted, result}` with `truncated?: true`;
+  the partial turn keeps text and signed thinking and drops every tool call and
+  unsigned block; the counters the policy sees equal what the partial content
+  holds; a cancel whose reason is `nil` or an `%AgentCall.Error{}` is still a
+  cancel; and the truncated transcript encodes again through every streaming
+  codec. A cancel on the first delta leaves the transcript as it was.
 - **Parallel slots:** ordered results, a pause at index 0 and at index > 0,
   later completed results kept, multiple pauses/re-pause, one user turn in call
   order, counters/`last_usage`, input/approval/tool-prompt combinations,
@@ -1262,6 +1271,18 @@ The suite must not need a live API. A local fixture server per codec, as
   outcome. Handlers attach in `setup` and detach on exit.
 - **A serialization test:** `Pending` survives `:erlang.term_to_binary/1` and
   `binary_to_term/1` and resumes with the same counters.
+- **Runtime tools:** a `%AgentCall.RuntimeTool{}` runs and its result reaches the
+  transcript; the request carries the lowered spec and not the entry; a raising
+  runner is an `is_error` result and a `{:pending, other}` is a `:tool` error; a
+  name a module also declares is a duplicate; a `context:` policy that narrows to
+  the entry still runs it, and one that drops it and grants it back still has the
+  runner; `resume/3` and `resume_checkpoint/3` take `tools:` and refuse a runner
+  whose spec drifted; a resume without it answers the readable missing-runner
+  result; a checkpoint from such a run stores specs and reloads; and an inner
+  `AgentTool.run/4` re-supplies its own.
+- **The option matrix:** every combination of reading mode, step budget, tool
+  entry form, cancel phase and turn prompt produces a tagged outcome rather than a
+  raise and a `Result` that survives `term_to_binary/1`.
 - **A checkpoint test:** `Checkpoint.dump/1`/`load/1` for `Pending` and
   `Checkpoint`; version/type/invalid payload; a `:checkpoint` event after a
   completed tool turn (not at a pause or a no-tool final); `resume_checkpoint/3`
@@ -1272,7 +1293,8 @@ The suite must not need a live API. A local fixture server per codec, as
   `complete/3` and `stream/3` produces the same transcript, including thinking
   signatures.
 - **Termination:** no input reaches step `max_steps + 1`, and a turn at the budget
-  runs no tool.
+  runs no tool; `max_steps: :infinity` runs a loop past the default cap and is
+  accepted by `run/3` and the two resume functions.
 - **Usage:** nil fields are skipped, not zeroed.
 
 `mix ci` must be green with `ex_dna` at zero clones — a duplicated stop clause is a
