@@ -896,6 +896,8 @@ turn(step, messages, counters, tools, opts, request):
           {:exhausted, result(transcript: messages, halt_reason: {:cancelled, reason})}
 
         :cont ->
+          # With `stream: true` this read can itself answer {:cancel, reason}
+          # at a `:stream` boundary (§13), and the turn is then truncated.
           response  = complete(client, %{request | messages: messages}, opts)
           assistant = %Message{role: :assistant, content: response.content}
           calls     = LlmCall.Response.tool_calls(response)

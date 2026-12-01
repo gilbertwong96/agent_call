@@ -200,12 +200,14 @@ defmodule AgentCall.Dispatch do
   is a `%LlmCall.ToolSpec{}` carries no runner: the policy cannot supply one,
   because the runner is not part of what it was given. `rebind/2` copies the
   runner, and with it the owner `module`, from `previous` for every name in both
-  maps, so narrowing a tool set does not turn a runtime tool into a bare spec.
+  maps whose narrowed entry dispatches by nothing, so narrowing a tool set does
+  not turn a runtime tool into a bare spec.
 
-  Only a runner travels. A name whose previous entry was a module tool stays
-  runner-less when the policy narrowed to its spec, because a spec does not
-  declare a module and resurrecting one would make a tool the policy did not
-  name dispatchable.
+  Only a runner travels, and only into an empty slot. A name whose previous entry
+  was a module tool stays runner-less when the policy narrowed to its spec,
+  because a spec does not declare a module and resurrecting one would make a tool
+  the policy did not name dispatchable; and a narrowed entry that does declare a
+  module keeps it, so the two forms can never swap which code runs a tool.
   """
   @spec rebind(tools(), tools()) :: tools()
   def rebind(narrowed, previous) when is_map(narrowed) and is_map(previous) do
