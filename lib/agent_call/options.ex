@@ -16,6 +16,10 @@ defmodule AgentCall.Options do
   `max_steps:` is a positive integer or `:infinity`. `:infinity` removes the
   cap, which leaves the `context:` and `cancel_when:` policies as the only stops;
   the loop itself never ends a run the caller did not bound.
+
+  `resume/1` and `checkpoint/1` also accept `tools:`, the
+  `%AgentCall.RuntimeTool{}` entries whose runners a stored request has lost.
+  `run/1` does not: at run time the tools are the request's own.
   """
 
   alias AgentCall.Error

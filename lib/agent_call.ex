@@ -157,6 +157,12 @@ defmodule AgentCall do
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
+
+  `tools:` re-supplies the `%AgentCall.RuntimeTool{}` entries the paused run
+  declared. The stored request carries their specs only, so a resume without it
+  answers those calls with the readable missing-runner result, and a runner whose
+  spec differs from the stored one is a `:configuration` error before anything is
+  dispatched. A name the stored request does not offer is ignored.
   """
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
@@ -203,8 +209,10 @@ defmodule AgentCall do
   transcript and counters, and sends no request.
 
   `context:`, `prompt:`, `cancel_when:`, `max_steps:`, `stream:`, `tool_opts:`,
-  `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`, `headers:`
-  and `on_event:` are re-supplied; none is stored in the checkpoint. A pause
+  `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`, `headers:`,
+  `on_event:` and `tools:` are re-supplied; none is stored in the checkpoint.
+  `tools:` carries the runtime tools' runners, which a checkpoint cannot hold
+  (see `resume/3`). A pause
   after a resume is a normal `%AgentCall.Pending{}`, answered with `resume/3`;
   the next completed tool turn emits a new `:checkpoint`. A streamed completed
   turn checkpoints; a stream failure discards its partial content, emits no
