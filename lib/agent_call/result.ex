@@ -23,8 +23,10 @@ defmodule AgentCall.Result do
   `truncated?: true` means a streamed turn was cancelled after it had already
   delivered content. `response` holds what arrived, `stop_reason` is `:unknown`
   because the provider never reported one, and `transcript` ends with that
-  partial assistant turn with its tool calls and unsigned thinking blocks
-  removed, so the next request a caller sends is still valid. The turn adds no
+  partial assistant turn — when it carries any — with its tool calls and
+  unsigned thinking blocks removed, so the next request a caller sends is still
+  valid. A cancel on the first delta leaves `response.content` empty and the
+  transcript as it was. The turn adds no
   `steps` and no `usage`: it never completed. No `stream: false` run can produce
   this outcome, because there is no boundary inside one to stop at.
 

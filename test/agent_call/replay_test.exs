@@ -125,6 +125,39 @@ defmodule AgentCall.ReplayTest do
            }
   end
 
+  # A truncated turn is the one transcript no `stream: false` run can produce
+  # (§13). It still has to encode: a caller keeps `Result.transcript` and sends it
+  # back, so a partial assistant turn that no codec accepts would be a transcript
+  # the library handed out and cannot take in.
+  for {codec, {module, body}} <- [
+        chat: {LlmCall.Dialect.OpenAI.Chat, &Fixtures.openai_chat_text_stream/1},
+        anthropic: {LlmCall.Dialect.Anthropic.Messages, &Fixtures.anthropic_text_stream/1}
+      ] do
+    test "#{codec} replays a transcript whose last turn a cancel truncated" do
+      codec = unquote(codec)
+      module = unquote(module)
+      request = request()
+      client = TestProvider.for_test()
+
+      TestHTTPServer.put_response(stream(unquote(body).(["Hel", "lo"])))
+
+      cancel = fn
+        %{phase: :stream, stream: %{text_bytes: bytes}} when bytes > 0 -> {:cancel, :esc}
+        _info -> :cont
+      end
+
+      assert {:exhausted, %Result{} = result} =
+               AgentCall.run(client, request, codec: codec, stream: true, cancel_when: cancel)
+
+      assert result.truncated?
+      assert LlmCall.Response.text(result.response) == "Hel"
+      assert List.last(result.transcript).role == :assistant
+
+      assert {:ok, %EncodedRequest{}} =
+               LlmCall.encode(module, %{request | messages: result.transcript}, client.config)
+    end
+  end
+
   defp second_request_body do
     assert [_, second] = TestHTTPServer.requests()
     JSON.decode!(second.body)
@@ -143,5 +176,9 @@ defmodule AgentCall.ReplayTest do
 
   defp response(body) do
     {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
+  end
+
+  defp stream(body) do
+    {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
   end
 end

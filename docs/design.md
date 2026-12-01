@@ -1044,6 +1044,10 @@ reuse the pause path unchanged: the runner decides whether a call needs a human
 and sees the answer in `tool_opts[:approval]`. A raise, throw or exit from it is
 an `is_error` result the model reads, like a raising tool function.
 
+A `context:` policy may hand back the runtime entry itself; the loop lowers it
+before writing the request, so what the policy returns is what the model is
+offered and what `Pending` stores, in the two forms each accepts.
+
 `Dispatch.map/1` lowers the entries once and returns both the dispatch map and
 the list a request may carry: a module or `{module, opts}` is forwarded verbatim,
 so `llm_call` keeps expanding it per dialect; a bare spec is carried through; and

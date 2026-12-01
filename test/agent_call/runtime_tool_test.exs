@@ -198,6 +198,21 @@ defmodule AgentCall.RuntimeToolTest do
     assert Enum.sort(Enum.map(tool_results(result.transcript), & &1.content)) == ["Oslo", "Rome"]
   end
 
+  test "a streamed turn calls a runtime tool" do
+    TestHTTPServer.put_responses([
+      response(Fixtures.openai_chat_tool_call_stream("weather", %{"city" => "Oslo"})),
+      stream(Fixtures.openai_chat_text_stream(["21.5"]))
+    ])
+
+    tool = weather(fn "weather", %{"city" => city}, _opts -> {:ok, city} end)
+
+    assert {:ok, result} = AgentCall.run(TestProvider.for_test(), request([tool]), stream: true)
+
+    assert result.tool_calls == 1
+    assert Response.text(result.response) == "21.5"
+    assert Enum.map(tool_results(result.transcript), & &1.content) == ["Oslo"]
+  end
+
   test "new/3 refuses an option it does not read" do
     assert_raise ArgumentError, fn ->
       RuntimeTool.new(spec(), fn _, _, _ -> {:ok, nil} end, owner: MyApp)
@@ -226,6 +241,10 @@ defmodule AgentCall.RuntimeToolTest do
 
   defp response(body),
     do: {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
+
+  defp stream(body) do
+    {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
+  end
 
   defp spec(name \\ "weather") do
     %ToolSpec{
