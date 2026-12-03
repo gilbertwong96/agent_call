@@ -28,6 +28,11 @@ the work in §17 and not yet published.
   `0.1.0`.
 - The caller-owned thread/context adapter is implemented per design §26; it
   shipped in `0.1.0`.
+- A Lean-checked laws suite lives in `laws/`, run with `mix laws` in the
+  `:laws` env. It is not part of `mix ci`: `lynx` is a dep of that env only, so
+  no other env and no CI runner needs Lean. `laws/README.md` records what is
+  verified, the `lynx 0.2.0` translation blockers that keep the rest of `lib/`
+  out of reach, and the laws it dropped.
 
 ## 2. Delivery order for 0.1
 

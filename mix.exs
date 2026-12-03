@@ -46,9 +46,11 @@ defmodule AgentCall.MixProject do
   end
 
   # The README's example is compiled in :dev and :test so it cannot rot; it is
-  # not part of the package.
+  # not part of the package. `laws/support` holds the predicates the Lean laws
+  # are stated with, and is compiled only in the `:laws` env.
   defp elixirc_paths(:test), do: ["lib", "test/support", "examples"]
   defp elixirc_paths(:dev), do: ["lib", "examples"]
+  defp elixirc_paths(:laws), do: ["lib", "laws/support"]
   defp elixirc_paths(_), do: ["lib"]
 
   # Run "mix help deps" to learn about dependencies.
@@ -74,6 +76,12 @@ defmodule AgentCall.MixProject do
       {:llm_call, "~> 0.5.0"},
       {:tool_call, "~> 0.4"},
       {:telemetry, "~> 1.0"},
+      # Laws are checked by Lean (see lean-toolchain) and are not part of any
+      # other env: a :test-env dep would make `mix ci` and CI build Lean's own
+      # library, and put elan on every runner. It must not be `runtime: false`:
+      # Lynx runs a GenServer that checks laws, and an unstarted app crashes the
+      # first law file it compiles.
+      {:lynx, "~> 0.2", only: :laws},
       {:vibe_kit, "~> 0.1", only: [:dev, :test], runtime: false},
       {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
       # `reach 2.2.0` locks `ex_ast 0.16`, which supports Elixir 1.18 (matching
@@ -125,6 +133,12 @@ defmodule AgentCall.MixProject do
 
   defp aliases do
     [
+      # `mix cmd` does not parse `VAR=value` prefixes, so the env is set by the
+      # shell it runs; `deps.get` fetches `lynx` for this env only, and a failed
+      # law exits non-zero through `sh` to `mix`.
+      laws: [
+        "cmd sh -c 'MIX_ENV=laws mix deps.get && MIX_ENV=laws mix test laws --only laws'"
+      ],
       # `bench` prints the baseline `performance_test.exs` asserts ratios
       # against. It runs in :test because it leans on the fixture server, and it
       # is not part of the gate because absolute times track the machine.
