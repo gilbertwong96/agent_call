@@ -18,7 +18,9 @@ defmodule AgentCall.Pending do
   `usage` is the accumulated total; `last_usage` is the paused turn's own usage,
   kept so a context policy sees the last prompt size after a resume. `request` is
   required, not optional: `resume/3` receives no request and needs it to continue
-  the conversation. `run_id` is the id of the run that paused; `resume/3` keeps
+  the conversation. A `context:` redirect stores the request it chose here and
+  not its client, which is why `resume/3` still takes one. `run_id` is the id of
+  the run that paused; `resume/3` keeps
   it, so the resumed run's result and events carry the same correlation id.
   """
 

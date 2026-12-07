@@ -59,6 +59,13 @@ defmodule AgentCall do
   entries for that turn and later ones, which is how a run grants tools
   progressively; `Pending` and `Checkpoint` carry the narrowed set.
 
+  `context:` may also return `{:redirect, client, request}` to send that turn and
+  every later one with another client and request — a smaller window for one
+  request, a fallback provider — without ending the run: the `run_id`, the
+  counters and the transcript continuity are kept. The redirected request is
+  what `Pending` and `Checkpoint` store; the client is the caller's argument to
+  `resume/3` and `resume_checkpoint/3`.
+
   `cancel_when:` is checked at the three safe boundaries: before a request, before
   a turn's tools, and inside a streamed read. `max_concurrency:` runs
   a turn's calls in ordered waves of at most that many (default `1`); a later
@@ -165,6 +172,11 @@ defmodule AgentCall do
   dispatched. A name the stored request does not offer is ignored, and an entry
   that is not a runtime tool is inert rather than refused: a caller may pass the
   list it already holds.
+
+  A `context:` redirect stores the request it chose in the `Pending`, not the
+  client, so the `client` passed here is the one the next request goes to: pass
+  the client the redirect picked, or the resumed run falls back to the one
+  `run/3` was called with.
   """
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
@@ -220,6 +232,10 @@ defmodule AgentCall do
   turn checkpoints; a stream failure discards its partial content, emits no
   checkpoint and returns the existing `:llm` error, so the last checkpoint is
   the retry point.
+
+  A `context:` redirect stores its request in the checkpoint and not its client,
+  so pass the client the redirect chose: this function's `client` is what the
+  next request goes to.
   """
   @spec resume_checkpoint(LlmCall.Client.t(), Checkpoint.t(), keyword()) :: outcome()
   def resume_checkpoint(%LlmCall.Client{} = client, %Checkpoint{} = checkpoint, opts)

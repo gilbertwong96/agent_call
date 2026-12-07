@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `context:` may return `{:redirect, client, request}`: the run sends this turn
+  and every later one with that client and that request, keeping one `run_id`,
+  one set of counters and one transcript instead of stopping a run and stitching
+  two of them together. The pair is validated the way `run/3`'s arguments are, a
+  runner the run or an earlier redirect already supplied is carried over, and the
+  redirected request is what `Pending` and `Checkpoint` store, so `resume/3` and
+  `resume_checkpoint/3` continue it with the client the redirect chose.
+
+### Changed
+
+- `:context_updated` carries `model:`, the model the next request goes to, and a
+  redirect emits it even when the messages are unchanged.
+
 ## 0.2.0 - 2026-12-01
 
 ### Breaking changes

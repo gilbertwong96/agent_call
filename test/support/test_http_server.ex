@@ -48,6 +48,10 @@ defmodule AgentCall.TestHTTPServer do
 
   def requests, do: GenServer.call(pid(), :requests)
 
+  # `requests/0` targets the newest server this process started; a test that runs
+  # two servers asks each one by pid.
+  def requests(pid) when is_pid(pid), do: GenServer.call(pid, :requests)
+
   def reset do
     GenServer.call(pid(), :reset)
   end

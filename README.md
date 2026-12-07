@@ -331,6 +331,26 @@ a removed name is answered with `"no tool named ..."`, never run. It travels on
 original set. An empty list is legal, `nil` leaves the set alone, and
 `:step_started` reports each turn's set as `data: %{tools: [...]}`.
 
+A redirect replaces the client and the request from the request being prepared
+onward — one run keeps its `run_id`, counters and transcript:
+
+```elixir
+# `small_client` is the client a second `run/3` would have taken.
+AgentCall.run(client, request,
+  context: fn messages, info ->
+    if info.step > 8 do
+      {:redirect, small_client, %{info.request | model: "small", messages: messages}}
+    else
+      {:cont, messages}
+    end
+  end
+)
+```
+
+The redirected request is what `Pending` and `Checkpoint` store, so a resume
+continues it; the client is not stored, so pass the one the redirect chose to
+`resume/3`. `:context_updated` carries the model the next request goes to.
+
 ### Runtime controls
 
 These options extend the same loop without a new outcome:
