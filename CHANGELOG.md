@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-07
+
 ### Added
 
 - `context:` may return `{:redirect, client, request}`: the run sends this turn

@@ -4,8 +4,8 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.2.0`, published 2026-12-01 (§17). The redirect slice
-in §18 is delivered and unreleased.
+Current release line: `0.2.0`, published 2026-12-01 (§17). `0.3.0` is prepared
+from the work in §18 and not yet published.
 
 ## 1. Where this stands
 
@@ -17,8 +17,8 @@ in §18 is delivered and unreleased.
 - `0.2.0` is on Hex (2026-12-01): runtime tools, a cancel inside a streamed turn,
   `max_steps: :infinity`, `id`/`model` on a streamed turn, and the `llm_call ~>
   0.5.0` floor (§17).
-- The redirect at the request boundary is delivered and unreleased (§18):
-  `context:` may return `{:redirect, client, request}` and keep one run.
+- `0.3.0` is prepared and unpublished (§18): `context:` may return
+  `{:redirect, client, request}` and keep one run.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -330,5 +330,6 @@ outcome type and the event contract keep their shape; the event payload gains a
 | 1 | **`{:redirect, client, request}`.** Validated like `run/3`'s arguments; entries lowered and a runner the run already declared carried over; the request is what `Pending` and `Checkpoint` store, so a resume continues it. | The second request reaches the redirect's client; a redirect before an approval pause resumes on the redirected request; a malformed redirect is a `:configuration` error before the request; `{:cont, messages, tools}` is unchanged. |
 | 2 | **Release.** CHANGELOG, README, design §9.7/§10/§9.6, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.3.0`; publish follows this record. |
 
-Slice 1 is delivered. Slice 2 is the release gate and has not run: the tree is
-still `0.2.0`.
+Slice 1 is delivered and slice 2 is prepared: the tree is `0.3.0` and the
+release checks pass. The tag, the Hex publish and the GitHub release follow this
+record.
