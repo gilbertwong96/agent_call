@@ -176,7 +176,9 @@ defmodule AgentCall do
   A `context:` redirect stores the request it chose in the `Pending`, not the
   client, so the `client` passed here is the one the next request goes to: pass
   the client the redirect picked, or the resumed run falls back to the one
-  `run/3` was called with.
+  `run/3` was called with. A redirect may also name a runtime tool the run never
+  declared, and a record stores its spec only, so `tools:` has to carry that
+  runner again or those calls answer with the missing-runner result.
   """
   @spec resume(LlmCall.Client.t(), Pending.t(), keyword()) :: outcome()
   def resume(%LlmCall.Client{} = client, %Pending{} = pending, opts) when is_list(opts) do
@@ -235,7 +237,8 @@ defmodule AgentCall do
 
   A `context:` redirect stores its request in the checkpoint and not its client,
   so pass the client the redirect chose: this function's `client` is what the
-  next request goes to.
+  next request goes to. A redirect that named a runtime tool the run never
+  declared needs that runner in `tools:` for the same reason `resume/3` does.
   """
   @spec resume_checkpoint(LlmCall.Client.t(), Checkpoint.t(), keyword()) :: outcome()
   def resume_checkpoint(%LlmCall.Client{} = client, %Checkpoint{} = checkpoint, opts)

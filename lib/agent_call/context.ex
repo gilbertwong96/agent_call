@@ -129,7 +129,7 @@ defmodule AgentCall.Context do
         :ok
 
       {:error, _reason} ->
-        {:error, configuration("context: redirect client is not a %LlmCall.Client{}")}
+        {:error, configuration("context: redirect client is not a valid %LlmCall.Client{}")}
     end
   end
 
