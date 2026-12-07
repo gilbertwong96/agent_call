@@ -211,6 +211,121 @@ defmodule AgentCall.ContextRedirectTest do
            )
   end
 
+  test "a runner an earlier redirect supplied still runs after a second redirect" do
+    parent = self()
+
+    spec = %ToolSpec{
+      name: "weather",
+      description: "forecast",
+      parameters: %{"type" => "object", "properties" => %{"city" => %{"type" => "string"}}}
+    }
+
+    tool =
+      RuntimeTool.new(spec, fn "weather", %{"city" => city}, _opts ->
+        send(parent, {:ran, city})
+        {:ok, 21.5}
+      end)
+
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("echo", %{"text" => "hi"})),
+      respond_tuple(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      respond_tuple(Fixtures.openai_chat_tool_call("weather", %{"city" => "Rome"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    # Turn 2 redirects to the runtime tool, turn 3 to its bare spec: the runner
+    # the first redirect supplied is the only one left to dispatch turn 3's call.
+    context = fn messages, %{step: step, request: request} ->
+      cond do
+        step == 1 ->
+          {:cont, messages}
+
+        step == 2 ->
+          {:redirect, TestProvider.for_test(), %{request | messages: messages, tools: [tool]}}
+
+        true ->
+          {:redirect, TestProvider.for_test(), %{request | messages: messages, tools: [spec]}}
+      end
+    end
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]), context: context)
+
+    assert_received {:ran, "Oslo"}
+    assert_received {:ran, "Rome"}
+    assert result.tool_calls == 3
+  end
+
+  test "a redirect-added runtime tool needs its runner again on a resume" do
+    parent = self()
+
+    spec = %ToolSpec{
+      name: "weather",
+      description: "forecast",
+      parameters: %{"type" => "object", "properties" => %{"city" => %{"type" => "string"}}}
+    }
+
+    tool =
+      RuntimeTool.new(spec, fn "weather", %{"city" => city}, _opts ->
+        send(parent, {:ran, city})
+        {:ok, 21.5}
+      end)
+
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("echo", %{"text" => "hi"})),
+      respond_tuple(Fixtures.openai_chat_tool_call("weather", %{"city" => "Oslo"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    context = fn messages, %{step: step, request: request} ->
+      if step == 1 do
+        {:cont, messages}
+      else
+        {:redirect, TestProvider.for_test(), %{request | messages: messages, tools: [tool]}}
+      end
+    end
+
+    assert {:ok, %Result{}} =
+             AgentCall.run(TestProvider.for_test(), request([TestTools.Echo]),
+               context: context,
+               on_event: fn
+                 %Event{type: :checkpoint, data: %{checkpoint: checkpoint}} ->
+                   send(parent, {:checkpoint, checkpoint})
+
+                 _event ->
+                   :ok
+               end
+             )
+
+    assert_received {:ran, "Oslo"}
+
+    # The checkpoint after the redirected tool turn is the one that carries the
+    # redirect's tool set; the earlier one still has the run's original request.
+    checkpoints = collect_checkpoints()
+    checkpoint = List.last(checkpoints)
+
+    assert Enum.map(checkpoint.request.tools, & &1.name) == ["weather"]
+
+    TestHTTPServer.reset()
+
+    TestHTTPServer.put_responses([
+      respond_tuple(Fixtures.openai_chat_tool_call("weather", %{"city" => "Rome"})),
+      respond_tuple(Fixtures.openai_chat_text("done"))
+    ])
+
+    # The checkpoint stores the lowered entry, so the resumed run offers the tool
+    # and cannot dispatch it: the readable missing-runner result, not a crash.
+    assert {:ok, %Result{} = resumed} =
+             AgentCall.resume_checkpoint(TestProvider.for_test(), checkpoint, [])
+
+    refute_received {:ran, "Rome"}
+
+    assert Enum.any?(
+             tool_results(resumed),
+             &(&1.name == "weather" and &1.is_error and &1.content =~ "no runner")
+           )
+  end
+
   test "a checkpoint taken before the redirect resumes on the old model" do
     parent = self()
 
@@ -399,6 +514,14 @@ defmodule AgentCall.ContextRedirectTest do
   defp event_messages(acc \\ []) do
     receive do
       {:event, %Event{} = event} -> event_messages([event | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp collect_checkpoints(acc \\ []) do
+    receive do
+      {:checkpoint, checkpoint} -> collect_checkpoints([checkpoint | acc])
     after
       0 -> Enum.reverse(acc)
     end

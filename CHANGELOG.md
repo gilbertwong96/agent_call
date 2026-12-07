@@ -14,7 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   two of them together. The pair is validated the way `run/3`'s arguments are, a
   runner the run or an earlier redirect already supplied is carried over, and the
   redirected request is what `Pending` and `Checkpoint` store, so `resume/3` and
-  `resume_checkpoint/3` continue it with the client the redirect chose.
+  `resume_checkpoint/3` continue it with the client the redirect chose. A runtime
+  tool a redirect named that the run never declared has to be passed in `tools:`
+  again on a resume, because a record stores its spec and no runner.
 
 ### Changed
 

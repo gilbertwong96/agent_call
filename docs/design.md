@@ -892,11 +892,15 @@ follow from the run's invariants rather than from the redirect. A name the run
 or an earlier redirect already supplied a runner for keeps it, so redirecting to
 a runtime tool by its spec still runs the caller's function; an entry that needs
 a runner the run never declared must carry it, because the library never invents
-one. And `stream:` remains the run option: a request's own `stream` field is not
-what decides the reading mode. So do `codec:` and `headers:`: a codec name is
-resolved against the client that receives the request, so a client a redirect
-sends to must declare the name the run named (`:chat` by default), or the turn
-comes back as an `:llm` error naming the undeclared codec.
+one. A record stores the lowered entries and no runner, so a redirect that named
+a runtime tool the run never declared needs that runner in `tools:` again on
+`resume/3` and `resume_checkpoint/3`, or those calls answer with the readable
+missing-runner result. And `stream:` remains the run option: a request's own
+`stream` field is not what decides the reading mode. So do `codec:` and
+`headers:`: a codec name is resolved against the client that receives the
+request, so a client a redirect sends to must declare the name the run named
+(`:chat` by default), or the turn comes back as an `:llm` error naming the
+undeclared codec.
 
 A redirected turn emits `:context_updated` even when it keeps the messages,
 because the model may have changed — `data: %{before, after, model}` names the
