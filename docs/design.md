@@ -401,7 +401,7 @@ carries, and cannot offer a tool the request does not name (§9.5).
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
 | `format_result:` | `&__MODULE__.default_format/2` | `(term() -> String.t())` or `(term(), non_neg_integer() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
-| `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; may also replace the tool entries for the turn; see §9.7. |
+| `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; may also replace the tool entries for the turn or redirect the run at another client and request; see §9.7. |
 | `prompt:` | `nil` | `(AgentCall.Input.info() -> :cont \| {:ask, term()})`, caller/policy prompts at the turn or tool boundary; see §22. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
 
@@ -615,6 +615,11 @@ call. `context:` runs before the next request, not before the re-dispatched head
 call; `pending.transcript` is the context at the pause, already compacted if the
 policy compacted it.
 
+A `context:` redirect is the one part of a policy's decision a record does store:
+the redirected request is `pending.request`, so the resumed run sends the next
+request to the model and tool set the policy chose, and `resume/3` takes the
+redirect's client as its argument because a client is not stored.
+
 `max_concurrency:` is a wave size for the re-dispatched batch: calls run in
 ordered waves of at most that many, a later wave waits for the previous one, and
 a pause stops later waves. A parallel pause resumed without it runs serially,
@@ -703,7 +708,7 @@ or a job and lets the observer hand events to the UI process.
 | Event | When | Payload |
 | --- | --- | --- |
 | `:run_started` | once, before the first request | `%{resumed?: boolean, stream?: boolean, max_steps: pos_integer, max_concurrency: pos_integer, tools: [String.t()], context?: boolean, prompt?: boolean, cancel?: boolean, input_tools: [String.t()]}` |
-| `:context_updated` | when the policy returns a different message list | `%{before: non_neg_integer, after: non_neg_integer}` |
+| `:context_updated` | when the policy returns a different message list or redirects the run | `%{before: non_neg_integer, after: non_neg_integer, model: String.t()}`; `model` is the model the next request goes to, which a redirect may have changed |
 | `:step_started` | before each model request | `%{tools: [String.t()]}`, the sorted names this turn offers; the step is on the event |
 | `:text_delta` | as text arrives, only with `stream: true` | `%{text: String.t()}` |
 | `:thinking_delta` | as thinking text arrives, only with `stream: true` | `%{text: String.t()}` |
@@ -735,7 +740,9 @@ Guarantees:
   `:step_started`.
 - The context policy runs after the budget check and before `:step_started`.
   When it returns a different message list, `:context_updated` is emitted first;
-  when it returns `{:stop, reason}`, no `:step_started` follows and
+  a redirect emits it even when the messages are unchanged, because the model
+  may have changed. When it returns `{:stop, reason}`, no `:step_started`
+  follows and
   `:finished(:exhausted, halt_reason: {:context, reason})` ends the run.
   `halt_reason` is `:budget`, `{:context, reason}`, `{:input, reason}` or
   `{:cancelled, reason}` on `:exhausted`, and `nil` on the other endings.
@@ -792,6 +799,7 @@ defaulting to `1`.
 @type decision ::
         {:cont, [LlmCall.Message.t()]}
         | {:cont, [LlmCall.Message.t()], [LlmCall.Request.tool_entry()] | nil}
+        | {:redirect, LlmCall.Client.t(), LlmCall.Request.t()}
         | {:stop, term()}
 ```
 
@@ -813,6 +821,18 @@ argument. It decides:
   legal and means the model is offered no tools; `nil` leaves the current set
   alone, so `{:cont, messages, nil}` equals `{:cont, messages}`. A malformed
   entry is a `:configuration` error before the request.
+- `{:redirect, client, request}` — send this turn and every later one with that
+  client and that request. The request is the one the run carries from then on:
+  its `messages` are the transcript, its `model` names the model, and its `tools`
+  are the entries the model is offered. `run_id`, the counters and the usage are
+  the run's, so a routing harness does not have to stop the run and stitch two
+  of them together. The pair is validated the way `run/3`'s arguments are — the
+  exact record shapes, the non-empty message list, the entries lowered and the
+  request re-checked — and a malformed redirect is a `:configuration` error
+  before the request, not a crash. The redirected request is written into the
+  record the run carries, so `Pending` and `Checkpoint` store it and a resume
+  continues it; the client is not stored, and `resume/3` and
+  `resume_checkpoint/3` take the client the redirect chose as their argument.
 - `{:stop, reason}` — stop before the request. The run returns
   `{:exhausted, %Result{halt_reason: {:context, reason}}}`; no model call is
   made. If the policy stops before the first turn, `response` and `stop_reason`
@@ -866,6 +886,22 @@ A compaction replaces the transcript. `Result.transcript` and
 is the full history. `resume/3` re-supplies `context:` because a function is
 not serializable and the resumed run is a new call.
 
+A redirect replaces more: from that request onward the run uses the policy's
+client and request, and the request is what a record stores. Two consequences
+follow from the run's invariants rather than from the redirect. A name the run
+or an earlier redirect already supplied a runner for keeps it, so redirecting to
+a runtime tool by its spec still runs the caller's function; an entry that needs
+a runner the run never declared must carry it, because the library never invents
+one. And `stream:` remains the run option: a request's own `stream` field is not
+what decides the reading mode. So do `codec:` and `headers:`: a codec name is
+resolved against the client that receives the request, so a client a redirect
+sends to must declare the name the run named (`:chat` by default), or the turn
+comes back as an `:llm` error naming the undeclared codec.
+
+A redirected turn emits `:context_updated` even when it keeps the messages,
+because the model may have changed — `data: %{before, after, model}` names the
+model the next request goes to.
+
 If the policy lets a request through and the provider still rejects it as too
 long, the run returns `{:error, %Error{kind: :llm}}`; there is no automatic
 retry. The policy is the prevention; the provider error is the fallback.
@@ -890,6 +926,13 @@ turn(step, messages, counters, tools, opts, request):
   }
 
   case fit(messages, info) do
+    {:redirect, redirect_client, request} ->
+      # This turn and every later one go to `redirect_client` with `request`: its
+      # messages are the transcript and its lowered entries the offered set. One
+      # run keeps its run_id, counters and usage; the request is what a Pending
+      # or Checkpoint stores, the client is not.
+      turn(step, request.messages, counters, dispatch_map(request.tools), opts, request)
+
     {:stop, reason} ->
       {:exhausted, result(transcript: messages, halt_reason: {:context, reason})}
 
@@ -959,7 +1002,10 @@ Six rules the pseudocode pins, each of which a naive loop gets wrong:
 3. **`{:exhausted, _}` carries the transcript so far and a `halt_reason`**, so the
    caller can see what the model asked for and why the loop stopped.
 4. **The context policy runs after the budget check and before the request.**
-   `{:cont, messages}` replaces the transcript; `{:stop, reason}` is an
+   `{:cont, messages}` replaces the transcript; `{:redirect, client, request}`
+   replaces the client and the request the run carries, and the pair is checked
+   before it is used, so a malformed one is a `:configuration` error like a bad
+   `run/3` argument; `{:stop, reason}` is an
    `:exhausted` run with `halt_reason: {:context, reason}`, never `:ok` and never
    an `:llm` error. Nothing else in the loop drops a message.
 5. **Cancellation is checked at three safe boundaries.** `:turn` is after the
@@ -1425,7 +1471,10 @@ Settled:
     token deltas exist only with `stream: true`; a run cannot be stopped by an
     observer return.
 11. **Context is a caller policy.** `context:` runs after the budget check and
-    before each request; it may pass through, compact or stop. A stop is
+    before each request; it may pass through, compact, redirect to another
+    client and request, or stop. A redirect keeps the run — its `run_id`,
+    counters and usage — and its request is what `Pending` and `Checkpoint`
+    store. A stop is
     `:exhausted` with `halt_reason: {:context, reason}`. The transcript is
     model-visible, the event stream is the full history, and the library owns no
     tokenizer, model window, trimming or summary.

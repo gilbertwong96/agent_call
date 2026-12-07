@@ -8,14 +8,17 @@ defmodule AgentCall.ContextFitPropertyTest do
   good answer reaches the loop exactly as written:
 
     * `nil` passes the messages through untouched — no copy, no filtering;
-    * exactly two decision shapes are accepted, `{:cont, messages}` and
-      `{:cont, messages, entries}`, plus `{:stop, reason}`, and everything else
-      answers `{:error, %Error{kind: :configuration}}`;
+    * exactly three decision shapes are accepted, `{:cont, messages}`,
+      `{:cont, messages, entries}` and `{:redirect, client, request}`, plus
+      `{:stop, reason}`, and everything else answers
+      `{:error, %Error{kind: :configuration}}`;
     * `{:cont, messages}` needs a non-empty list of `%LlmCall.Message{}`, in the
       order given — a policy that reorders them gets the reorder, and one that
       drops the last message is not repaired here;
     * `entries` is `nil` or a list, and is returned as written, so a policy's tool
       list cannot drift from the messages it was decided for;
+    * a redirect is returned as written, client and request together, so the
+      loop sends the pair the policy chose and not a rebuilt one;
     * a policy that raises, throws or exits is a `:configuration` error carrying
       the cause, not an exception out of the run;
     * `{:stop, reason}` keeps the reason term exactly.
@@ -59,6 +62,14 @@ defmodule AgentCall.ContextFitPropertyTest do
       assert Context.fit(fn _messages, _info -> {:cont, messages, entries} end, [], @info) ==
                {:ok, messages, entries},
              "seed #{seed}: {:cont, messages, #{inspect(entries)}} was not returned as given"
+    end)
+  end
+
+  test "a redirect is returned as written, client and request together" do
+    for_each_case(&redirect/0, fn seed, {client, request} ->
+      assert Context.fit(fn _messages, _info -> {:redirect, client, request} end, [], @info) ==
+               {:redirect, client, request},
+             "seed #{seed}: a redirect to #{inspect(request.model)} was not returned as given"
     end)
   end
 
@@ -112,7 +123,25 @@ defmodule AgentCall.ContextFitPropertyTest do
     Enum.random([nil, [], List.duplicate(:entry, :rand.uniform(3))])
   end
 
+  defp redirect do
+    {%LlmCall.Client{
+       base_url: Enum.random(["http://127.0.0.1:1", "https://api.example.com"]),
+       headers: Enum.random([[], [{"x-test", "1"}]]),
+       timeout: Enum.random([1_000, 60_000])
+     }, valid_request()}
+  end
+
+  defp valid_request do
+    %LlmCall.Request{
+      model: Enum.random(["small", "large"]),
+      messages: valid_messages(),
+      tools: List.wrap(entries())
+    }
+  end
+
   defp malformed_answer do
+    request = valid_request()
+
     Enum.random([
       [],
       :ok,
@@ -128,7 +157,13 @@ defmodule AgentCall.ContextFitPropertyTest do
       {:stop},
       {:stop, :reason, :extra},
       {:answer, :x},
-      {:cont, :messages}
+      {:cont, :messages},
+      {:redirect},
+      {:redirect, :not_a_client, request},
+      {:redirect, %LlmCall.Client{}, :not_a_request},
+      {:redirect, %LlmCall.Client{}, %{request | messages: []}},
+      {:redirect, %LlmCall.Client{}, %{request | messages: [:not_a_message]}},
+      {:redirect, %LlmCall.Client{}, %{request | tools: :not_a_list}}
     ])
   end
 

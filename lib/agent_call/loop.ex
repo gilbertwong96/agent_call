@@ -206,6 +206,9 @@ defmodule AgentCall.Loop do
       {:ok, messages, entries} ->
         narrow_tools(state, messages, entries)
 
+      {:redirect, client, request} ->
+        redirect(state, client, request)
+
       {:stop, reason} ->
         finish(
           state,
@@ -258,17 +261,54 @@ defmodule AgentCall.Loop do
   defp validate_narrowed(request, lowered) do
     %{request | tools: lowered, messages: []}
     |> Checkpoint.validate_live()
-    |> validation_error()
+    |> validation_error("tool set")
   end
 
-  defp validation_error(:ok), do: :ok
+  defp validation_error(:ok, _label), do: :ok
 
-  defp validation_error({:error, reason}) do
-    {:error, %Error{kind: :configuration, message: "tool set is invalid: #{inspect(reason)}"}}
+  defp validation_error({:error, reason}, label) do
+    {:error, %Error{kind: :configuration, message: "#{label} is invalid: #{inspect(reason)}"}}
   end
 
   defp apply_tool_set(state, entries, tools) do
     %{state | tools: tools, request: %{state.request | tools: entries}}
+  end
+
+  # A redirect replaces the client and the request the run was called with, so
+  # its entries have to become a dispatch map that the request agrees with — the
+  # same invariant narrowing keeps. The redirected request is what `Pending` and
+  # `Checkpoint` store, which is why a resume continues it and why the entries
+  # are lowered first: a `%AgentCall.RuntimeTool{}` is neither encodable by
+  # `llm_call` nor storable in a record.
+  defp redirect(state, client, request) do
+    with {:ok, tools, lowered} <- Dispatch.map(request.tools),
+         :ok <- validate_redirected(request, lowered) do
+      # A name the run or an earlier redirect already supplied a runner for keeps
+      # it, so a redirect that names a runtime tool by its spec still runs it.
+      tools = Dispatch.rebind(tools, Map.merge(state.declared, state.tools))
+
+      state = %{
+        state
+        | client: client,
+          request: %{request | tools: lowered},
+          tools: tools,
+          declared: Map.merge(state.declared, tools)
+      }
+
+      # Emitted even when the messages are unchanged: the model may have changed,
+      # and that is what a renderer relabels to.
+      notify_context(state, request.messages)
+
+      cancel_or_prompt(%{state | messages: request.messages})
+    else
+      {:error, %Error{}} = error -> finish(state, error)
+    end
+  end
+
+  defp validate_redirected(request, lowered) do
+    %{request | tools: lowered}
+    |> Checkpoint.validate_live()
+    |> validation_error("redirected request")
   end
 
   defp cancel_or_prompt(state) do
@@ -347,14 +387,18 @@ defmodule AgentCall.Loop do
 
   defp apply_context(state, messages) do
     if messages != state.messages do
-      notify(state, %Event{
-        type: :context_updated,
-        step: state.step,
-        data: %{before: length(state.messages), after: length(messages)}
-      })
+      notify_context(state, messages)
     end
 
     %{state | messages: messages}
+  end
+
+  defp notify_context(state, messages) do
+    notify(state, %Event{
+      type: :context_updated,
+      step: state.step,
+      data: %{before: length(state.messages), after: length(messages), model: state.request.model}
+    })
   end
 
   defp request_turn(state) do

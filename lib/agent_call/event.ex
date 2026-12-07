@@ -23,6 +23,12 @@ defmodule AgentCall.Event do
   original set. It is the set the loop will also dispatch, so a name missing
   here is a name the model cannot call.
 
+  `:context_updated` precedes `:step_started` when the policy replaced the
+  transcript or redirected the run: `%{before: non_neg_integer, after:
+  non_neg_integer, model: String.t()}`. `model` is the model the next request
+  goes to, which a redirect may have changed — it is what a renderer relabels
+  to.
+
   `:checkpoint` is emitted after every completed tool turn, after all its
   `:tool_result` events and before the next turn's `:context_updated` or
   `:step_started`. Its `step` is the completed turn and its data is

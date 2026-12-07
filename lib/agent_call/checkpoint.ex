@@ -6,6 +6,8 @@ defmodule AgentCall.Checkpoint do
   model-visible transcript after the turn's tool results, the completed model
   turns in `steps`, the completed tool calls in `tool_calls`, and the
   accumulated and last-turn usage. The next model request is step `steps + 1`.
+  A `context:` redirect stores the request it chose in `request` and not its
+  client, which is why `resume_checkpoint/3` still takes one.
   Unlike `AgentCall.Pending` there is no approval/input payload, no partial turn
   and no response: a pause is a `Pending` and a final answer is an
   `AgentCall.Result`.
