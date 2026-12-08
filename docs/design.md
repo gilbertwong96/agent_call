@@ -2189,8 +2189,12 @@ bump and no publish. This section extends §9, §15–§21.
 An agent often needs a sub-agent: the outer model calls one tool, that tool runs
 a complete inner `AgentCall.run/3`, and the inner final answer comes back as the
 outer tool result. The helper is a function, not a process and not a second
-runtime. The inner run executes synchronously in the outer tool's task; the outer
-loop still returns its four outcomes.
+runtime. The inner run executes synchronously wherever the outer dispatcher runs
+the tool — inline in the outer loop's process at the default `max_concurrency:
+1`, and in a `Task.async_stream/3` worker above it — so an inner `on_event:` or
+`provider_on_event:` observes in that process, and a callback that relies on
+process-local state is the caller's responsibility; the outer loop still returns
+its four outcomes.
 
 ### 24.2 API
 
@@ -2231,7 +2235,8 @@ forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
 are re-supplied on every inner resume, and so are `provider_on_event:` and
 `tools:` when the inner request declares a `%AgentCall.RuntimeTool{}`: the helper
 re-supplies the request's own entries, because a stored inner request carries
-their specs only (§11.1).
+their specs only (§11.1). An inner `provider_on_event:` observes in the process
+the inner loop runs in, as §24.1 says.
 
 A tool module is ordinary `ToolCall` code:
 

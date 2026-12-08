@@ -338,6 +338,31 @@ defmodule AgentCall.TestTools do
     end
   end
 
+  defmodule StreamingResearchAgent do
+    @moduledoc """
+    A sub-agent tool whose inner run streams and observes the provider's raw events.
+
+    The observer sends to the process the inner loop runs in, which at the
+    default `max_concurrency: 1` is the caller's own process.
+    """
+
+    use ToolCall
+
+    @doc """
+    Research a topic with a streamed sub-agent.
+
+    ## Parameters
+      * `topic` - the topic to research
+    """
+    @spec research(topic :: String.t()) :: {:ok, String.t()} | {:error, tuple()}
+    def research(topic) do
+      AgentCall.TestTools.SubAgent.run(topic,
+        stream: true,
+        provider_on_event: fn event -> send(self(), {:raw, event}) end
+      )
+    end
+  end
+
   defmodule GatedResearchAgent do
     @moduledoc "A sub-agent tool the outer loop pauses for approval."
 

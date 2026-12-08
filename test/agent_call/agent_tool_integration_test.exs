@@ -13,7 +13,7 @@ defmodule AgentCall.AgentToolIntegrationTest do
   use ExUnit.Case, async: false
 
   alias AgentCall.{Event, Fixtures, Pending, Result, TestHTTPServer, TestProvider, TestTools}
-  alias LlmCall.{Content, Message, Request, ToolResult}
+  alias LlmCall.{Content, Message, Request, StreamEvent, ToolResult}
 
   @events [
     [:agent_call, :run, :start],
@@ -87,6 +87,50 @@ defmodule AgentCall.AgentToolIntegrationTest do
                metadata.run_id == "outer-run",
                do: metadata
              )
+  end
+
+  test "an inner streamed run forwards provider_on_event and the outer observer sees the outer loop only" do
+    TestHTTPServer.put_responses([
+      outer_call("research", %{"topic" => "elixir"}),
+      stream(Fixtures.openai_chat_text_stream(["inner ", "answer"])),
+      response(Fixtures.openai_chat_text("outer final"))
+    ])
+
+    parent = self()
+    on_event = fn event -> send(parent, {:event, event}) end
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(
+               TestProvider.for_test(),
+               outer_request([TestTools.StreamingResearchAgent]),
+               run_id: "outer-run",
+               on_event: on_event
+             )
+
+    assert LlmCall.Response.text(result.response) == "outer final"
+
+    assert [_, _, %Message{role: :user, content: [tool_result]}, _] = result.transcript
+    assert %ToolResult{name: "research", content: "inner answer", is_error: false} = tool_result
+
+    # The inner run streamed, so the inner turn's raw provider events reached the
+    # forwarded observer in order.
+    assert Enum.map(raw_events(), & &1.type) == [
+             :text_delta,
+             :text_delta,
+             :message_delta,
+             :message_delta,
+             :message_stop
+           ]
+
+    # The outer observer is untouched: it reports the outer loop, whose tool
+    # phase is one call.
+    outer_events = events()
+    outer_types = Enum.map(outer_events, & &1.type)
+
+    assert hd(outer_types) == :run_started
+    assert List.last(outer_types) == :finished
+    assert Enum.count(outer_types, &(&1 == :tool_result)) == 1
+    refute Enum.any?(outer_events, &(&1.type in [:text_delta, :thinking_delta]))
   end
 
   test "an outer gated agent tool pauses and runs the inner agent only after resume" do
@@ -311,6 +355,14 @@ defmodule AgentCall.AgentToolIntegrationTest do
     end
   end
 
+  defp raw_events do
+    receive do
+      {:raw, %StreamEvent{} = event} -> [event | raw_events()]
+    after
+      0 -> []
+    end
+  end
+
   defp outer_request(tools) do
     %Request{
       model: "test",
@@ -327,5 +379,9 @@ defmodule AgentCall.AgentToolIntegrationTest do
 
   defp response(body) do
     {:ok, %{status: 200, headers: [{"content-type", "application/json"}], body: body}}
+  end
+
+  defp stream(body) do
+    {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
   end
 end

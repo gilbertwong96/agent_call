@@ -27,8 +27,9 @@ defmodule AgentCall.OptionMatrixTest do
         max_steps <- [1, :infinity],
         tool_set <- [:module, :runtime, :spec],
         cancel <- [nil, :turn, :stream],
-        prompt <- [nil, :turn] do
-      label = {stream, max_steps, tool_set, cancel, prompt}
+        prompt <- [nil, :turn],
+        provider <- [nil, :observer] do
+      label = {stream, max_steps, tool_set, cancel, prompt, provider}
 
       TestHTTPServer.reset()
 
@@ -39,7 +40,8 @@ defmodule AgentCall.OptionMatrixTest do
           stream: stream,
           max_steps: max_steps,
           cancel_when: cancel_policy(cancel),
-          prompt: prompt_policy(prompt)
+          prompt: prompt_policy(prompt),
+          provider_on_event: provider_policy(provider)
         ]
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
@@ -98,6 +100,12 @@ defmodule AgentCall.OptionMatrixTest do
       _info -> :cont
     end
   end
+
+  # The matrix checks that a combination keeps its outcome shape, so the observer
+  # observes nothing: whether an event reached it is
+  # `AgentCall.ProviderOnEventTest`'s business.
+  defp provider_policy(nil), do: nil
+  defp provider_policy(:observer), do: fn _event -> :ok end
 
   defp request(tool_set) do
     %Request{

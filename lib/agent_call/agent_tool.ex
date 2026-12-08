@@ -6,8 +6,10 @@ defmodule AgentCall.AgentTool do
   `run/4`. The helper appends `input` to the caller's request, runs
   `AgentCall.run/3`, and maps the inner outcome to a text result or a tagged
   error. It is a synchronous function: it creates no process, stores no state
-  and derives no tool schema. It runs in the outer tool's task, so it may block
-  that task; the outer `tool_opts[:timeout]` bounds it.
+  and derives no tool schema. It runs wherever the outer dispatcher runs the
+  tool: inline in the outer loop's process at the default `max_concurrency: 1`,
+  and in a `Task.async_stream/3` worker above it, so it may block that process;
+  the outer `tool_opts[:timeout]` bounds it.
 
   `input` is a string, which becomes one user `LlmCall.Message`, or a list of
   messages appended to `request.messages`. Any other input is
@@ -26,7 +28,10 @@ defmodule AgentCall.AgentTool do
   is ignored. `on_event:` is forwarded to every inner run and resume, and the
   inner `run_id:` is supplied only to the first run. `provider_on_event:` is
   forwarded the same way, so an inner streamed turn keeps observing the
-  provider's raw events.
+  provider's raw events. Both observers run in the process the inner loop runs
+  in, which is the outer loop's process at the default `max_concurrency: 1` and
+  a worker task above it, so a callback that relies on process-local state is
+  the caller's responsibility.
 
   An inner request may declare `%AgentCall.RuntimeTool{}` entries. The helper
   re-supplies them on every inner resume, because a stored inner request carries
