@@ -4,8 +4,8 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.2.0`, published 2026-12-01 (§17). `0.3.0` is prepared
-from the work in §18 and not yet published.
+Current release line: `0.3.0`, published 2026-12-07 (§18). `0.4.0` is prepared
+from the work in §19 and not yet published.
 
 ## 1. Where this stands
 
@@ -17,8 +17,10 @@ from the work in §18 and not yet published.
 - `0.2.0` is on Hex (2026-12-01): runtime tools, a cancel inside a streamed turn,
   `max_steps: :infinity`, `id`/`model` on a streamed turn, and the `llm_call ~>
   0.5.0` floor (§17).
-- `0.3.0` is prepared and unpublished (§18): `context:` may return
-  `{:redirect, client, request}` and keep one run.
+- `0.3.0` is on Hex (2026-12-07): `context:` may return
+  `{:redirect, client, request}` and keep one run (§18).
+- `0.4.0` is prepared and unpublished (§19): `provider_on_event:` observes the
+  provider's raw stream.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -331,5 +333,19 @@ outcome type and the event contract keep their shape; the event payload gains a
 | 2 | **Release.** CHANGELOG, README, design §9.7/§10/§9.6, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.3.0`; publish follows this record. |
 
 Slice 1 is delivered and slice 2 is prepared: the tree is `0.3.0` and the
+release checks pass. The tag, the Hex publish and the GitHub release follow this
+record.
+
+## 19. 0.4.0 — the provider's raw stream
+
+Issue #3. Additive: one new run option, `provider_on_event:`. `run/3`'s options,
+the outcome type and the event contract keep their shape.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **`provider_on_event:`.** Validated like `on_event:`; forwarded to `LlmCall.stream/3` as its `on_event:`, isolated so a failing observer cannot change the run; accepted and inert with `stream: false`; forwarded to inner runs and resumes by `AgentCall.AgentTool`. | A streamed run's raw events arrive in order beside an unchanged `on_event:`; `resume/3` and `resume_checkpoint/3` keep observing; a raise, throw or exit leaves the outcome and transcript untouched; a return value cannot filter an event; a `cancel_when:` halt ends the observations; a non-function is a `:configuration` error before the request; the non-streamed read is never handed a key `complete/3` refuses. |
+| 2 | **Release.** CHANGELOG, README, design §9.1/§9.5/§9.6/§16/§24/§25.5, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.4.0`; publish follows this record. |
+
+Slice 1 is delivered and slice 2 is prepared: the tree is `0.4.0` and the
 release checks pass. The tag, the Hex publish and the GitHub release follow this
 record.

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-08
+
 ### Added
 
 - `provider_on_event:` observes the provider's raw stream: a 1-arity function
