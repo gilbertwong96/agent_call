@@ -286,6 +286,21 @@ order from `complete/3`. The outcome keeps its four shapes; `response.id`,
 `response.model` and `response.raw` are `nil` because a stream does not carry
 them.
 
+`provider_on_event:` watches the provider's own stream, one layer below
+`on_event:`: a 1-arity function over `LlmCall.StreamEvent`, forwarded to
+`LlmCall.stream/3` as its `on_event:`, so it fires only with `stream: true`. It
+sees every event before the stream is reduced, is observe-only, and a raise,
+throw or exit in it is caught and ignored — it cannot change the request, the
+transcript, the outcome or the step budget.
+
+```elixir
+AgentCall.run(client, request,
+  stream: true,
+  on_event: fn event -> IO.inspect(event.type) end,
+  provider_on_event: fn event -> IO.inspect(event.type) end
+)
+```
+
 ### Context
 
 `context:` runs before every request, after the step-budget check. It may pass the

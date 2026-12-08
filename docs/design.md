@@ -401,6 +401,7 @@ carries, and cannot offer a tool the request does not name (§9.5).
 | `max_result_bytes:` | `8_192` | Cap on a rendered tool result before truncation is marked. |
 | `format_result:` | `&__MODULE__.default_format/2` | `(term() -> String.t())` or `(term(), non_neg_integer() -> String.t())` for a tool's return value. |
 | `on_event:` | `nil` | `(AgentCall.Event.t() -> any())`, observe-only; see §9.6. |
+| `provider_on_event:` | `nil` | `(LlmCall.StreamEvent.t() -> any())`, observe-only: the provider's raw stream, forwarded to `LlmCall.stream/3` as `on_event:`, so it fires only with `stream: true`; see §9.6. |
 | `context:` | `nil` | `(messages, AgentCall.Context.info() -> AgentCall.Context.decision())`, called before each request; may also replace the tool entries for the turn or redirect the run at another client and request; see §9.7. |
 | `prompt:` | `nil` | `(AgentCall.Input.info() -> :cont \| {:ask, term()})`, caller/policy prompts at the turn or tool boundary; see §22. |
 | `codec:` / `headers:` | — | Forwarded. These are the only two options `LlmCall.complete/3` accepts. |
@@ -410,7 +411,8 @@ reject it as a `:validation` error attributed to the provider, which reads as th
 wrong thing. `max_steps:` must be a positive integer or `:infinity`,
 `max_concurrency:` a positive integer,
 `max_result_bytes:` a non-negative one, `format_result:` a 1- or 2-arity function,
-`on_event:` a 1-arity function or `nil`, `cancel_when:` a 1-arity function or
+`on_event:` a 1-arity function or `nil`, `provider_on_event:` a 1-arity function
+or `nil`, `cancel_when:` a 1-arity function or
 `nil`, `run_id:` a non-empty string or `nil`, and `stream:` a boolean; anything
 else is a `:configuration` error. `context:` must be a 2-arity function or
 `nil`; `prompt:` must be a 1-arity function or `nil`. `timeout:` is not a call
@@ -596,8 +598,8 @@ One error type at the boundary:
 (`:granted | :denied`) or `input:` (`{:answer, term} | {:cancel, term}`),
 matching `pending.kind`, plus whichever of `max_steps:`, `max_concurrency:`,
 `cancel_when:`, `stream:`, `tool_opts:`, `max_result_bytes:`, `format_result:`,
-`on_event:`, `context:`, `prompt:`, `codec:`, `headers:` and `tools:` the
-continued run needs. A missing, duplicated or wrong-kind decision is a
+`on_event:`, `provider_on_event:`, `context:`, `prompt:`, `codec:`, `headers:` and
+`tools:` the continued run needs. A missing, duplicated or wrong-kind decision is a
 `:configuration` error before anything runs.
 
 `tools:` re-supplies the runtime tools the paused run declared (§11.1). The
@@ -701,6 +703,32 @@ process is reached by `send/2` or PubSub, not by a blocking call. The library
 adds no queue, no process and no backpressure, so a slow observer slows the loop.
 `run/3` is synchronous; a product that must stay responsive runs it in a `Task`
 or a job and lets the observer hand events to the UI process.
+
+`provider_on_event:` is the provider's own stream, one layer below those events.
+It is a 1-arity function over `%LlmCall.StreamEvent{}`, forwarded as
+`LlmCall.stream/3`'s `on_event:`, so `llm_call`'s contract applies unchanged: it
+runs for every event before the stream's reducer — including events flushed by
+`finish_stream/2` — its return value is ignored, it cannot filter or replace an
+event, and it is not called after the reducer halts. It fires only with
+`stream: true`; the other reading mode calls `LlmCall.complete/3`, which takes no
+hook, so the option is accepted and inert rather than refused, and one option
+list survives toggling `stream:`. The two reading modes get their own call
+options for that reason: the non-streaming one is handed `codec:` and `headers:`
+only, so a key `complete/3` refuses can never reach it.
+
+It is observe-only in the strict sense: it sees events before normalization, so
+an in-band rate-limit signal, a provider-specific delta or a wire that disagrees
+with the codec can be watched without giving the callback control. It cannot
+change the request, the transcript, the outcome or the step budget — those are
+`context:` and `cancel_when:`. An exception, throw or exit from it is caught and
+ignored, as `on_event:`'s is: forwarded raw, `llm_call` would report it as a
+`:transport` failure, blame the provider for the caller's bug and discard the
+turn, which is exactly the outcome change an observer must not have. Each event
+is caught on its own, so a callback that fails on one event is still called for
+the next one and the failure stays silent — a `Process.exit(self(), :kill)` is
+the exception no `catch` reaches, and it ends the run it is called from.
+`AgentCall.AgentTool` forwards it to every inner run and resume, like
+`on_event:`.
 
 `step` is the model turn the event belongs to; it is `nil` on `:run_started` and
 `:finished`.
@@ -1261,7 +1289,18 @@ The suite must not need a live API. A local fixture server per codec, as
   and that `:finished` appears once and last.
 - **Observer safety:** an `on_event:` function that raises does not change the
   outcome, and a stub tool records its invocation to prove
-  `:tool_call_started` arrives before the side effect.
+  `:tool_call_started` arrives before the side effect. The same holds for
+  `provider_on_event:`: a raise, throw or exit leaves the outcome and transcript
+  unchanged.
+- **Provider observation:** with `stream: true`, `provider_on_event:` sees the
+  provider's raw events in order beside an unchanged `on_event:`; its return
+  value cannot filter or replace an event; a `cancel_when:` halt ends the
+  observations with the read; `resume/3` and `resume_checkpoint/3` accept it and
+  keep observing; `nil` forwards no hook, and a non-function is a
+  `:configuration` error before the request.
+- **Reading-mode separation:** `stream: false` with `provider_on_event:` runs the
+  turn and observes nothing, and the keyword `complete/3` receives carries no key
+  it refuses.
 - **Delta gating:** no `:text_delta` or `:thinking_delta` with `stream: false`;
   deltas arrive in order with `stream: true`.
 - **Resume events:** `:run_started` carries `resumed?: true`, step numbering
@@ -2178,8 +2217,8 @@ and tools; the caller decides whether it starts from an empty history.
 
 `opts` are the inner `AgentCall.run/3` options (`max_steps:`, `stream:`,
 `tool_opts:`, `max_result_bytes:`, `format_result:`, `context:`, `prompt:`,
-`on_event:`, `cancel_when:`, `max_concurrency:`, `codec:`, `headers:`,
-`run_id:`), plus two helper-only keys:
+`on_event:`, `provider_on_event:`, `cancel_when:`, `max_concurrency:`, `codec:`,
+`headers:`, `run_id:`), plus two helper-only keys:
 
 - `on_pending:` — a 1-arity control callback or `nil`; see §24.3.
 - `on_result:` — a 1-arity observation callback for the inner terminal
@@ -2189,9 +2228,10 @@ The helper-only keys are not forwarded to `AgentCall.run/3`. `run_id:` is
 forwarded only to the first run; `resume/3` uses the pending id. `on_event:`,
 `context:`, `prompt:`, `cancel_when:`, `tool_opts:`, `format_result:`,
 `max_result_bytes:`, the step/stream/parallel options and `codec:`/`headers:`
-are re-supplied on every inner resume, and so is `tools:` when the inner request
-declares a `%AgentCall.RuntimeTool{}`: the helper re-supplies the request's own
-entries, because a stored inner request carries their specs only (§11.1).
+are re-supplied on every inner resume, and so are `provider_on_event:` and
+`tools:` when the inner request declares a `%AgentCall.RuntimeTool{}`: the helper
+re-supplies the request's own entries, because a stored inner request carries
+their specs only (§11.1).
 
 A tool module is ordinary `ToolCall` code:
 
@@ -2507,7 +2547,8 @@ request and the tool map before emitting any event; a malformed checkpoint is a
   its `Result`/`Event`s carry the checkpoint's `run_id`.
 - `context:`, `prompt:`, `cancel_when:`, `max_steps:`, `stream:`, `tool_opts:`,
   `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`,
-  `headers:` and `on_event:` are re-supplied; none is stored in the checkpoint.
+  `headers:`, `on_event:` and `provider_on_event:` are re-supplied; none is
+  stored in the checkpoint.
   The context policy runs before the next request; the prompt policy can pause;
   the cancel policy is checked at the next turn entry.
 - The next request uses `checkpoint.transcript`; the completed tool results are

@@ -24,7 +24,9 @@ defmodule AgentCall.AgentTool do
   callback, an inner pause is `{:error, {:pending, kind}}`. `on_result:`
   observes an inner terminal `%AgentCall.Result{}`; a failure in that observer
   is ignored. `on_event:` is forwarded to every inner run and resume, and the
-  inner `run_id:` is supplied only to the first run.
+  inner `run_id:` is supplied only to the first run. `provider_on_event:` is
+  forwarded the same way, so an inner streamed turn keeps observing the
+  provider's raw events.
 
   An inner request may declare `%AgentCall.RuntimeTool{}` entries. The helper
   re-supplies them on every inner resume, because a stored inner request carries

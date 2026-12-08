@@ -36,6 +36,7 @@ defmodule AgentCall.OptionsPropertyTest do
     :max_result_bytes,
     :format_result,
     :on_event,
+    :provider_on_event,
     :context,
     :prompt,
     :cancel_when,
@@ -286,6 +287,7 @@ defmodule AgentCall.OptionsPropertyTest do
   defp valid_value(:max_result_bytes), do: Enum.random([0, 8_192])
   defp valid_value(:format_result), do: &__MODULE__.render/1
   defp valid_value(:on_event), do: Enum.random([nil, &__MODULE__.event/1])
+  defp valid_value(:provider_on_event), do: Enum.random([nil, &__MODULE__.provider_event/1])
   defp valid_value(:context), do: Enum.random([nil, &__MODULE__.context/2])
   defp valid_value(:prompt), do: Enum.random([nil, &__MODULE__.prompt/1])
   defp valid_value(:cancel_when), do: Enum.random([nil, &__MODULE__.cancel/1])
@@ -305,6 +307,7 @@ defmodule AgentCall.OptionsPropertyTest do
   defp invalid_values(:max_result_bytes), do: [-1, 1.0, :infinity, nil]
   defp invalid_values(:format_result), do: [fn -> :ok end, fn _a, _b, _c -> :ok end, :render, nil]
   defp invalid_values(:on_event), do: [fn _a, _b -> :ok end, :event, 1]
+  defp invalid_values(:provider_on_event), do: [fn _a, _b -> :ok end, :provider_event, 1]
   defp invalid_values(:context), do: [fn _a -> :ok end, :context, 1]
   defp invalid_values(:prompt), do: [fn _a, _b -> :ok end, :prompt, 1]
   defp invalid_values(:cancel_when), do: [fn _a, _b -> :ok end, :cancel, 1]
@@ -351,6 +354,9 @@ defmodule AgentCall.OptionsPropertyTest do
 
   @doc false
   def event(_event), do: :ok
+
+  @doc false
+  def provider_event(_event), do: :ok
 
   @doc false
   def context(_messages, _info), do: {:cont, []}

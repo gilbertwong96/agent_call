@@ -75,6 +75,17 @@ defmodule AgentCall do
   caller's responsibility; `on_event:` stays in the loop's process. `run_id:`
   is the run's correlation id, generated when omitted.
 
+  `provider_on_event:` observes the provider's own stream: a 1-arity function
+  over `%LlmCall.StreamEvent{}`, forwarded to `LlmCall.stream/3` as `on_event:`,
+  so it fires only with `stream: true` and is inert otherwise — the non-streaming
+  read is handed `codec:` and `headers:` only. It is observe-only
+  in the strictest sense: it runs before the stream's reducer, its return value
+  is ignored, it cannot filter or replace an event, and a raise, throw or exit
+  from it is caught and ignored, so it cannot change the request, the transcript,
+  the outcome or the step budget. Each event is caught on its own, so a callback
+  that always fails keeps being called and keeps failing silently.
+  `on_event:` is the loop's decoded event stream; this is the raw one below it.
+
   The request's exact fields, its nested `messages`/`tools` shapes and every
   `Message`/content part are checked before the first event; an improper list, a
   non-`Message` entry, a fake nested struct or another malformed request is a
@@ -164,6 +175,8 @@ defmodule AgentCall do
 
   Options are those of `run/3` plus the required decision; `on_event:` observes
   the resumed run, which starts with `:run_started(resumed?: true)`.
+  `provider_on_event:` keeps observing the provider's raw stream on every
+  streamed turn the resume reads.
 
   `tools:` re-supplies the `%AgentCall.RuntimeTool{}` entries the paused run
   declared. The stored request carries their specs only, so a resume without it
@@ -226,7 +239,8 @@ defmodule AgentCall do
 
   `context:`, `prompt:`, `cancel_when:`, `max_steps:`, `stream:`, `tool_opts:`,
   `max_result_bytes:`, `format_result:`, `max_concurrency:`, `codec:`, `headers:`,
-  `on_event:` and `tools:` are re-supplied; none is stored in the checkpoint.
+  `on_event:`, `provider_on_event:` and `tools:` are re-supplied; none is stored
+  in the checkpoint.
   `tools:` carries the runtime tools' runners, which a checkpoint cannot hold
   (see `resume/3`). A pause
   after a resume is a normal `%AgentCall.Pending{}`, answered with `resume/3`;

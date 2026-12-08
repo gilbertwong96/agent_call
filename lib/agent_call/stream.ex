@@ -29,6 +29,10 @@ defmodule AgentCall.Stream do
   protocol terminator — is an `:llm` error carrying the `%LlmCall.Error{}` in
   `cause`; no response is invented for it.
 
+  `provider_on_event:` is forwarded to `LlmCall.stream/3` as its `on_event:`, so
+  it sees every event before the fold below. `Options` isolates it, and it cannot
+  change what this module assembles.
+
   A `cancel_when:` policy that asks to stop while the turn is being read halts
   the fold, which closes the connection (`LlmCall.Stream` guarantees that for a
   halting reducer and skips `finish_stream/2`). The turn answers with what
@@ -69,7 +73,7 @@ defmodule AgentCall.Stream do
   end
 
   defp read(client, request, config, step) do
-    case LlmCall.stream(client, request, Options.call_options(config)) do
+    case LlmCall.stream(client, request, Options.stream_options(config)) do
       {:ok, %LlmCall.Stream{} = stream} ->
         fold(stream, initial(client, request, config, step))
 

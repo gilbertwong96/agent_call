@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `provider_on_event:` observes the provider's raw stream: a 1-arity function
+  over `%LlmCall.StreamEvent{}`, forwarded to `LlmCall.stream/3` as its
+  `on_event:` by `run/3`, `resume/3` and `resume_checkpoint/3`. It fires only
+  with `stream: true`, sees every event before the stream's reducer, and cannot
+  change the request, the transcript, the outcome or the step budget: a raise,
+  throw or exit in it is caught and ignored, as `on_event:`'s is. `on_event:`
+  remains the loop's decoded event stream.
+
 ## 0.3.0 - 2026-12-07
 
 ### Added

@@ -14,6 +14,7 @@ defmodule AgentCall.OptionsTest do
       assert options.max_result_bytes == 8_192
       assert is_function(options.format_result, 2)
       assert is_nil(options.on_event)
+      assert is_nil(options.provider_on_event)
       assert is_nil(options.context)
       assert is_nil(options.prompt)
       assert is_nil(options.cancel_when)
@@ -31,6 +32,7 @@ defmodule AgentCall.OptionsTest do
       prompt = fn _info -> :cont end
       cancel_when = fn _info -> :cont end
       on_event = &send(self(), &1)
+      provider_on_event = fn event -> send(self(), {:raw, event}) end
 
       assert {:ok, options} =
                Options.run(
@@ -41,6 +43,7 @@ defmodule AgentCall.OptionsTest do
                  max_result_bytes: 0,
                  format_result: format,
                  on_event: on_event,
+                 provider_on_event: provider_on_event,
                  context: context,
                  prompt: prompt,
                  cancel_when: cancel_when,
@@ -54,6 +57,7 @@ defmodule AgentCall.OptionsTest do
       assert options.max_result_bytes == 0
       assert options.format_result == format
       assert options.on_event == on_event
+      assert options.provider_on_event == provider_on_event
       assert options.context == context
       assert options.prompt == prompt
       assert options.cancel_when == cancel_when
@@ -95,6 +99,8 @@ defmodule AgentCall.OptionsTest do
             [max_result_bytes: nil],
             [format_result: :nope],
             [on_event: :nope],
+            [provider_on_event: :nope],
+            [provider_on_event: fn _event, _step -> :ok end],
             [context: :nope],
             [prompt: :nope],
             [prompt: fn _info, _state -> :cont end],

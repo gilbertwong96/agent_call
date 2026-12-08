@@ -20,6 +20,12 @@ defmodule AgentCall.Options do
   `resume/1` and `checkpoint/1` also accept `tools:`, the
   `%AgentCall.RuntimeTool{}` entries whose runners a stored request has lost.
   `run/1` does not: at run time the tools are the request's own.
+
+  `provider_on_event:` is the raw provider stream: it is forwarded to
+  `LlmCall.stream/3` as `on_event:` and fires only with `stream: true`, because
+  the other reading mode calls `LlmCall.complete/3`, which takes no hook. A
+  raise, throw or exit from it is caught and ignored, like `on_event:`: an
+  observer cannot change a run's outcome.
   """
 
   alias AgentCall.Error
@@ -32,6 +38,7 @@ defmodule AgentCall.Options do
     :max_result_bytes,
     :format_result,
     :on_event,
+    :provider_on_event,
     :context,
     :prompt,
     :cancel_when,
@@ -55,6 +62,7 @@ defmodule AgentCall.Options do
             max_result_bytes: 8_192,
             format_result: &AgentCall.default_format/2,
             on_event: nil,
+            provider_on_event: nil,
             context: nil,
             prompt: nil,
             cancel_when: nil,
@@ -76,6 +84,7 @@ defmodule AgentCall.Options do
           max_result_bytes: non_neg_integer(),
           format_result: (term() -> String.t()) | (term(), non_neg_integer() -> String.t()),
           on_event: (AgentCall.Event.t() -> any()) | nil,
+          provider_on_event: (LlmCall.StreamEvent.t() -> any()) | nil,
           context:
             ([LlmCall.Message.t()], AgentCall.Context.info() -> AgentCall.Context.decision())
             | nil,
@@ -135,12 +144,42 @@ defmodule AgentCall.Options do
   end
 
   @doc false
-  # `LlmCall.complete/3` and `LlmCall.stream/3` accept only these two options; the
-  # rest of `Options` is the loop's own and would be rejected as a provider
-  # validation error.
+  # `LlmCall.complete/3` accepts only these two options; the rest of `Options` is
+  # the loop's own and would be rejected as a provider validation error. The two
+  # reading modes get their own keyword because `stream/3` also accepts
+  # `on_event:`, and a key `complete/3` refuses must never reach it.
   @spec call_options(t()) :: keyword()
   def call_options(%__MODULE__{codec: codec, headers: headers}) do
     Enum.reject([codec: codec, headers: headers], fn {_key, value} -> is_nil(value) end)
+  end
+
+  @doc false
+  @spec stream_options(t()) :: keyword()
+  def stream_options(%__MODULE__{} = config) do
+    case observer(config.provider_on_event) do
+      nil -> call_options(config)
+      fun -> [{:on_event, fun} | call_options(config)]
+    end
+  end
+
+  # The provider observer is isolated here, at the seam that hands `llm_call` its
+  # options. Forwarded raw, a raise would surface as an `:llm` transport error,
+  # blame the provider for the caller's bug and discard the turn with its results.
+  # Isolation keeps the observer contract the loop already makes for `on_event:`.
+  # Each event is caught on its own, so a callback that always fails is still
+  # called for every later event.
+  defp observer(nil), do: nil
+
+  defp observer(fun) when is_function(fun, 1) do
+    fn event ->
+      try do
+        fun.(event)
+      rescue
+        _exception -> :ok
+      catch
+        _kind, _value -> :ok
+      end
+    end
   end
 
   defp validate(opts, allowed) do
@@ -230,6 +269,14 @@ defmodule AgentCall.Options do
 
   defp validate_value(:on_event, value) do
     {:error, configuration("on_event: must be a 1-arity function or nil, got: #{inspect(value)}")}
+  end
+
+  defp validate_value(:provider_on_event, value) when is_nil(value) or is_function(value, 1),
+    do: :ok
+
+  defp validate_value(:provider_on_event, value) do
+    {:error,
+     configuration("provider_on_event: must be a 1-arity function or nil, got: #{inspect(value)}")}
   end
 
   defp validate_value(:context, value) when is_nil(value) or is_function(value, 2), do: :ok
