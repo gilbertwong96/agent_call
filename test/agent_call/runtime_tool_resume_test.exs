@@ -22,7 +22,7 @@ defmodule AgentCall.RuntimeToolResumeTest do
     server = TestHTTPServer.start()
     on_exit(fn -> TestHTTPServer.stop(server) end)
 
-    {:ok, counter} = Agent.start_link(fn -> 0 end)
+    {:ok, counter} = Agent.start(fn -> 0 end)
     on_exit(fn -> if Process.alive?(counter), do: Agent.stop(counter) end)
     %{counter: counter}
   end

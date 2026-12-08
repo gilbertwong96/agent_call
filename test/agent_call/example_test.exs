@@ -62,7 +62,6 @@ defmodule AgentCall.ExampleTest do
 
   test "ThreadStore keeps the event history bounded" do
     {:ok, store} = Example.ThreadStore.start_link()
-    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
 
     for _ <- 1..101 do
       :ok = Example.ThreadStore.append(store, %AgentCall.Event{type: :run_started})
@@ -73,7 +72,6 @@ defmodule AgentCall.ExampleTest do
 
   test "Journal latest_checkpoint filters by run_id" do
     {:ok, store} = Example.Journal.start_link()
-    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
 
     :ok = Example.Journal.append(store, %{run_id: "run-a", type: :checkpoint, payload: :a})
     :ok = Example.Journal.append(store, %{run_id: "run-b", type: :checkpoint, payload: :b})
@@ -85,7 +83,6 @@ defmodule AgentCall.ExampleTest do
 
   test "Journal keeps the entry history bounded" do
     {:ok, store} = Example.Journal.start_link()
-    on_exit(fn -> if Process.alive?(store), do: Agent.stop(store) end)
 
     for index <- 1..1001 do
       :ok =
@@ -120,10 +117,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.ThreadStore.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     request = %Request{model: "deepseek-chat", messages: [user("checkpoint question")], tools: []}
 
@@ -164,10 +158,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.ThreadStore.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     :ok = Example.ThreadStore.seed(store, [user("What is the weather?")])
 
@@ -193,10 +184,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.ThreadStore.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     :ok = Example.ThreadStore.seed(store, [user("What is the weather?")])
     :ok = Example.ThreadStore.fail_next(store, :event)
@@ -219,10 +207,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.ThreadStore.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     :ok = Example.ThreadStore.seed(store, [user("What is the weather?")])
     :ok = Example.ThreadStore.fail_next(store, :result)
@@ -250,10 +235,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.Journal.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     :ok = Example.Journal.fail_next(store)
 
@@ -275,10 +257,7 @@ defmodule AgentCall.ExampleTest do
     server = TestHTTPServer.start()
     {:ok, store} = Example.Journal.start_link()
 
-    on_exit(fn ->
-      TestHTTPServer.stop(server)
-      if Process.alive?(store), do: Agent.stop(store)
-    end)
+    on_exit(fn -> TestHTTPServer.stop(server) end)
 
     :ok = Example.Journal.fail_next(store, :result)
 

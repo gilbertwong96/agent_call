@@ -3,8 +3,12 @@ defmodule AgentCall.SequencePropertyTest.Log do
 
   use Agent
 
+  # Unlinked on purpose: ExUnit ends the test process with a non-normal reason,
+  # which takes a linked agent down while `on_exit` is still running, so the
+  # stop below raced it and failed with `no process`. `on_exit` is then the only
+  # thing that ends the agent, which is what the stop expects.
   def start do
-    Agent.start_link(fn -> fresh() end, name: __MODULE__)
+    Agent.start(fn -> fresh() end, name: __MODULE__)
   end
 
   def stop, do: Agent.stop(__MODULE__)
