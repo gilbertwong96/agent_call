@@ -166,6 +166,21 @@ defmodule AgentCall.CheckpointValidationTest do
     assert {:error, {:request, _}} = Checkpoint.validate_live(request)
   end
 
+  test "a thinking part with a non-string id is refused by validate and load" do
+    message = %Message{role: :assistant, content: [%Content.Thinking{text: "t", id: "rs_1"}]}
+    record = checkpoint(transcript: [message])
+    assert Checkpoint.validate(record) == :ok
+    assert Checkpoint.validate_live(message) == :ok
+
+    bad_message = %Message{role: :assistant, content: [%Content.Thinking{text: "t", id: 123}]}
+    bad_record = checkpoint(transcript: [bad_message])
+    assert {:error, _} = Checkpoint.validate(bad_record)
+    assert {:error, {:message, _}} = Checkpoint.validate_live(bad_message)
+
+    envelope = :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: bad_record})
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
   test "a checkpoint with a raw system part round-trips and refuses a fun in its data" do
     request = %{request() | system: [%Content.Raw{data: %{"type" => "tool_addition"}}]}
     record = checkpoint(request: request)

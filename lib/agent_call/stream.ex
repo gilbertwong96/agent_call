@@ -5,15 +5,15 @@ defmodule AgentCall.Stream do
 
   With `stream: true` the loop reads each turn with `LlmCall.stream/3`; this
   module owns the parts `LlmCall.StreamAssembler` does not (design §13): text,
-  thinking with its signature, `Content.Raw` blocks, usage and the stop reason.
+  thinking with its signature and id, `Content.Raw` blocks, usage and the stop reason.
   The assembler supplies only the tool calls, built with the client's resolved
   JSON module so streamed arguments decode exactly as they do over
   `complete/3`, and `finish/1` closes any call still open when the stream ends.
 
   A thinking delta joins the block it opened only while that block is open; any
   other stream event closes it. A second thinking block therefore appends a new
-  `Content.Thinking{}` and its signature signs that block, even when another
-  part sits between the two.
+  `Content.Thinking{}` and its signature and id join that block, even when
+  another part sits between the two.
 
   Text and thinking are reported as `:text_delta` / `:thinking_delta` events as
   they arrive; `:step_finished` is the loop's and follows `finish/1`. `id` and
@@ -37,8 +37,9 @@ defmodule AgentCall.Stream do
   the fold, which closes the connection (`LlmCall.Stream` guarantees that for a
   halting reducer and skips `finish_stream/2`). The turn answers with what
   arrived: `assemble_truncated/1` drops every tool call, including ones the
-  assembler had already closed, and every thinking block without a signature,
-  because a transcript replayed with a dangling `tool_use` or an unsigned
+  assembler had already closed, every thinking block the turn's codec would
+  reject on replay, and a trailing thinking block carrying a provider id,
+  because a transcript replayed with a dangling `tool_use` or an unreplayable
   thinking block is rejected by the provider that produced it. `stop_reason`
   stays `:unknown` and `usage` is whatever the stream had reported, which for
   most providers is `nil`: the counters arrive at the end of a turn.
@@ -51,6 +52,18 @@ defmodule AgentCall.Stream do
   # The events a `cancel_when:` policy sees: token boundaries, not structural
   # ones, so a policy that answers `:cont` costs one call per token.
   @cancel_events [:text_delta, :thinking_delta, :tool_call_delta]
+
+  # What a truncated turn needs to keep a `Content.Thinking` part per codec:
+  # its text (Chat and Gemini encode an unsigned thought), its signature
+  # (Anthropic), its id (Responses), or nothing (Converse refuses the part).
+  @thinking_replay %{
+    LlmCall.Dialect.OpenAI.Chat => :text,
+    LlmCall.Dialect.Gemini.GenerateContent => :text,
+    LlmCall.Dialect.Gemini.Interactions => :text,
+    LlmCall.Dialect.Anthropic.Messages => :signature,
+    LlmCall.Dialect.OpenAI.Responses => :id,
+    LlmCall.Dialect.Bedrock.Converse => :never
+  }
 
   @doc """
   Reads `request` as a stream and returns the turn's response.
@@ -90,6 +103,9 @@ defmodule AgentCall.Stream do
       config: config,
       step: step,
       request: request,
+      # What the truncated turn can replay; `LlmCall.stream` selected this same
+      # codec from the client and options.
+      codec: resolve_codec(client, config),
       # What the provider announced before its first delta. A codec that cannot
       # know it emits the delta with both fields nil, so they stay nil here.
       id: nil,
@@ -101,7 +117,7 @@ defmodule AgentCall.Stream do
       calls: [],
       # The thinking block a `:thinking_delta` may still extend. Any other
       # stream event closes it, so a later block starts a new `Content.Thinking`
-      # instead of inheriting the previous block's signature.
+      # instead of inheriting the previous block's signature or id.
       open_thinking: :closed,
       usage: nil,
       # The response type uses `:unknown` for a stop reason the provider did not
@@ -109,6 +125,8 @@ defmodule AgentCall.Stream do
       stop_reason: :unknown
     }
   end
+
+  defp resolve_codec(client, %Options{codec: codec}), do: Client.codec(client, codec || :chat)
 
   defp fold(stream, acc) do
     stream
@@ -136,10 +154,16 @@ defmodule AgentCall.Stream do
   end
 
   # The assembler is never finished here: a halted read has no turn to close.
-  # What survives is what a provider accepts without the rest of the turn — text,
-  # and thinking that still carries the signature that makes it replayable.
+  # What survives is what the selected codec accepts without the rest of the
+  # turn — text and thinking its wire can replay. `acc.parts` is newest-first, so
+  # a trailing id-bearing thinking block is at the head and is dropped: OpenAI
+  # Responses refuses a reasoning item with no message or tool call after it.
   defp assemble_truncated(acc) do
-    content = acc.parts |> Enum.reverse() |> Enum.filter(&replayable?/1)
+    content =
+      acc.parts
+      |> Enum.filter(&replayable?(&1, acc.codec))
+      |> drop_trailing_reasoning()
+      |> Enum.reverse()
 
     %Response{
       id: acc.id,
@@ -150,9 +174,27 @@ defmodule AgentCall.Stream do
     }
   end
 
-  defp replayable?(%Content.Text{text: text}), do: text != ""
-  defp replayable?(%Content.Thinking{signature: signature}), do: is_binary(signature)
-  defp replayable?(_part), do: false
+  defp drop_trailing_reasoning([%Content.Thinking{id: id} | rest]) when is_binary(id),
+    do: drop_trailing_reasoning(rest)
+
+  defp drop_trailing_reasoning(parts), do: parts
+
+  defp replayable?(%Content.Text{text: text}, _codec), do: text != ""
+
+  defp replayable?(%Content.Thinking{} = thinking, codec),
+    do: thinking_replayable?(thinking, codec)
+
+  defp replayable?(_part, _codec), do: false
+
+  defp thinking_replayable?(%Content.Thinking{} = thinking, codec) do
+    case Map.get(@thinking_replay, codec) do
+      :text -> thinking.text != ""
+      :signature -> is_binary(thinking.signature)
+      :id -> is_binary(thinking.id)
+      :never -> false
+      nil -> is_binary(thinking.signature) or is_binary(thinking.id)
+    end
+  end
 
   # The policy is consulted on token boundaries only, after the delta is folded,
   # so the counters it sees describe exactly the content the truncated turn keeps.
@@ -215,9 +257,10 @@ defmodule AgentCall.Stream do
   # A signature arrives in its own delta, with no text of its own. It is joined
   # to the block it signs: a provider rejects a thinking block replayed without
   # its signature, so dropping it would make the turn unreplayable (§13). The
-  # block is keyed by the event index and stays open only across consecutive
-  # thinking deltas, so a block after another content part cannot absorb this
-  # one's text or signature.
+  # provider's id is merged the same way, because OpenAI Responses refuses a
+  # reasoning item without it. The block is keyed by the event index and stays
+  # open only across consecutive thinking deltas, so a block after another
+  # content part cannot absorb this one's text, signature or id.
   defp apply_event(
          %StreamEvent{
            type: :thinking_delta,
@@ -278,10 +321,11 @@ defmodule AgentCall.Stream do
   defp append_text(parts, text), do: [%Content.Text{text: text} | parts]
 
   # A delta extends the open block only when the stream event index matches and
-  # the block is still the most recent part. A signature with no block to join
-  # is dropped rather than attached to an earlier block: an empty thinking part
-  # would report a block the provider never sent, and a signature attached to
-  # the wrong block makes the transcript unreplayable.
+  # the block is still the most recent part. An empty-text delta (a bare
+  # signature or id) with no block to join is dropped rather than attached to an
+  # earlier block: an empty thinking part would report a block the provider
+  # never sent, and a signature or id attached to the wrong block makes the
+  # transcript unreplayable.
   # The block a delta extends is in the clause head because `{:open, index}` and a
   # `Content.Thinking` head always travel together: every other event closes the
   # block, so a delta that finds `{:open, index}` with another part in front is
@@ -295,7 +339,8 @@ defmodule AgentCall.Stream do
     block = %{
       block
       | text: block.text <> delta.text,
-        signature: delta.signature || block.signature
+        signature: delta.signature || block.signature,
+        id: delta.id || block.id
     }
 
     {[block | rest], {:open, index}}
@@ -305,7 +350,8 @@ defmodule AgentCall.Stream do
     do: {parts, :closed}
 
   defp append_thinking(parts, _open_thinking, index, %StreamDelta.Thinking{} = delta) do
-    {[%Content.Thinking{text: delta.text, signature: delta.signature} | parts], {:open, index}}
+    {[%Content.Thinking{text: delta.text, signature: delta.signature, id: delta.id} | parts],
+     {:open, index}}
   end
 
   # A call's `index` is the assembler's keying detail. `complete/3` leaves it

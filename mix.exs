@@ -20,7 +20,7 @@ defmodule AgentCall.MixProject do
       # product code; coverage tracks lib.
       test_coverage: [
         ignore_modules: [
-          ~r/^AgentCall\.(Fixtures|JournalStore|TestProvider|TestTools|TestHTTPServer|ThreadStore|Example)/
+          ~r/^AgentCall\.(ChatAliasCodec|Fixtures|JournalStore|TestProvider|TestTools|TestHTTPServer|ThreadStore|Example)/
         ]
       ],
       dialyzer: [

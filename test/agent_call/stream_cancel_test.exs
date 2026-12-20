@@ -83,6 +83,184 @@ defmodule AgentCall.StreamCancelTest do
     assert partial.content == [%Content.Text{text: "Hel"}]
   end
 
+  test "a truncated turn keeps an unsigned OpenAI Chat thinking block" do
+    TestHTTPServer.put_response(
+      stream(
+        Fixtures.openai_chat_stream([
+          Fixtures.openai_chat_delta_chunk(%{"reasoning_content" => "think"}),
+          Fixtures.openai_chat_delta_chunk(%{"content" => "done"})
+        ])
+      )
+    )
+
+    assert {:cancel, partial, :esc} = read(request(), after_text())
+
+    assert [
+             %Content.Thinking{text: "think", signature: nil, id: nil},
+             %Content.Text{text: "done"}
+           ] = partial.content
+
+    client = TestProvider.for_test()
+
+    transcript = [
+      %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+      %Message{role: :assistant, content: partial.content}
+    ]
+
+    assert {:ok, %LlmCall.EncodedRequest{}} =
+             LlmCall.encode(
+               LlmCall.Dialect.OpenAI.Chat,
+               %{request() | messages: transcript},
+               client.config
+             )
+  end
+
+  test "a truncated turn keeps an unsigned Gemini thinking block" do
+    TestHTTPServer.put_response(stream(Fixtures.gemini_thinking_stream("think", "done")))
+
+    assert {:cancel, partial, :esc} = read(request(), after_text(), codec: :gemini)
+
+    assert [
+             %Content.Thinking{text: "think", signature: nil, id: nil},
+             %Content.Text{text: "done"}
+           ] = partial.content
+
+    transcript = [
+      %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+      %Message{role: :assistant, content: partial.content}
+    ]
+
+    assert {:ok, %LlmCall.EncodedRequest{}} =
+             LlmCall.encode(
+               LlmCall.Dialect.Gemini.GenerateContent,
+               %{request() | messages: transcript},
+               TestProvider.for_test().config
+             )
+  end
+
+  test "a truncated turn keeps an unsigned Gemini Interactions thinking block" do
+    TestHTTPServer.put_response(
+      stream(Fixtures.gemini_interactions_thinking_stream("think", "done"))
+    )
+
+    client = TestProvider.for_test()
+
+    client = %{
+      client
+      | codecs: Map.put(client.codecs, :gemini_interactions, LlmCall.Dialect.Gemini.Interactions)
+    }
+
+    {:ok, config} =
+      Options.run(stream: true, cancel_when: after_text(), codec: :gemini_interactions)
+
+    assert {:cancel, partial, :esc} = Stream.run(client, request(), config, 1)
+
+    assert [
+             %Content.Thinking{text: "think", signature: nil, id: nil},
+             %Content.Text{text: "done"}
+           ] = partial.content
+
+    transcript = [
+      %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+      %Message{role: :assistant, content: partial.content}
+    ]
+
+    assert {:ok, %LlmCall.EncodedRequest{}} =
+             LlmCall.encode(
+               LlmCall.Dialect.Gemini.Interactions,
+               %{request() | messages: transcript},
+               client.config
+             )
+  end
+
+  test "a truncated turn drops a Bedrock Converse thinking block" do
+    TestHTTPServer.put_response(
+      bedrock_response(Fixtures.bedrock_reasoning_stream("think", "done"))
+    )
+
+    client = TestProvider.for_test()
+
+    client = %{
+      client
+      | codecs: Map.put(client.codecs, :bedrock, LlmCall.Dialect.Bedrock.Converse)
+    }
+
+    {:ok, config} = Options.run(stream: true, cancel_when: after_text(), codec: :bedrock)
+
+    assert {:cancel, partial, :esc} = Stream.run(client, request(), config, 1)
+    assert partial.content == [%Content.Text{text: "done"}]
+  end
+
+  test "a truncated turn drops unsigned thinking for a custom codec" do
+    TestHTTPServer.put_response(
+      stream(
+        Fixtures.openai_chat_stream([
+          Fixtures.openai_chat_delta_chunk(%{"reasoning_content" => "think"}),
+          Fixtures.openai_chat_delta_chunk(%{"content" => "done"})
+        ])
+      )
+    )
+
+    client = TestProvider.for_test()
+
+    client = %{
+      client
+      | codecs: Map.put(client.codecs, :custom_chat, AgentCall.ChatAliasCodec)
+    }
+
+    {:ok, config} = Options.run(stream: true, cancel_when: after_text(), codec: :custom_chat)
+
+    assert {:cancel, partial, :esc} = Stream.run(client, request(), config, 1)
+    assert partial.content == [%Content.Text{text: "done"}]
+  end
+
+  test "a truncated turn keeps a Responses thinking block followed by its answer" do
+    TestHTTPServer.put_response(stream(Fixtures.responses_reasoning_stream("think", "rs_1", nil)))
+
+    cancel = fn
+      %{phase: :stream, stream: %{event: :text_delta, text_bytes: bytes}} when bytes > 0 ->
+        {:cancel, :esc}
+
+      _info ->
+        :cont
+    end
+
+    assert {:cancel, partial, :esc} = read(request(), cancel, codec: :responses)
+
+    assert [
+             %Content.Thinking{text: "think", signature: nil, id: "rs_1"},
+             %Content.Text{text: "done"}
+           ] = partial.content
+
+    transcript = [
+      %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+      %Message{role: :assistant, content: partial.content}
+    ]
+
+    assert {:ok, _encoded} =
+             LlmCall.encode(
+               LlmCall.Dialect.OpenAI.Responses,
+               %{request() | messages: transcript},
+               TestProvider.for_test().config
+             )
+  end
+
+  test "a truncated turn drops a trailing Responses thinking block with no successor" do
+    TestHTTPServer.put_response(stream(Fixtures.responses_reasoning_stream("think", "rs_1", nil)))
+
+    cancel = fn
+      %{phase: :stream, stream: %{event: :thinking_delta, thinking_bytes: bytes}}
+      when bytes > 0 ->
+        {:cancel, :esc}
+
+      _info ->
+        :cont
+    end
+
+    assert {:cancel, partial, :esc} = read(request(), cancel, codec: :responses)
+    assert partial.content == []
+  end
+
   test "a truncated turn drops a thinking block that never got its signature" do
     TestHTTPServer.put_response(
       stream(Fixtures.anthropic_thinking_stream(["Hmm", "mm"], "sig_1"))
@@ -289,6 +467,15 @@ defmodule AgentCall.StreamCancelTest do
 
   defp stream(body) do
     {:ok, %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}}
+  end
+
+  defp bedrock_response(body) do
+    {:ok,
+     %{
+       status: 200,
+       headers: [{"content-type", "application/vnd.amazon.eventstream"}],
+       body: body
+     }}
   end
 
   defp request do

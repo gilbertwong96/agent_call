@@ -233,6 +233,97 @@ defmodule AgentCall.Fixtures do
   end
 
   @doc """
+  A Gemini `generateContent` `text/event-stream` body for `put_response/1`.
+
+  `chunks` are the provider's wire chunks in order.
+  """
+  @spec gemini_stream([map()]) :: String.t()
+  def gemini_stream(chunks) when is_list(chunks), do: sse_stream(chunks)
+
+  @doc """
+  A streamed Gemini `generateContent` turn with an unsigned thought followed by
+  `text`.
+  """
+  @spec gemini_thinking_stream(String.t(), String.t()) :: String.t()
+  def gemini_thinking_stream(thought, text) do
+    gemini_stream([
+      %{
+        "candidates" => [
+          %{
+            "content" => %{
+              "role" => "model",
+              "parts" => [%{"text" => thought, "thought" => true}]
+            }
+          }
+        ]
+      },
+      %{
+        "candidates" => [
+          %{
+            "content" => %{"role" => "model", "parts" => [%{"text" => text}]},
+            "finishReason" => "STOP",
+            "index" => 0
+          }
+        ],
+        "usageMetadata" => %{
+          "promptTokenCount" => 10,
+          "candidatesTokenCount" => 2,
+          "totalTokenCount" => 12
+        }
+      }
+    ])
+  end
+
+  @doc """
+  A streamed Gemini Interactions turn with an unsigned thought followed by `text`.
+  """
+  @spec gemini_interactions_thinking_stream(String.t(), String.t()) :: String.t()
+  def gemini_interactions_thinking_stream(thought, text) do
+    sse_stream([
+      %{"event_type" => "step.start", "index" => 0, "step" => %{"type" => "thought"}},
+      %{
+        "event_type" => "step.delta",
+        "index" => 0,
+        "delta" => %{
+          "type" => "thought_summary",
+          "content" => %{"type" => "text", "text" => thought}
+        }
+      },
+      %{"event_type" => "step.stop", "index" => 0},
+      %{"event_type" => "step.start", "index" => 1, "step" => %{"type" => "model_output"}},
+      %{
+        "event_type" => "step.delta",
+        "index" => 1,
+        "delta" => %{"type" => "text", "text" => text}
+      },
+      %{"event_type" => "interaction.completed", "interaction" => %{"status" => "completed"}}
+    ])
+  end
+
+  @doc """
+  A Bedrock `ConverseStream` `application/vnd.amazon.eventstream` body for
+  `put_response/1`.
+
+  `events` are `{event_type, payload}` pairs in order.
+  """
+  @spec bedrock_stream([{String.t(), map()}]) :: binary()
+  def bedrock_stream(events) when is_list(events) do
+    IO.iodata_to_binary(Enum.map(events, &bedrock_frame/1))
+  end
+
+  @doc """
+  A streamed Bedrock Converse reasoning block followed by `text`.
+  """
+  @spec bedrock_reasoning_stream(String.t(), String.t()) :: binary()
+  def bedrock_reasoning_stream(thought, text) do
+    bedrock_stream([
+      {"contentBlockDelta",
+       %{"contentBlockIndex" => 0, "delta" => %{"reasoningContent" => %{"text" => thought}}}},
+      {"contentBlockDelta", %{"contentBlockIndex" => 0, "delta" => %{"text" => text}}}
+    ])
+  end
+
+  @doc """
   A canonical OpenAI Responses response carrying `text` and finishing the turn.
   """
   @spec responses_text(String.t()) :: String.t()
@@ -263,15 +354,65 @@ defmodule AgentCall.Fixtures do
   end
 
   @doc """
+  An OpenAI Responses `text/event-stream` body for `put_response/1`.
+
+  `events` are the provider's wire events in order.
+  """
+  @spec responses_stream([map()]) :: String.t()
+  def responses_stream(events) when is_list(events), do: sse_stream(events)
+
+  @doc """
+  A streamed OpenAI Responses reasoning item carrying its item id and
+  `encrypted_content`, followed by an answer so the turn ends on a replayable item.
+
+  The text arrives on `response.reasoning_summary_text.delta` and completes at
+  `response.output_item.done`, whose finished item carries both replay fields.
+  """
+  @spec responses_reasoning_stream(String.t(), String.t(), String.t() | nil) :: String.t()
+  def responses_reasoning_stream(text, id \\ "rs_test", signature \\ "enc") do
+    responses_stream([
+      %{"type" => "response.created", "response" => %{"id" => "resp_test", "model" => "test"}},
+      %{
+        "type" => "response.reasoning_summary_text.delta",
+        "output_index" => 0,
+        "item_id" => id,
+        "summary_index" => 0,
+        "delta" => text
+      },
+      %{
+        "type" => "response.output_item.done",
+        "output_index" => 0,
+        "item" => %{
+          "type" => "reasoning",
+          "id" => id,
+          "summary" => [%{"type" => "summary_text", "text" => text}],
+          "encrypted_content" => signature
+        }
+      },
+      %{
+        "type" => "response.output_text.delta",
+        "output_index" => 1,
+        "content_index" => 0,
+        "delta" => "done"
+      },
+      %{
+        "type" => "response.completed",
+        "response" => %{
+          "status" => "completed",
+          "usage" => %{"input_tokens" => 10, "output_tokens" => 2, "total_tokens" => 12}
+        }
+      }
+    ])
+  end
+
+  @doc """
   An Anthropic Messages `text/event-stream` body for `put_response/1`.
 
   `events` are the provider's wire events in order. Anthropic terminates with a
   `message_stop` event rather than a sentinel, so the caller scripts it.
   """
   @spec anthropic_stream([map()]) :: String.t()
-  def anthropic_stream(events) when is_list(events) do
-    Enum.map_join(events, fn event -> "data: " <> JSON.encode!(event) <> "\n\n" end)
-  end
+  def anthropic_stream(events) when is_list(events), do: sse_stream(events)
 
   @doc """
   A streamed Anthropic thinking block.
@@ -505,6 +646,27 @@ defmodule AgentCall.Fixtures do
   end
 
   defp anthropic_usage, do: %{"input_tokens" => 10, "output_tokens" => 2}
+
+  defp sse_stream(events) do
+    Enum.map_join(events, fn event -> "data: " <> JSON.encode!(event) <> "\n\n" end)
+  end
+
+  defp bedrock_frame({event_type, payload}) do
+    headers =
+      bedrock_header(":message-type", "event") <>
+        bedrock_header(":event-type", event_type) <>
+        bedrock_header(":content-type", "application/json")
+
+    payload = JSON.encode!(payload)
+    total = 16 + byte_size(headers) + byte_size(payload)
+    prelude = <<total::32, byte_size(headers)::32>>
+    body = prelude <> <<:erlang.crc32(prelude)::32>> <> headers <> payload
+    body <> <<:erlang.crc32(body)::32>>
+  end
+
+  defp bedrock_header(name, value) do
+    <<byte_size(name)::8, name::binary, 7, byte_size(value)::16, value::binary>>
+  end
 
   defp gemini_response(parts) do
     JSON.encode!(%{

@@ -94,7 +94,7 @@ defmodule AgentCall.Checkpoint do
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
   integer, a `ToolResult` whose content is not text or whose `is_error` is not a
   boolean, a `Message` with invalid role/content, an invalid `Content` field
-  (`Text.text`, image/file/video source, `Thinking.text/signature`, `Raw` data),
+  (`Text.text`, image/file/video source, `Thinking.text/signature/id`, `Raw` data),
   a request with invalid `system`/`tool_choice`, a `ToolSpec` with invalid
   `parameters`, a `ToolCall` with invalid nullable fields, or a non-portable
   value raises `ArgumentError`; it would otherwise write a binary `load/1`
@@ -162,7 +162,7 @@ defmodule AgentCall.Checkpoint do
   the fields of its module, `Usage` fields must be `nil` or non-negative
   integers, `ToolResult` content must be text and `is_error` a boolean, a
   `Message` must have a `:user`/`:assistant` role and content parts, and content
-  fields (`Text.text`, media source, `Thinking.text/signature`, `Raw` data) and
+  fields (`Text.text`, media source, `Thinking.text/signature/id`, `Raw` data) and
   a `ToolCall`'s nullable fields must have their declared types.
   `Request.model/provider_options/system/tool_choice/output/modalities/reasoning/
   params/stream` and all `ToolSpec` fields are checked as well. A tool-target
@@ -293,7 +293,7 @@ defmodule AgentCall.Checkpoint do
 
   defp shape(%LlmCall.Content.Thinking{} = content, _portable?) do
     if same_keys?(content, %LlmCall.Content.Thinking{}) and is_binary(content.text) and
-         optional_binary?(content.signature) do
+         optional_binary?(content.signature) and optional_binary?(content.id) do
       :ok
     else
       {:error, {:content, content}}

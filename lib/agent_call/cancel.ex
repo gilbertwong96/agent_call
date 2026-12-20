@@ -18,10 +18,10 @@ defmodule AgentCall.Cancel do
   A `:stream` cancel is the one cancellation that leaves something behind. It
   halts the read, which closes the connection, and the run ends with the turn's
   partial content: `result.truncated?` is true, `response` holds the text and the
-  signed thinking blocks that arrived, and `transcript` ends with that partial
-  assistant turn with every tool call and unsigned thinking block removed. A
-  `stream: false` run has no such outcome, because there is no boundary inside
-  it to stop at.
+  thinking blocks its codec can replay that arrived, and `transcript` ends with
+  that partial assistant turn with every tool call and unreplayable thinking
+  block removed. A `stream: false` run has no such outcome, because there is no
+  boundary inside it to stop at.
 
   The `:stream` phase runs once per token, so a policy there must not block: it
   reads a flag the caller already set (`:atomics`, `:counters`, `:persistent_term`

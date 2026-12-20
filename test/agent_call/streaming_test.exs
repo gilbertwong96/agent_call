@@ -154,6 +154,28 @@ defmodule AgentCall.StreamingTest do
     assert %Usage{input_tokens: 12, output_tokens: 5} = result.response.usage
   end
 
+  test "a streamed Responses thinking block keeps the id its replay requires" do
+    TestHTTPServer.put_response(
+      stream(Fixtures.responses_reasoning_stream("think", "rs_1", "enc"))
+    )
+
+    client = TestProvider.for_test()
+    request = request([])
+
+    assert {:ok, %Result{} = result} =
+             AgentCall.run(client, request, codec: :responses, stream: true)
+
+    thinking = %Content.Thinking{text: "think", signature: "enc", id: "rs_1"}
+    assert result.response.content == [thinking, %Content.Text{text: "done"}]
+
+    assert {:ok, %EncodedRequest{}} =
+             LlmCall.encode(
+               LlmCall.Dialect.OpenAI.Responses,
+               %{request | messages: result.transcript},
+               client.config
+             )
+  end
+
   test "an unsigned thinking stream is not given a fabricated signature" do
     TestHTTPServer.put_response(stream(Fixtures.anthropic_thinking_stream(["think"])))
 
