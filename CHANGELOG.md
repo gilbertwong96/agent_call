@@ -6,6 +6,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-20
+
+### Breaking changes
+
+- The `llm_call` floor is `~> 0.11.0`. `llm_call 0.9.0` added an `id` field to
+  `%LlmCall.Content.Thinking{}`, which is stored inside `Pending` and `Checkpoint`
+  records, so a record written by 0.4.0 or earlier that carries a thinking part
+  no longer loads: `Checkpoint.load/1` returns `{:error, :invalid}` and the
+  resume functions refuse it as a configuration error. Cross-version resumption
+  is not promised while `0.x`; the envelope version stays `1`. `llm_call 0.11.0`
+  also changed `LlmCall.Client.signer` to a declaration struct and reports an
+  error body that decodes to a non-object value through the codec's error decoder
+  (typically `:invalid_response`) instead of `:transport`, so an app that reads
+  `client.signer` or branches on those error kinds must follow that release.
+
+### Fixed
+
+- `AgentCall.Checkpoint`'s `validate_live/1` accepts `%LlmCall.Content.Raw{}` parts
+  in a request's `system` list alongside `%LlmCall.Content.Text{}` — the shape
+  `llm_call` has allowed on codecs with a block shape for it since 0.5.0 — so a
+  request carrying a prompt-cache breakpoint or a `tool_addition`/`tool_removal`
+  block no longer fails with `request shape is invalid`. A malformed raw part
+  (`data` not a map, non-binary `type`) is still refused by the shape walk, and
+  `dump/1`/`load/1` still refuse a fun in its data.
+  ([#4](https://github.com/gilbertwong96/agent_call/issues/4))
+- Streamed turns keep `Content.Thinking.id`, so a streamed OpenAI Responses
+  reasoning item can be replayed on the next turn instead of failing with
+  `reasoning items require an id to be replayed`; a truncated turn keeps the
+  thinking its codec can replay (a signature for Anthropic, an id for OpenAI
+  Responses, an unsigned thought for Chat and Gemini) and drops a trailing
+  provider-id block because OpenAI Responses refuses a reasoning item with no
+  message or tool call after it.
+- `Checkpoint` checks `Content.Thinking.id` against its `String.t() | nil` type,
+  refusing a malformed id in `validate/1`, `load/1` and the resume functions.
+
 ## 0.4.0 - 2026-12-08
 
 ### Added

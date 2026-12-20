@@ -4,8 +4,8 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.3.0`, published 2026-12-07 (§18). `0.4.0` is prepared
-from the work in §19 and not yet published.
+Current release line: `0.4.0`, published 2026-12-08 (§19). `0.5.0` is prepared
+from the work in §20 and not yet published.
 
 ## 1. Where this stands
 
@@ -19,8 +19,10 @@ from the work in §19 and not yet published.
   0.5.0` floor (§17).
 - `0.3.0` is on Hex (2026-12-07): `context:` may return
   `{:redirect, client, request}` and keep one run (§18).
-- `0.4.0` is prepared and unpublished (§19): `provider_on_event:` observes the
-  provider's raw stream.
+- `0.4.0` is on Hex (2026-12-08): `provider_on_event:` observes the provider's
+  raw stream (§19).
+- `0.5.0` is prepared and unpublished (§20): the `llm_call ~> 0.11.0` floor,
+  `Content.Raw` in `request.system`, and streamed thinking identity/replay.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -349,3 +351,19 @@ the outcome type and the event contract keep their shape.
 Slice 1 is delivered and slice 2 is prepared: the tree is `0.4.0` and the
 release checks pass. The tag, the Hex publish and the GitHub release follow this
 record.
+
+## 20. 0.5.0 — `llm_call` 0.11.0 and thinking identity
+
+Issue #4. The `llm_call` floor moved to `~> 0.11.0` so it matches the current
+codec line; `Content.Thinking` gained an `id`, `Content.Raw` is accepted in
+`request.system`, and a truncated streamed turn keeps the thinking its codec can
+replay.
+
+| # | Slice | Gate |
+| --- | --- | --- |
+| 1 | **`llm_call ~> 0.11.0`.** Upgrade the codec line; validate `Content.Thinking.id` in checkpoints; preserve the id on streamed thinking blocks; replay only thinking the selected codec accepts. | The suite is green on 0.11.0; a streamed Responses thinking block replays; a truncated turn keeps codec-replayable thinking and drops a trailing Responses reasoning item. `Pending`/`Checkpoint` records from 0.4.0 that carry thinking no longer load (documented in the CHANGELOG). |
+| 2 | **`Content.Raw` in `request.system`.** Accept `%LlmCall.Content.Raw{}` alongside `%LlmCall.Content.Text{}` in a system list. | `validate_live/1`, `load/1` and `dump/1` accept a raw system part; malformed raw data and a fun in its data are refused; `validate_live/1` still rejects non-text/raw system parts. |
+| 3 | **Release.** CHANGELOG, README, design, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.5.0`; publish follows this record. |
+
+All three slices are delivered and prepared: the tree is `0.5.0` and the release
+checks pass. The tag, the Hex publish and the GitHub release follow this record.
