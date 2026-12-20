@@ -382,11 +382,12 @@ These options extend the same loop without a new outcome:
 
   A `:stream` cancel is the one ending with partial content: it halts the read,
   which closes the connection, and returns `result.truncated? == true` with the
-  text and signed thinking blocks that arrived. Their tool calls and unsigned
-  thinking blocks are dropped, because a provider rejects a transcript that
-  replays them. The phase runs once per token, so the policy must not block —
-  read a flag (`:atomics`, `:persistent_term`), not a `GenServer.call/2` into a
-  process that may be the one running the loop.
+  text and the thinking blocks that arrived and the turn's codec can replay.
+  Their tool calls and the thinking blocks the codec rejects are dropped,
+  because a provider rejects a transcript that replays them. The phase runs
+  once per token, so the policy must not block — read a flag (`:atomics`,
+  `:persistent_term`), not a `GenServer.call/2` into a process that may be the
+  one running the loop.
 
   ```elixir
   cancel_when = fn
@@ -508,7 +509,7 @@ a malformed envelope, a malformed nested struct, a `Usage` field that is not
 `nil` or a non-negative integer, `ToolResult` content that is not text, a
 `ToolResult.is_error` that is not a boolean, a message with an invalid role or
 content, an invalid `Content` field (`Text.text`, media source,
-`Thinking.text/signature`, `Raw` data), an invalid request
+`Thinking.text/signature/id`, `Raw` data), an invalid request
 `model/provider_options/system/tool_choice/output/modalities/reasoning/params/
 stream` or `ToolSpec` field, a `ToolCall` with invalid nullable fields, a
 tool-target `Input.source/spec(call-name)/inserted_at`, a model-source input

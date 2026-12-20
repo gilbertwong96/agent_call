@@ -240,7 +240,7 @@ Hard facts this design lives with, each verified against the dependency:
 | `LlmCall.Stream` closes the connection when the reducer answers `{:halt, acc}`, and skips `finish_stream/2` for it | `deps/llm_call/lib/llm_call/stream.ex` |
 | `ToolCall.Builder` runs in `@before_compile` and reads the module's compiled typespec and docs chunks, which `mix release` strips | `deps/tool_call/lib/tool_call/builder.ex` |
 
-Dependencies: `llm_call ~> 0.5` and `tool_call ~> 0.4`, both direct. Elixir
+Dependencies: `llm_call ~> 0.11.0` and `tool_call ~> 0.4`, both direct. Elixir
 `~> 1.18`, matching `llm_call`.
 
 Quality gate: the same VibeKit `mix ci` `llm_call` runs — `credo`, `dialyzer`,
@@ -518,9 +518,9 @@ decide whether to raise the budget. `halt_reason` says why the loop stopped.
 `cancel_when:` decision taken while a streamed turn was being read (§13).
 `response` holds what arrived, `stop_reason` is `:unknown` because the provider
 never reported one, `transcript` ends with that partial assistant turn with its
-tool calls and unsigned thinking blocks removed — or is left as it was when
-nothing survives that filter — and the turn counts toward neither `steps` nor
-`usage`: it never completed.
+tool calls and thinking blocks its codec cannot replay removed — or is left as
+it was when nothing survives that filter — and the turn counts toward neither
+`steps` nor `usage`: it never completed.
 
 ### 9.3 `Pending`
 
@@ -586,8 +586,9 @@ One error type at the boundary:
   the field through unchanged rather than re-deriving it: the classification
   lives in `llm_call` (a status, a transport reason, the provider's own code) and
   a copy here would drift. `llm_call ~> 0.4.0` is the release whose
-  classification is the one this contract describes; the floor is `~> 0.5.0`
-  today, for the `:message_start` identity a streamed turn reports (§13).
+  classification is the one this contract describes; the floor is `~> 0.11.0`
+  today; it moved from 0.4.0 to 0.5 for the `:message_start` identity a streamed
+  turn reports (§13).
 - `:tool` — the dispatcher itself is broken (a `tool_opts:` value
   `ToolCall.run/4` rejects, a `resolve` that raises, a renderer that raises,
   throws, exits or returns a non-binary).
@@ -800,7 +801,7 @@ Guarantees:
   `result.is_error`, exactly as the model sees it.
 - A dispatcher-level `:tool` error can end a run after `:tool_call_started`;
   `:finished(:error)` is the terminal signal and the UI clears the running call.
-- Thinking signatures, provider `Raw` parts and response `raw` are not events of
+- Thinking signatures and ids, provider `Raw` parts and response `raw` are not events of
   their own; they ride in the transcript and in `:step_finished`'s response. No
   event carries a `client`, header, credential or provider payload.
 - A UI that appended delta events uses `:step_finished` to settle the step, not
@@ -1200,7 +1201,7 @@ reading modes disagree:
 | Part | Folded from |
 | --- | --- |
 | `Content.Text` | `:text_delta`, in provider order; consecutive deltas form one block and a delta after another text or thinking part opens a new one |
-| `Content.Thinking` | `:thinking_delta` text + signature, **paired**. A delta joins the block it opened only while that block is open: any other stream event (a content or tool-call boundary, a text delta, a terminal delta) closes it. A later thinking block therefore appends a new `Content.Thinking{}`, and its signature signs that block; a signature with no open block is dropped rather than attached to an earlier block. An unsigned thinking block is rejected by Anthropic and OpenAI. |
+| `Content.Thinking` | `:thinking_delta` text, signature and id. A delta joins the block it opened only while that block is open: any other stream event (a content or tool-call boundary, a text delta, a terminal delta) closes it. A later thinking block therefore appends a new `Content.Thinking{}`, and its signature signs that block and its id identifies it; an empty-text delta with no open block is dropped rather than attached to an earlier block. Replay is codec-specific: Anthropic requires a signature, OpenAI Responses an id and a following message or tool call, OpenAI Chat and Gemini accept an unsigned thought (Gemini Interactions only when no function call follows it), and Bedrock Converse has no `Content.Thinking` part. |
 | `Content.Raw` | provider events the codec did not map; `data` is the stream event, not the complete-mode block |
 | `ToolCall` | `StreamAssembler.feed/2` + `finish/1`, in `index` order, **appended after** every text, thinking and `Raw` part |
 | `usage`, `stop_reason` | the terminal event; never synthesized |
@@ -1223,9 +1224,10 @@ delta, after that delta is folded, so the counters it sees describe exactly what
 the partial response keeps. Answering `{:cancel, reason}` halts the reducer:
 `llm_call` closes the connection and skips `finish_stream/2`. The turn is then
 assembled without the assembler's `finish/1` and keeps only text and thinking
-that still carries its signature — a dangling `tool_use` or an unsigned thinking
-block is a transcript the provider rejects. The run ends with
-`{:exhausted, %Result{truncated?: true, halt_reason: {:cancelled, reason}}}`, the
+its codec can replay — a signature on Anthropic, an id and a following item on
+Responses, any non-empty text on Chat and Gemini — because a dangling `tool_use`
+or an unreplayable thinking block is a transcript the provider rejects. The run
+ends with `{:exhausted, %Result{truncated?: true, halt_reason: {:cancelled, reason}}}`, the
 partial assistant turn joins the transcript, and the turn adds no `steps` and no
 `usage` because it never completed.
 
@@ -1343,9 +1345,10 @@ The suite must not need a live API. A local fixture server per codec, as
 - **Mid-stream cancellation:** a `:stream` cancel halts the read, which closes the
   connection — asserted through `llm_call`'s `[:llm_call, :stream, :stop]` reporting
   `outcome: :halted` — and returns `{:exhausted, result}` with `truncated?: true`;
-  the partial turn keeps text and signed thinking and drops every tool call and
-  unsigned block; the counters the policy sees equal what the partial content
-  holds; a cancel whose reason is `nil` or an `%AgentCall.Error{}` is still a
+  the partial turn keeps text and the thinking its codec can replay and drops
+  every tool call and unreplayable thinking block; the counters the policy sees
+  equal what the partial content holds; a cancel whose reason is `nil` or an
+  `%AgentCall.Error{}` is still a
   cancel; and the truncated transcript encodes again through every streaming
   codec. A cancel on the first delta leaves the transcript as it was.
 - **Parallel slots:** ordered results, a pause at index 0 and at index > 0,
@@ -1383,7 +1386,7 @@ The suite must not need a live API. A local fixture server per codec, as
   failure seam.
 - **A streaming parity test:** the same provider content read through
   `complete/3` and `stream/3` produces the same transcript, including thinking
-  signatures.
+  signatures and ids.
 - **Termination:** no input reaches step `max_steps + 1`, and a turn at the budget
   runs no tool; `max_steps: :infinity` runs a loop past the default cap and is
   accepted by `run/3` and the two resume functions.
@@ -1567,7 +1570,7 @@ This design is working if:
 - A transcript built by `run/3` replays through all four bundled codecs without
   repair.
 - Streamed and non-streamed runs reconstruct the same text, thinking blocks with
-  their signatures, and tool calls from the same provider content. In 0.1,
+  their signatures and ids, and tool calls from the same provider content. In 0.1,
   `response.raw` is not captured in stream mode, and a tool call the provider
   interleaved between text or thinking parts is assembled after them, so the
   transcript's part order can differ.
@@ -2012,10 +2015,10 @@ and runs no tool. At `:turn` before the first request, `response`/`stop_reason`
 are `nil`; after a completed turn they are that turn's response/reason. At
 `:tools`, the assistant turn is in the transcript and no tool result is. At
 `:stream` the result is `truncated?: true`: `response` holds what arrived with
-its tool calls and unsigned thinking blocks removed, and that partial assistant
-turn is the last entry of the transcript (§13). The cancel is terminal; there is
-no `resume/3` for it. A raise/throw/exit/malformed return is a `:configuration`
-error.
+its tool calls and thinking blocks its codec cannot replay removed, and that
+partial assistant turn is the last entry of the transcript (§13). The cancel is
+terminal; there is no `resume/3` for it. A raise/throw/exit/malformed return is a
+`:configuration` error.
 
 The `:tools` check runs before the budget guard, so a turn that is both at
 `max_steps:` and cancelled reports `{:cancelled, reason}`, not `:budget`; no call
@@ -2469,7 +2472,7 @@ serializable/portable (a fun, pid, port or reference) fails `load/1`, as does a
 nested struct with missing or extra fields, a `Usage` field that is not `nil`
 or a non-negative integer, a `ToolResult` whose content is not text or whose
 `is_error` is not a boolean, a `Message` with invalid role/content, an invalid
-`Content` field (`Text.text`, media source, `Thinking.text/signature`, `Raw`
+`Content` field (`Text.text`, media source, `Thinking.text/signature/id`, `Raw`
 data), invalid request fields (`model/provider_options/system/tool_choice/
 output/modalities/reasoning/params/stream`), invalid `ToolSpec` fields,
 invalid tool-target `Input.source/spec(call-name)/inserted_at`, an
