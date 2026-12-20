@@ -142,6 +142,48 @@ defmodule AgentCall.CheckpointValidationTest do
     end
   end
 
+  test "validate_live accepts a raw content part in a system list" do
+    request = %{
+      request()
+      | system: [
+          %Content.Text{text: "sys"},
+          %Content.Raw{data: %{"type" => "tool_addition"}}
+        ]
+    }
+
+    assert Checkpoint.validate_live(request) == :ok
+  end
+
+  test "validate_live rejects a raw system part whose data is not a map" do
+    request = %{request() | system: [%Content.Raw{data: :bad}]}
+
+    assert {:error, {:request, _}} = Checkpoint.validate_live(request)
+  end
+
+  test "validate_live rejects a system list part that is not text or raw" do
+    request = %{request() | system: [%Content.Thinking{text: "thought"}]}
+
+    assert {:error, {:request, _}} = Checkpoint.validate_live(request)
+  end
+
+  test "a checkpoint with a raw system part round-trips and refuses a fun in its data" do
+    request = %{request() | system: [%Content.Raw{data: %{"type" => "tool_addition"}}]}
+    record = checkpoint(request: request)
+
+    assert {:ok, loaded} = record |> Checkpoint.dump() |> Checkpoint.load()
+    assert loaded == record
+
+    unportable =
+      checkpoint(request: %{request | system: [%Content.Raw{data: %{fun: fn -> :ok end}}]})
+
+    assert_raise ArgumentError, fn -> Checkpoint.dump(unportable) end
+
+    envelope =
+      :erlang.term_to_binary(%{version: 1, type: :checkpoint, payload: unportable})
+
+    assert {:error, :invalid} = Checkpoint.load(envelope)
+  end
+
   test "dump and load round-trip the compression settings a caller may choose" do
     record = pending([])
 

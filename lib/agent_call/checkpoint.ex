@@ -431,12 +431,16 @@ defmodule AgentCall.Checkpoint do
 
   defp valid_system?(system) when is_list(system) do
     case shape(system, false) do
-      :ok -> Enum.all?(system, &is_struct(&1, LlmCall.Content.Text))
+      :ok -> Enum.all?(system, &system_part?/1)
       _other -> false
     end
   end
 
   defp valid_system?(_system), do: false
+
+  defp system_part?(%LlmCall.Content.Text{}), do: true
+  defp system_part?(%LlmCall.Content.Raw{}), do: true
+  defp system_part?(_part), do: false
 
   defp valid_tool_choice?(choice) when choice in [:auto, :none, :required], do: true
   defp valid_tool_choice?({:tool, name}), do: is_binary(name)
