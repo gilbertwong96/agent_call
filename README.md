@@ -489,8 +489,9 @@ After every completed **tool** turn the loop emits one `:checkpoint` event
 before the next request. Its data is `%{checkpoint: %AgentCall.Checkpoint{}}`:
 the request, the model-visible transcript after that turn's tool results, the
 completed `steps` and `tool_calls`, and the accumulated and last-turn usage.
-`AgentCall.Checkpoint.dump/1` wraps a `Checkpoint` (or a `Pending`) in a
-versioned binary envelope; `load/1` checks the version, type and payload:
+`AgentCall.Checkpoint.dump/1` wraps a `Checkpoint` (or a `Pending`, or a terminal
+`Result`) in a versioned binary envelope; `load/1` checks the version, type and
+payload:
 
 ```elixir
 %AgentCall.Event{type: :checkpoint, data: %{checkpoint: checkpoint}} = event
@@ -498,11 +499,12 @@ binary = AgentCall.Checkpoint.dump(checkpoint)
 {:ok, ^checkpoint} = AgentCall.Checkpoint.load(binary)
 ```
 
-`dump/1` compresses a text transcript and writes a transcript carrying an image,
-file or video source uncompressed: base64 media is already transparent to
-deflate, where compressing it costs hundreds of milliseconds per checkpoint to
-save a fraction. `dump/2` takes `compress:` (`:auto`, `false`, `true` or a zlib
-level `1..9`) to decide for a specific record.
+`dump/1` compresses a text record and writes a record carrying an image, file or
+video source uncompressed: base64 media in the transcript or `Result.response`
+is already transparent to deflate, where compressing it costs hundreds of
+milliseconds per checkpoint to save a fraction. `dump/2` takes `compress:`
+(`:auto`, `false`, `true` or a zlib level `1..9`) to decide for a specific
+record.
 
 `load/1` validates the record recursively and returns `{:error, :invalid}` for
 a malformed envelope, a malformed nested struct, a `Usage` field that is not
@@ -512,13 +514,21 @@ content, an invalid `Content` field (`Text.text`, media source,
 `Thinking.text/signature/id`, `Raw` data), an invalid request
 `model/provider_options/system/tool_choice/output/modalities/reasoning/params/
 stream` or `ToolSpec` field, a `ToolCall` with invalid nullable fields, a
-tool-target `Input.source/spec(call-name)/inserted_at`, a model-source input
-without a spec or with a prompt, an `Approval.Request` with invalid
-`id/module/tool/args/inserted_at`, or a non-portable payload (a fun, pid, port
-or reference); `ToolResult`/`ToolCall` identifiers may be `nil`,
+malformed `Result` (transcript, response, counters, stop/halt reasons,
+response/stop_reason pairing, truncation state or `truncated?`), a tool-target
+`Input.source/spec(call-name)/inserted_at`, a
+model-source input without a spec or with a prompt, an `Approval.Request` with
+invalid `id/module/tool/args/inserted_at`, or a non-portable payload (a fun,
+pid, port or reference); `ToolResult`/`ToolCall` identifiers may be `nil`,
 because the protocol adapter decides which identifier it needs. `{:error,
 :unsupported_version}` is for an envelope this release does not know. A record is guaranteed to load in the release that wrote
 it; cross-version resumption is not promised while the package is `0.x`.
+
+`AgentCall.Checkpoint.validate_term/1` exposes that same recursive
+portable-shape check on its own: a caller whose own envelope wraps transcript
+messages or other nested `LlmCall`/`AgentCall` structs can validate them with
+the rules `dump/1` and `load/1` use (`%LlmCall.Message{}`, `%LlmCall.Request{}`,
+`%AgentCall.Result{}` included). It returns `:ok` or `{:error, reason}`.
 
 The journal is the caller's append-only log, not a library feature. Append the
 records `on_event:` delivers, keyed by `run_id`:
@@ -527,10 +537,12 @@ records `on_event:` delivers, keyed by `run_id`:
 | --- | --- |
 | `:checkpoint` | `Checkpoint.dump(checkpoint)` |
 | `:approval_required`, `:input_required` | `Checkpoint.dump(pending)` |
+| terminal `Result` | `Checkpoint.dump(result)` |
 
 The terminal record is not an event: append the `%AgentCall.Result{}` that
 `run/3`, `resume/3` or `resume_checkpoint/3` returns (the `:finished` event data
-is not a full result).
+is not a full result), wrapped with `Checkpoint.dump(result)` so its `:result`
+envelope reloads as `{:ok, %AgentCall.Result{}}`.
 
 ```elixir
 on_event = fn
@@ -568,10 +580,18 @@ resumed run re-supplies the journal observer, and its terminal record is the
 
 case AgentCall.resume_checkpoint(client, checkpoint, max_steps: 6, on_event: on_event) do
   {:ok, %AgentCall.Result{} = result} ->
-    MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+    MyApp.Journal.append(store, %{
+      run_id: result.run_id,
+      type: :result,
+      payload: AgentCall.Checkpoint.dump(result)
+    })
 
   {:exhausted, %AgentCall.Result{} = result} ->
-    MyApp.Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+    MyApp.Journal.append(store, %{
+      run_id: result.run_id,
+      type: :result,
+      payload: AgentCall.Checkpoint.dump(result)
+    })
 
   {:pending, %AgentCall.Pending{} = pending} ->
     MyApp.Journal.append(store, %{

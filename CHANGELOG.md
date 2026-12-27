@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+
+- `AgentCall.Checkpoint.dump/1`, `dump/2` and `load/1` accept an
+  `%AgentCall.Result{}` as the `:result` envelope type, validated by the same
+  recursive portable-shape check as `Pending` and `Checkpoint` (including the
+  `Result`'s transcript, `Response`, usage, stop/halt reasons and `truncated?`,
+  plus response/stop_reason pairing and truncation-state consistency).
+  `load/1` returns `{:ok, %AgentCall.Result{}}`; unknown versions and mismatched
+  types stay rejected. `dump/1` writes a `Result` carrying a media source
+  uncompressed, like the other records.
+  ([#5](https://github.com/gilbertwong96/agent_call/issues/5))
+- `AgentCall.Checkpoint.validate_term/1` is documented as a public helper for
+  validating transcript messages and other nested `LlmCall`/`AgentCall` structs
+  with the same recursive portable-shape rules before writing or after reading a
+  caller-owned envelope.
+  ([#5](https://github.com/gilbertwong96/agent_call/issues/5))
+
 ## 0.5.0 - 2026-12-20
 
 ### Breaking changes

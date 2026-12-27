@@ -1378,12 +1378,12 @@ The suite must not need a live API. A local fixture server per codec, as
 - **The option matrix:** every combination of reading mode, step budget, tool
   entry form, cancel phase and turn prompt produces a tagged outcome rather than a
   raise and a `Result` that survives `term_to_binary/1`.
-- **A checkpoint test:** `Checkpoint.dump/1`/`load/1` for `Pending` and
-  `Checkpoint`; version/type/invalid payload; a `:checkpoint` event after a
-  completed tool turn (not at a pause or a no-tool final); `resume_checkpoint/3`
-  with no completed tool re-run; the checkpoint options, a pending after resume,
-  a budget stop, a stream failure, and the fake-store journal/`cancel_when`
-  failure seam.
+- **A checkpoint test:** `Checkpoint.dump/1`/`load/1` for `Pending`,
+  `Checkpoint` and `Result`; version/type/invalid payload; a `:checkpoint` event
+  after a completed tool turn (not at a pause or a no-tool final);
+  `resume_checkpoint/3` with no completed tool re-run; the checkpoint options, a
+  pending after resume, a budget stop, a stream failure, and the fake-store
+  journal/`cancel_when` failure seam.
 - **A streaming parity test:** the same provider content read through
   `complete/3` and `stream/3` produces the same transcript, including thinking
   signatures and ids.
@@ -2405,8 +2405,10 @@ The journal is the caller's append-only log of the records the library emits.
   pause plus its decision. Already serializable; now versioned by the envelope.
 - **Turn checkpoint** — a new `%AgentCall.Checkpoint{}` after a completed tool
   turn, before the next model request.
-- **Envelope** — a versioned binary wrapper around a `Pending` or `Checkpoint`,
-  written and read by `AgentCall.Checkpoint.dump/1` / `load/1`.
+- **Envelope** — a versioned binary wrapper around a `Pending`, `Checkpoint` or
+  `Result`, written and read by `AgentCall.Checkpoint.dump/1` / `load/1`.
+  `Checkpoint.validate_term/1` exposes the same recursive portable-shape check
+  for a caller's own envelope over transcript messages and nested records.
 - **Journal** — the caller's append-only log of checkpoint/pending/result
   records. Not a library module in this release.
 
@@ -2456,18 +2458,23 @@ end
 The envelope:
 
 ```elixir
-@spec dump(AgentCall.Pending.t() | AgentCall.Checkpoint.t()) :: binary()
-@spec dump(AgentCall.Pending.t() | AgentCall.Checkpoint.t(), keyword()) :: binary()
+@spec dump(
+        AgentCall.Pending.t() | AgentCall.Checkpoint.t() | AgentCall.Result.t()
+      ) :: binary()
+@spec dump(
+        AgentCall.Pending.t() | AgentCall.Checkpoint.t() | AgentCall.Result.t(),
+        keyword()
+      ) :: binary()
 @spec load(binary()) ::
-        {:ok, AgentCall.Pending.t() | AgentCall.Checkpoint.t()}
+        {:ok, AgentCall.Pending.t() | AgentCall.Checkpoint.t() | AgentCall.Result.t()}
         | {:error, :invalid | :unsupported_version}
 ```
 
-`dump/1` wraps `%{version: 1, type: :pending | :checkpoint, payload: term}` with
+`dump/1` wraps `%{version: 1, type: :pending | :checkpoint | :result, payload: term}` with
 `:erlang.term_to_binary/2`; `dump/2` takes `compress:` to choose the encoding.
 `load/1` uses
 `:erlang.binary_to_term(binary, [:safe])`, checks the envelope version and type,
-and returns the struct. A `Pending`/`Checkpoint` whose payload is not
+and returns the struct. A `Pending`/`Checkpoint`/`Result` whose payload is not
 serializable/portable (a fun, pid, port or reference) fails `load/1`, as does a
 nested struct with missing or extra fields, a `Usage` field that is not `nil`
 or a non-negative integer, a `ToolResult` whose content is not text or whose
@@ -2479,22 +2486,31 @@ invalid tool-target `Input.source/spec(call-name)/inserted_at`, an
 `Approval.Request` with invalid `id/module/tool/args/inserted_at`, invalid
 input source/spec/prompt combinations, or a `ToolCall` with invalid nullable
 fields; `ToolResult`/`ToolCall` identifiers may be `nil` because the protocol
-adapter chooses the identifier; the input/prompt
-payload contract already requires serializable data. There is no JSON or map
-codec: the record contains `LlmCall`/`ToolCall` structs, and a full external codec
-would be a larger surface than the seam needs. A persisted record is guaranteed
-to load and resume within the release that wrote it; cross-version resumption is
-not promised while `0.x`.
+adapter chooses the identifier; a `Result` must have a non-empty string
+`run_id`, a nil or valid `Response`, a list of valid `Message` entries, nil or
+valid `Usage`, non-negative `steps`/`tool_calls`, a valid `stop_reason`/nil and
+`halt_reason`, and a boolean `truncated?`; its `Response` must have exactly its
+fields, optional binary `id`/`model`, `stop_reason` in the canonical union,
+valid content parts, nil or valid `Usage`, and a nil or map `raw`; `Result`
+`response` and `stop_reason` must agree (both nil, or the response's own stop
+reason), and `truncated?: true` requires a response with `stop_reason: :unknown`
+and a `{:cancelled, _}` halt reason; the
+input/prompt payload contract already requires serializable data. There is no
+JSON or map codec: the record contains `LlmCall`/`ToolCall` structs, and a full
+external codec would be a larger surface than the seam needs. A persisted record
+is guaranteed to load and resume within the release that wrote it;
+cross-version resumption is not promised while `0.x`.
 
 Compression is chosen per record, because the two kinds of payload have opposite
 economics. A text transcript deflates by two orders of magnitude for well under
-a millisecond, so it is compressed. A transcript carrying a media source
-(`Content.Image`, `Content.File`, `Content.Video`) is base64 over bytes the
-provider already compressed: deflating a 2.6 MB record costs ~66 ms and saves
-~23%, and a run that checkpoints every turn pays that on every turn. Such a
-record is written uncompressed, in ~0.2 ms. `dump/2`'s `compress:` overrides the
-choice: `:auto` (the default), `false`, `true`, or a zlib level `1..9`. The
-choice is not recorded in the envelope, so `load/1` reads either encoding.
+a millisecond, so it is compressed. A transcript or `Result.response` carrying
+a media source (`Content.Image`, `Content.File`, `Content.Video`) is base64 over
+bytes the provider already compressed: deflating a 2.6 MB record costs ~66 ms
+and saves ~23%, and a run that checkpoints every turn pays that on every turn.
+Such a record is written uncompressed, in ~0.2 ms. `dump/2`'s `compress:`
+overrides the choice: `:auto` (the default), `false`, `true`, or a zlib level
+`1..9`. The choice is not recorded in the envelope, so `load/1` reads either
+encoding.
 
 ### 25.4 Checkpoint event
 
@@ -2590,7 +2606,8 @@ The library supplies records, not storage. A typical `on_event:` observer append
 - `:checkpoint` — `Checkpoint.dump(checkpoint)`;
 - `:approval_required` / `:input_required` — `Checkpoint.dump(pending)`;
 - the terminal `:finished` — the caller appends the `Result` it receives from
-  `run/3`/`resume/3`/`resume_checkpoint/3` (the event data is not a full result).
+  `run/3`/`resume/3`/`resume_checkpoint/3` (the event data is not a full result),
+  wrapped with `Checkpoint.dump(result)` as the `:result` envelope.
 
 The latest record per `run_id` is the resume point: `load/1` then
 `resume_checkpoint/3` for a checkpoint, `resume/3` for a pending. Older records
@@ -2630,9 +2647,11 @@ proves the pattern.
 
 ### 25.8 Testing
 
-- `Checkpoint.dump/1` / `load/1` round-trip for a `Pending` and a `Checkpoint`;
-  envelope version and type rejection; an invalid payload; a non-serializable
-  input/prompt value rejected by the `:safe` load; the `Pending` fields unchanged.
+- `Checkpoint.dump/1` / `load/1` round-trip for a `Pending`, a `Checkpoint` and
+  a `Result`; envelope version and type rejection; an invalid payload; a
+  non-serializable input/prompt value rejected by the `:safe` load; the `Pending`
+  fields unchanged; `validate_term/1` accepts a `Message`, `Request` and
+  `Result` and rejects non-portable values.
 - `:checkpoint` after a completed tool turn: exact event order, `step`/`run_id`,
   the four checkpoint fields; not at a pause, not after a no-tool final, not
   after a stream failure; a checkpoint before a budget/context/cancel stop; a
