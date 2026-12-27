@@ -4,9 +4,10 @@ defmodule AgentCall.CheckpointJournalTest do
 
   The journal is the caller's append-only log: `on_event:` writes
   `AgentCall.Checkpoint.dump/1` records, the caller appends the terminal
-  `%AgentCall.Result{}` it receives, and a failed store write sets the caller's
-  flag so its `cancel_when:` policy stops the run at the next safe boundary. The
-  library owns no store and adds no journal callback.
+  `%AgentCall.Result{}` it receives wrapped by `AgentCall.Checkpoint.dump/1`,
+  and a failed store write sets the caller's flag so its `cancel_when:` policy
+  stops the run at the next safe boundary. The library owns no store and adds
+  no journal callback.
   """
 
   use ExUnit.Case, async: false
@@ -61,9 +62,17 @@ defmodule AgentCall.CheckpointJournalTest do
     assert checkpoint.tool_calls == 1
 
     # The terminal record is the caller's `Result`, not the `:finished` event
-    # data.
-    :ok = JournalStore.append(store, %{run_id: result.run_id, type: :result, payload: result})
-    assert %{seq: 2, type: :result, payload: ^result} = JournalStore.latest(store)
+    # data, wrapped in the versioned envelope.
+    :ok =
+      JournalStore.append(store, %{
+        run_id: result.run_id,
+        type: :result,
+        payload: Checkpoint.dump(result)
+      })
+
+    assert %{seq: 2, type: :result, payload: binary} = JournalStore.latest(store)
+    assert {:ok, %Result{} = loaded} = Checkpoint.load(binary)
+    assert loaded == result
 
     TestHTTPServer.reset()
     TestHTTPServer.put_response(response(Fixtures.openai_chat_text("done")))
@@ -115,8 +124,16 @@ defmodule AgentCall.CheckpointJournalTest do
     assert checkpoint.steps == 1
     assert checkpoint.tool_calls == 1
 
-    :ok = JournalStore.append(store, %{run_id: result.run_id, type: :result, payload: result})
-    assert %{seq: 3, type: :result, payload: ^result} = JournalStore.latest(store)
+    :ok =
+      JournalStore.append(store, %{
+        run_id: result.run_id,
+        type: :result,
+        payload: Checkpoint.dump(result)
+      })
+
+    assert %{seq: 3, type: :result, payload: binary} = JournalStore.latest(store)
+    assert {:ok, %Result{} = loaded} = Checkpoint.load(binary)
+    assert loaded == result
   end
 
   test "a store failure is caught by on_event and cancel_when stops at the next safe boundary" do

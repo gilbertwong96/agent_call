@@ -687,11 +687,17 @@ defmodule AgentCall.Example do
   end
 
   # The terminal record is the caller's `Result`; the `:finished` event data is
-  # not the full result.
+  # not the full result. It is wrapped in the versioned envelope like a
+  # checkpoint or pending, so the journal reloads it as a `%Result{}`.
   defp journal_outcome({status, %AgentCall.Result{} = result}, store)
        when status in [:ok, :exhausted] do
     try do
-      Journal.append(store, %{run_id: result.run_id, type: :result, payload: result})
+      Journal.append(store, %{
+        run_id: result.run_id,
+        type: :result,
+        payload: AgentCall.Checkpoint.dump(result)
+      })
+
       {status, result}
     rescue
       _ -> {status, result}
