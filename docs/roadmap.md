@@ -4,8 +4,8 @@
 order work lands in, what each slice has to prove, and what is deliberately not
 scheduled. It changes more often than the design.
 
-Current release line: `0.4.0`, published 2026-12-08 (§19). `0.5.0` is prepared
-from the work in §20 and not yet published.
+Current release line: `0.5.0`, published 2026-12-20 (§20). `0.6.0` is prepared
+from the work in §21 and not yet published.
 
 ## 1. Where this stands
 
@@ -21,10 +21,10 @@ from the work in §20 and not yet published.
   `{:redirect, client, request}` and keep one run (§18).
 - `0.4.0` is on Hex (2026-12-08): `provider_on_event:` observes the provider's
   raw stream (§19).
-- `0.5.0` is prepared and unpublished (§20): the `llm_call ~> 0.11.0` floor,
-  `Content.Raw` in `request.system`, and streamed thinking identity/replay.
-- Unreleased (§21): `AgentCall.Checkpoint` accepts `%AgentCall.Result{}` in its
-  versioned envelope and documents `validate_term/1`.
+- `0.5.0` is on Hex (2026-12-20): the `llm_call ~> 0.11.0` floor,
+  `Content.Raw` in `request.system`, and streamed thinking identity/replay (§20).
+- `0.6.0` is prepared and unpublished (§21): `AgentCall.Checkpoint` accepts
+  `%AgentCall.Result{}` in its versioned envelope and documents `validate_term/1`.
 - The full suite is green: local `mix ci` on Elixir 1.20.5/OTP 29, `mix docs
   --warnings-as-errors` and `mix hex.build`; CI is configured for Elixir
   1.18.6/OTP 27 and 1.20.5/OTP 29.
@@ -370,7 +370,7 @@ replay.
 All three slices are delivered and prepared: the tree is `0.5.0` and the release
 checks pass. The tag, the Hex publish and the GitHub release follow this record.
 
-## 21. Unreleased — Result envelope and record validation
+## 21. 0.6.0 — the Result envelope and record validation
 
 Issue #5. Additive: `%AgentCall.Result{}` is accepted as the `:result` envelope
 type and `Checkpoint.validate_term/1` is documented as a public helper. No
@@ -379,6 +379,7 @@ change to `Pending`/`Checkpoint` envelopes, the version or an outcome.
 | # | Slice | Gate |
 | --- | --- | --- |
 | 1 | **Result envelope and validator.** `dump/1`, `dump/2` and `load/1` accept a `Result` under `:result`, validated by the recursive portable-shape check; `validate_term/1` documents that check; `Response` fields are checked in the same walk. | `Result` round-trips including `halt_reason` and `truncated?`; a malformed `Result` (bad transcript, bad shape, non-portable value) is rejected; unknown version and mismatched type stay rejected; `validate_term/1` accepts a `Message`, `Request` and `Result` and rejects a fun, pid, port or reference. |
-| 2 | **Docs.** README, CHANGELOG, design §25, this page. | `mix ci`, docs and package build pass; no publish. |
+| 2 | **Release.** CHANGELOG, README, design §25, this page; `mix ci`, docs, `mix hex.build`. | Green at `0.6.0`; publish follows this record. |
 
-Slice 1 is delivered; slice 2 is prepared with this record.
+Slice 1 is delivered and slice 2 is prepared: the tree is `0.6.0` and the release
+checks pass. The tag, the Hex publish and the GitHub release follow this record.

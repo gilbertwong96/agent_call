@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-27
+
 ### Added
 
 - `AgentCall.Checkpoint.dump/1`, `dump/2` and `load/1` accept an
