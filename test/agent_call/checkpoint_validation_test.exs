@@ -1,7 +1,7 @@
 defmodule AgentCall.CheckpointValidationTest do
   use ExUnit.Case, async: true
 
-  alias AgentCall.{Checkpoint, Fixtures, Pending, TestHTTPServer, TestProvider}
+  alias AgentCall.{Checkpoint, Fixtures, Pending, Result, TestHTTPServer, TestProvider}
   alias LlmCall.{Content, Message, Request, Response}
   alias ToolCall.Approval
 
@@ -36,6 +36,30 @@ defmodule AgentCall.CheckpointValidationTest do
         usage: nil,
         last_usage: nil,
         run_id: "run-1"
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp result(overrides \\ []) do
+    Map.merge(
+      %Result{
+        run_id: "run-1",
+        response: %Response{
+          id: "resp_1",
+          model: "test",
+          content: [%Content.Text{text: "ok"}],
+          stop_reason: :end_turn,
+          usage: %LlmCall.Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2},
+          raw: %{}
+        },
+        transcript: [message("hi")],
+        usage: %LlmCall.Usage{input_tokens: 1, output_tokens: 1, total_tokens: 2},
+        steps: 1,
+        tool_calls: 0,
+        stop_reason: :end_turn,
+        halt_reason: nil,
+        truncated?: false
       },
       Map.new(overrides)
     )
@@ -139,6 +163,101 @@ defmodule AgentCall.CheckpointValidationTest do
       record = %{pending([]) | transcript: [%Message{role: :user, content: [part]}]}
 
       assert Checkpoint.validate(record) == :ok, "refused #{inspect(part)}"
+    end
+  end
+
+  test "a Result round-trips only when every field has the documented shape" do
+    result = result()
+
+    assert Checkpoint.validate_term(result) == :ok
+
+    for {label, bad} <- [
+          {"a transcript that is not a list", %{result | transcript: :bad}},
+          {"a transcript holding a non-message", %{result | transcript: [42]}},
+          {"an improper transcript", %{result | transcript: [message("hi") | :tail]}},
+          {"a transcript with a fake message",
+           %{result | transcript: [%{__struct__: LlmCall.Message}]}},
+          {"a transcript with an invalid role",
+           %{result | transcript: [%Message{role: :tool, content: []}]}},
+          {"a response that is not a response", %{result | response: :bad}},
+          {"a response with content that is not a list",
+           %{result | response: %{result.response | content: :bad}}},
+          {"a response with an invalid stop_reason",
+           %{result | response: %{result.response | stop_reason: :nope}}},
+          {"a response with fake usage",
+           %{result | response: %{result.response | usage: %{__struct__: LlmCall.Usage}}}},
+          {"a response with non-portable raw",
+           %{result | response: %{result.response | raw: %{"hook" => fn -> :ok end}}}},
+          {"a response with a non-map raw", %{result | response: %{result.response | raw: :bad}}},
+          {"usage that is not a usage", %{result | usage: :bad}},
+          {"a non-string run_id", %{result | run_id: 123}},
+          {"a nil run_id", %{result | run_id: nil}},
+          {"an empty run_id", %{result | run_id: ""}},
+          {"negative steps", %{result | steps: -1}},
+          {"negative tool_calls", %{result | tool_calls: -1}},
+          {"an invalid stop_reason", %{result | stop_reason: :nope}},
+          {"an invalid halt_reason", %{result | halt_reason: {:nope, :x}}},
+          {"a non-boolean truncated?", %{result | truncated?: :yes}},
+          {"a response whose stop_reason disagrees with the result",
+           %{result | stop_reason: :max_tokens}},
+          {"a nil stop_reason with a response", %{result | stop_reason: nil}},
+          {"a stop_reason without a response", %{result | response: nil}},
+          {"a truncated result without a cancel", %{result | truncated?: true}},
+          {"a truncated result without a response",
+           %{
+             result
+             | truncated?: true,
+               response: nil,
+               stop_reason: nil,
+               halt_reason: {:cancelled, :x}
+           }},
+          {"a truncated result with a non-cancel halt",
+           %{
+             result
+             | truncated?: true,
+               response: %{result.response | stop_reason: :unknown},
+               stop_reason: :unknown,
+               halt_reason: :budget
+           }},
+          {"an extra field", Map.put(result, :extra, 1)},
+          {"a missing field", Map.delete(result, :usage)}
+        ] do
+      assert {:error, {:result, _}} = Checkpoint.validate_term(bad), "accepted #{label}"
+      assert_raise ArgumentError, fn -> Checkpoint.dump(bad) end
+
+      envelope = :erlang.term_to_binary(%{version: 1, type: :result, payload: bad})
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "a non-portable Result is rejected by validate_term, dump and load" do
+    for unsafe <- [fn -> :ok end, self(), make_ref()] do
+      result = %{result() | halt_reason: {:cancelled, unsafe}}
+
+      assert {:error, :not_portable} = Checkpoint.validate_term(unsafe)
+      assert {:error, {:result, _}} = Checkpoint.validate_term(result)
+      assert_raise ArgumentError, fn -> Checkpoint.dump(result) end
+
+      envelope = :erlang.term_to_binary(%{version: 1, type: :result, payload: result})
+      assert {:error, :invalid} = Checkpoint.load(envelope)
+    end
+  end
+
+  test "validate_term accepts a Message, Request and Result and rejects a port" do
+    assert Checkpoint.validate_term(message("hi")) == :ok
+    assert Checkpoint.validate_term(request()) == :ok
+    assert Checkpoint.validate_term(result()) == :ok
+
+    assert executable = System.find_executable("cat")
+    port = Port.open({:spawn_executable, executable}, [])
+
+    try do
+      assert {:error, :not_portable} = Checkpoint.validate_term(port)
+
+      result = %{result() | halt_reason: {:cancelled, port}}
+      assert {:error, {:result, _}} = Checkpoint.validate_term(result)
+    after
+      Port.close(port)
     end
   end
 

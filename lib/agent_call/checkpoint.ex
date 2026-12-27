@@ -12,9 +12,10 @@ defmodule AgentCall.Checkpoint do
   and no response: a pause is a `Pending` and a final answer is an
   `AgentCall.Result`.
 
-  `dump/1` writes a `%AgentCall.Pending{}` or a `%AgentCall.Checkpoint{}` as a
-  versioned binary envelope, `%{version: 1, type: :pending | :checkpoint,
-  payload: struct}`, encoded with `:erlang.term_to_binary/2`.
+  `dump/1` writes a `%AgentCall.Pending{}`, a `%AgentCall.Checkpoint{}` or an
+  `%AgentCall.Result{}` as a versioned binary envelope,
+  `%{version: 1, type: :pending | :checkpoint | :result, payload: struct}`,
+  encoded with `:erlang.term_to_binary/2`.
   `load/1` decodes it with `[:safe]` and checks the envelope version and type
   before returning the struct. Another envelope version is
   `{:error, :unsupported_version}`. `{:error, :invalid}` covers a term that is
@@ -24,6 +25,11 @@ defmodule AgentCall.Checkpoint do
   reference. `load/1` validates the record recursively, including every nested
   struct; `resume_checkpoint/3` and `resume/3` repeat the check for hand-built
   records before a run starts.
+
+  `validate_term/1` exposes that same recursive portable-shape check on its
+  own, so a caller whose envelope wraps transcript messages or other nested
+  `LlmCall`/`AgentCall` structs can validate them with the same rules without
+  copying this module's checks.
 
   Compression is decided per record. A transcript that carries a media source
   (`Content.Image`, `Content.File`, `Content.Video`) is already-transparent
@@ -45,9 +51,20 @@ defmodule AgentCall.Checkpoint do
   the release that wrote it; cross-version resumption is not promised.
   """
 
-  alias AgentCall.Pending
+  alias AgentCall.{Pending, Result}
 
   @version 1
+
+  @stop_reasons [
+    # Mirrors the `LlmCall.stop_reason()` union; update when llm_call adds one.
+    :end_turn,
+    :tool_calls,
+    :max_tokens,
+    :stop_sequence,
+    :content_filter,
+    :error,
+    :unknown
+  ]
 
   @content_parts [
     LlmCall.Content.Text,
@@ -83,12 +100,13 @@ defmodule AgentCall.Checkpoint do
         }
 
   @doc """
-  Encodes a `Pending` or a `Checkpoint` as a versioned envelope binary.
+  Encodes a `Pending`, a `Checkpoint` or a `Result` as a versioned envelope
+  binary.
 
-  A `Pending` is a pause checkpoint and a `Checkpoint` is a completed tool turn.
-  The checkpoint's `version` is set to `version/0` while dumping, so a record
-  built by hand with a nil or different version still writes a binary this
-  release loads.
+  A `Pending` is a pause checkpoint, a `Checkpoint` is a completed tool turn,
+  and a `Result` is the terminal record of a run. The checkpoint's `version` is
+  set to `version/0` while dumping, so a record built by hand with a nil or
+  different version still writes a binary this release loads.
 
   The record is validated recursively before encoding. A hand-built record with
   a fake nested struct, a `Usage` field that is not `nil` or a non-negative
@@ -96,14 +114,17 @@ defmodule AgentCall.Checkpoint do
   boolean, a `Message` with invalid role/content, an invalid `Content` field
   (`Text.text`, image/file/video source, `Thinking.text/signature/id`, `Raw` data),
   a request with invalid `system`/`tool_choice`, a `ToolSpec` with invalid
-  `parameters`, a `ToolCall` with invalid nullable fields, or a non-portable
+  `parameters`, a `ToolCall` with invalid nullable fields, a `Result` whose
+  fields, transcript or response have the wrong shape or whose
+  response/stop_reason or truncation state is inconsistent, or a non-portable
   value raises `ArgumentError`; it would otherwise write a binary `load/1`
-  rejects. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
-  adapter decides which identifier it needs.
+  rejects.
+  `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol adapter decides
+  which identifier it needs.
 
   See `dump/2` for the compressed and uncompressed choices.
   """
-  @spec dump(Pending.t() | t()) :: binary()
+  @spec dump(Pending.t() | t() | Result.t()) :: binary()
   def dump(record), do: dump(record, [])
 
   @doc """
@@ -116,13 +137,17 @@ defmodule AgentCall.Checkpoint do
 
   The level is not stored in the envelope: `load/1` reads both encodings.
   """
-  @spec dump(Pending.t() | t(), keyword()) :: binary()
+  @spec dump(Pending.t() | t() | Result.t(), keyword()) :: binary()
   def dump(record, opts) do
     compress = compression(opts)
 
     case validate(record) do
-      :ok -> encode(record, compress)
-      {:error, reason} -> raise ArgumentError, "invalid checkpoint record: #{inspect(reason)}"
+      :ok ->
+        encode(record, compress)
+
+      {:error, reason} ->
+        raise ArgumentError,
+              "invalid checkpoint record: #{inspect(reason, limit: 20, printable_limit: 200)}"
     end
   end
 
@@ -154,9 +179,11 @@ defmodule AgentCall.Checkpoint do
   @doc """
   Decodes an envelope binary.
 
-  Returns the record it carries, `{:error, :unsupported_version}` for an
-  envelope version this release does not know, or `{:error, :invalid}` for a
-  binary or payload that is not a supported record.
+  Returns the record it carries
+  (`%AgentCall.Pending{}`, `%AgentCall.Checkpoint{}` or `%AgentCall.Result{}`),
+  `{:error, :unsupported_version}` for an envelope version this release does
+  not know, or `{:error, :invalid}` for a binary or payload that is not a
+  supported record.
 
   The record is validated recursively: every nested struct must have exactly
   the fields of its module, `Usage` fields must be `nil` or non-negative
@@ -165,14 +192,20 @@ defmodule AgentCall.Checkpoint do
   fields (`Text.text`, media source, `Thinking.text/signature/id`, `Raw` data) and
   a `ToolCall`'s nullable fields must have their declared types.
   `Request.model/provider_options/system/tool_choice/output/modalities/reasoning/
-  params/stream` and all `ToolSpec` fields are checked as well. A tool-target
+  params/stream` and all `ToolSpec` fields are checked as well. A `Result`'s
+  `run_id`, `response`, `transcript`, `usage`, counters, stop/halt reasons and
+  `truncated?` flag are checked, as is its `Response`'s content, usage, raw map
+  and `stop_reason`; `response` and `stop_reason` must agree (both nil or the
+  response's own stop reason), and `truncated?: true` requires a response with
+  `stop_reason: :unknown` and a `{:cancelled, _}` halt reason. A tool-target
   `Input` also checks `source`, `spec` and `inserted_at`. A fun, pid, port or reference is
   rejected. `ToolResult`/`ToolCall` identifiers may be `nil`; the protocol
   adapter decides which identifier it needs.
   `resume_checkpoint/3` and `resume/3` repeat the check for hand-built records,
   so a malformed record is a `:configuration` error rather than a crash.
   """
-  @spec load(binary()) :: {:ok, Pending.t() | t()} | {:error, :invalid | :unsupported_version}
+  @spec load(binary()) ::
+          {:ok, Pending.t() | t() | Result.t()} | {:error, :invalid | :unsupported_version}
   def load(binary) when is_binary(binary) do
     with {:ok, decoded} <- decode(binary),
          :ok <- envelope_version(decoded),
@@ -192,12 +225,32 @@ defmodule AgentCall.Checkpoint do
   def version, do: @version
 
   @doc false
-  @spec validate(Pending.t() | t()) :: :ok | {:error, term()}
+  @spec validate(Pending.t() | t() | Result.t()) :: :ok | {:error, term()}
   def validate(%Pending{} = record), do: shape(record, true)
   def validate(%__MODULE__{} = record), do: shape(record, true)
+  def validate(%Result{} = record), do: shape(record, true)
   def validate(_other), do: {:error, :not_a_record}
 
-  @doc false
+  @doc """
+  Checks a term with the recursive, portable-shape rules `load/1` applies to
+  a record.
+
+  Returns `:ok` for a well-formed term, or `{:error, reason}` where `reason`
+  is a diagnostic term: `:not_portable`, `:improper_list`, `{:shape, module}`,
+  or a tagged tuple carrying the enclosing malformed value (for example
+  `{:result, result}`). The reason shapes are diagnostic and not part of the
+  persisted format.
+
+  Every nested struct must have exactly the fields of its module; a malformed
+  `Message`, `Request`, `Response`, `Result`, `Usage`, `ToolCall`, `ToolResult`
+  or content field is rejected, as is a non-portable value (a fun, pid, port
+  or reference). A `Result` whose `response`/`stop_reason` disagree or whose
+  truncation state is inconsistent is rejected as well.
+
+  A caller whose own envelope wraps transcript messages or other nested
+  `LlmCall`/`AgentCall` structs can call this before writing or after reading,
+  so those values are checked with the same rules `dump/1` and `load/1` use.
+  """
   @spec validate_term(term()) :: :ok | {:error, term()}
   def validate_term(term), do: shape(term, true)
 
@@ -328,6 +381,15 @@ defmodule AgentCall.Checkpoint do
     end
   end
 
+  defp shape(%LlmCall.Response{} = response, portable?) do
+    if same_keys?(response, %LlmCall.Response{}) and valid_response_fields?(response, portable?) and
+         shape(response.usage, portable?) == :ok and shape(response.raw, portable?) == :ok do
+      :ok
+    else
+      {:error, {:response, response}}
+    end
+  end
+
   defp shape(%LlmCall.Message{} = message, portable?) do
     if same_keys?(message, %LlmCall.Message{}) and
          message.role in [:user, :assistant] and
@@ -335,6 +397,18 @@ defmodule AgentCall.Checkpoint do
       :ok
     else
       {:error, {:message, message}}
+    end
+  end
+
+  defp shape(%Result{} = result, portable?) do
+    if same_keys?(result, %Result{}) and valid_result_fields?(result) and
+         valid_result_transcript?(result.transcript, portable?) and
+         shape(result.response, portable?) == :ok and
+         shape(result.usage, portable?) == :ok and
+         shape(result.halt_reason, portable?) == :ok do
+      :ok
+    else
+      {:error, {:result, result}}
     end
   end
 
@@ -391,6 +465,83 @@ defmodule AgentCall.Checkpoint do
   end
 
   defp valid_message_content?(_content, _portable?), do: false
+
+  defp valid_result_fields?(result) do
+    valid_run_id?(result.run_id) and valid_result_response?(result.response) and
+      valid_usage?(result.usage) and valid_result_counters?(result) and
+      valid_result_reasons?(result)
+  end
+
+  defp valid_result_reasons?(result) do
+    valid_stop_reason?(result.stop_reason) and valid_halt_reason?(result.halt_reason) and
+      is_boolean(result.truncated?) and valid_result_consistency?(result)
+  end
+
+  defp valid_result_consistency?(result) do
+    valid_stop_reason_pair?(result) and valid_truncation?(result)
+  end
+
+  defp valid_stop_reason_pair?(%Result{response: nil, stop_reason: nil}), do: true
+
+  defp valid_stop_reason_pair?(%Result{
+         response: %LlmCall.Response{stop_reason: reason},
+         stop_reason: reason
+       }),
+       do: true
+
+  defp valid_stop_reason_pair?(_result), do: false
+
+  defp valid_truncation?(%Result{truncated?: false}), do: true
+
+  defp valid_truncation?(%Result{
+         truncated?: true,
+         response: %LlmCall.Response{},
+         stop_reason: :unknown,
+         halt_reason: {:cancelled, _reason}
+       }),
+       do: true
+
+  defp valid_truncation?(_result), do: false
+
+  defp valid_result_response?(nil), do: true
+  defp valid_result_response?(response), do: is_struct(response, LlmCall.Response)
+
+  defp valid_result_counters?(result) do
+    non_negative_integer?(result.steps) and non_negative_integer?(result.tool_calls)
+  end
+
+  defp non_negative_integer?(value), do: is_integer(value) and value >= 0
+
+  defp valid_response_fields?(response, portable?) do
+    optional_binary?(response.id) and optional_binary?(response.model) and
+      response.stop_reason in @stop_reasons and
+      valid_message_content?(response.content, portable?) and
+      (is_nil(response.raw) or is_map(response.raw)) and valid_usage?(response.usage)
+  end
+
+  defp valid_run_id?(run_id), do: is_binary(run_id) and run_id != ""
+
+  defp valid_result_transcript?(transcript, portable?) when is_list(transcript) do
+    case shape(transcript, portable?) do
+      :ok -> Enum.all?(transcript, &is_struct(&1, LlmCall.Message))
+      _other -> false
+    end
+  end
+
+  defp valid_result_transcript?(_transcript, _portable?), do: false
+
+  defp valid_usage?(nil), do: true
+  defp valid_usage?(usage), do: is_struct(usage, LlmCall.Usage)
+
+  defp valid_stop_reason?(nil), do: true
+  defp valid_stop_reason?(reason), do: reason in @stop_reasons
+
+  defp valid_halt_reason?(nil), do: true
+  defp valid_halt_reason?(:budget), do: true
+  defp valid_halt_reason?({:context, _reason}), do: true
+  defp valid_halt_reason?({:input, _reason}), do: true
+  defp valid_halt_reason?({:cancelled, _reason}), do: true
+  defp valid_halt_reason?(_halt_reason), do: false
 
   defp optional_binary?(nil), do: true
   defp optional_binary?(value), do: is_binary(value)
@@ -560,6 +711,8 @@ defmodule AgentCall.Checkpoint do
   defp encode(%__MODULE__{} = checkpoint, compress),
     do: encode_envelope(:checkpoint, %{checkpoint | version: @version}, compress)
 
+  defp encode(%Result{} = result, compress), do: encode_envelope(:result, result, compress)
+
   defp encode_envelope(type, payload, compress) do
     envelope = %{version: @version, type: type, payload: payload}
     :erlang.term_to_binary(envelope, term_options(compress, payload))
@@ -585,11 +738,16 @@ defmodule AgentCall.Checkpoint do
   defp media_source?(%LlmCall.Request{} = request),
     do: media_source?(request.messages) or media_source?(request.system)
 
+  defp media_source?(%LlmCall.Response{content: content}), do: media_source?(content)
+
   defp media_source?(%Pending{input: input, request: request, transcript: transcript}),
     do: media_source?(input) or media_source?(request) or media_source?(transcript)
 
   defp media_source?(%__MODULE__{request: request, transcript: transcript}),
     do: media_source?(request) or media_source?(transcript)
+
+  defp media_source?(%Result{response: response, transcript: transcript}),
+    do: media_source?(response) or media_source?(transcript)
 
   defp media_source?(list) when is_list(list), do: Enum.any?(list, &media_source?/1)
 
@@ -614,6 +772,8 @@ defmodule AgentCall.Checkpoint do
 
   defp record(%{type: :checkpoint, payload: %__MODULE__{version: @version} = checkpoint}),
     do: {:ok, checkpoint}
+
+  defp record(%{type: :result, payload: %Result{} = result}), do: {:ok, result}
 
   defp record(_envelope), do: {:error, :invalid}
 end

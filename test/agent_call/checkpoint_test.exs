@@ -9,10 +9,10 @@ defmodule AgentCall.CheckpointTest do
 
   use ExUnit.Case, async: true
 
-  alias AgentCall.{Checkpoint, Input, Pending}
+  alias AgentCall.{Checkpoint, Input, Pending, Result}
 
   alias Elixir.ToolCall.Approval
-  alias LlmCall.{Content, Message, Request, ToolCall, ToolResult, Usage}
+  alias LlmCall.{Content, Message, Request, Response, ToolCall, ToolResult, Usage}
 
   @inserted_at ~U[2026-11-25 10:00:00Z]
 
@@ -40,6 +40,43 @@ defmodule AgentCall.CheckpointTest do
     assert is_binary(Checkpoint.dump(checkpoint))
     assert {:ok, %Checkpoint{version: 1} = loaded} = Checkpoint.load(Checkpoint.dump(checkpoint))
     assert loaded == checkpoint
+  end
+
+  test "a Result round-trips through the envelope with halt_reason and truncated?" do
+    response = %{result().response | stop_reason: :unknown}
+
+    result = %{
+      result()
+      | response: response,
+        halt_reason: {:cancelled, :stream_aborted},
+        truncated?: true,
+        stop_reason: :unknown
+    }
+
+    assert {:ok, %Result{} = loaded} = Checkpoint.load(Checkpoint.dump(result))
+    assert loaded == result
+    assert loaded.halt_reason == {:cancelled, :stream_aborted}
+    assert loaded.truncated?
+  end
+
+  test "a halted Result with no response round-trips" do
+    result = %{result() | response: nil, stop_reason: nil, halt_reason: :budget}
+
+    assert {:ok, ^result} = Checkpoint.load(Checkpoint.dump(result))
+  end
+
+  test "a Result round-trips every documented halt_reason" do
+    for halt_reason <- [
+          nil,
+          :budget,
+          {:context, :too_long},
+          {:input, :closed},
+          {:cancelled, :user}
+        ] do
+      result = %{result() | halt_reason: halt_reason}
+
+      assert {:ok, ^result} = Checkpoint.load(Checkpoint.dump(result))
+    end
   end
 
   test "dump stamps the current version on a checkpoint record" do
@@ -77,6 +114,30 @@ defmodule AgentCall.CheckpointTest do
       assert loaded == checkpoint
     end
 
+    test "a Result carrying a base64 media source is written without compression" do
+      image = %Content.Image{source: {:base64, Base.encode64(:binary.copy(<<7>>, 1_000))}}
+      message = %Message{role: :user, content: [%Content.Text{text: "look"}, image]}
+      result = %{result() | transcript: [message]}
+
+      binary = Checkpoint.dump(result)
+      plain = :erlang.term_to_binary(envelope_for(:result, result))
+
+      assert byte_size(binary) == byte_size(plain)
+      assert {:ok, ^result} = Checkpoint.load(binary)
+    end
+
+    test "a Result carrying media only in its response is written without compression" do
+      image = %Content.Image{source: {:base64, Base.encode64(:binary.copy(<<7>>, 1_000))}}
+      response = %{result().response | content: [%Content.Text{text: "look"}, image]}
+      result = %{result() | response: response}
+
+      binary = Checkpoint.dump(result)
+      plain = :erlang.term_to_binary(envelope_for(:result, result))
+
+      assert byte_size(binary) == byte_size(plain)
+      assert {:ok, ^result} = Checkpoint.load(binary)
+    end
+
     test "dump/2 takes an explicit compression level" do
       checkpoint = checkpoint()
 
@@ -100,7 +161,7 @@ defmodule AgentCall.CheckpointTest do
     end
 
     test "both encodings load as the same record" do
-      for record <- [checkpoint(), approval_pending(), input_pending()] do
+      for record <- [checkpoint(), approval_pending(), input_pending(), result()] do
         for opts <- [[], [compress: false], [compress: 1]] do
           assert {:ok, loaded} = Checkpoint.load(Checkpoint.dump(record, opts))
           assert loaded == record
@@ -115,6 +176,9 @@ defmodule AgentCall.CheckpointTest do
 
     assert Checkpoint.load(envelope(version: 99, type: :checkpoint, payload: checkpoint())) ==
              {:error, :unsupported_version}
+
+    assert Checkpoint.load(envelope(version: 99, type: :result, payload: result())) ==
+             {:error, :unsupported_version}
   end
 
   test "a malformed envelope is invalid" do
@@ -124,6 +188,11 @@ defmodule AgentCall.CheckpointTest do
     assert Checkpoint.load(envelope(type: :other, payload: pending)) == {:error, :invalid}
     assert Checkpoint.load(envelope(type: :pending, payload: checkpoint)) == {:error, :invalid}
     assert Checkpoint.load(envelope(type: :checkpoint, payload: pending)) == {:error, :invalid}
+
+    assert Checkpoint.load(envelope(type: :result, payload: pending)) == {:error, :invalid}
+    assert Checkpoint.load(envelope(type: :result, payload: checkpoint)) == {:error, :invalid}
+    assert Checkpoint.load(envelope(type: :pending, payload: result())) == {:error, :invalid}
+    assert Checkpoint.load(envelope(type: :checkpoint, payload: result())) == {:error, :invalid}
 
     assert Checkpoint.load(envelope(type: :checkpoint, payload: %{checkpoint | version: 2})) ==
              {:error, :invalid}
@@ -331,6 +400,37 @@ defmodule AgentCall.CheckpointTest do
       tool_calls: 3,
       usage: %Usage{input_tokens: 20, output_tokens: 4, total_tokens: 24},
       last_usage: %Usage{input_tokens: 10, output_tokens: 2, total_tokens: 12}
+    }
+  end
+
+  defp result do
+    call = %ToolCall{id: "call_4", name: "echo", arguments: %{"text" => "four"}}
+
+    %Result{
+      run_id: "run_result",
+      response: %Response{
+        id: "resp_1",
+        model: "test",
+        content: [%Content.Text{text: "done"}],
+        stop_reason: :end_turn,
+        usage: %Usage{input_tokens: 10, output_tokens: 2, total_tokens: 12},
+        raw: %{"id" => "resp_1"}
+      },
+      transcript: [
+        %Message{role: :user, content: [%Content.Text{text: "ping"}]},
+        %Message{role: :assistant, content: [call]},
+        %Message{
+          role: :user,
+          content: [%ToolResult{call_id: "call_4", name: "echo", content: "four"}]
+        },
+        %Message{role: :assistant, content: [%Content.Text{text: "done"}]}
+      ],
+      usage: %Usage{input_tokens: 20, output_tokens: 4, total_tokens: 24},
+      steps: 2,
+      tool_calls: 1,
+      stop_reason: :end_turn,
+      halt_reason: nil,
+      truncated?: false
     }
   end
 
